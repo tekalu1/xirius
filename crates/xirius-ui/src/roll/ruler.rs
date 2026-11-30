@@ -45,16 +45,15 @@ impl Roll {
         self.loop_grip(ctx, f, x, y)
     }
 
-    /// The playhead uses the roll's grid, resolving through the clip's head.
+    /// The playhead uses the same song grid as the roll's lines and notes.
     pub(crate) fn pointer_seek_tick(&self, ctx: &Ctx, tick: Tick, shift: bool) -> Tick {
         let tick = tick.max(0);
         if shift {
             tick
         } else {
-            (ctx.tools
+            ctx.tools
                 .snap
-                .snapped(&ctx.meter(self.beat_px), false, tick - ctx.clip.start)
-                + ctx.clip.start)
+                .snapped(&ctx.meter(self.beat_px), false, tick)
                 .max(0)
         }
     }

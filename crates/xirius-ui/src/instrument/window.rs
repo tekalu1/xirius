@@ -2629,6 +2629,30 @@ fn paint_window(
             .get(&w.pick)
             .and_then(|to| studio.project().tracks.get(to).map(|bus| bus.name.clone()));
         let mut body = ins.body_named(r, plugin, def, output_name.as_deref());
+        let pad = (def.uid == "drum-kit").then(|| w.pick.min(xirius_params::PADS - 1));
+        if let Some(xirius_session::host::SampleStatus::Failed { previous_name }) =
+            studio.sample_status(plugin, pad)
+        {
+            let wave = sampler::wave_slot(plugin, w.pick, w.layer);
+            let host = studio.transport.host();
+            for spot in &mut body.spots {
+                if spot.mark == Mark::Title && spot.note.is_some() {
+                    spot.sub = sampler::stem(previous_name.unwrap_or_default());
+                }
+                let index = match spot.mark {
+                    Mark::Name => wave,
+                    Mark::Zone(index) => Some(index),
+                    _ => None,
+                };
+                if let Some(index) = index
+                    && let Some(host) = host
+                    && let Some(previous) =
+                        host.failed_sample_name(plugin.id, pad, index, &plugin.samples[index])
+                {
+                    spot.text = sampler::stem(previous.unwrap_or_default());
+                }
+            }
+        }
         if let Some(preview) = ins.preview.as_ref().filter(|v| v.plugin == plugin.id) {
             super::kit_drag::ghost(&mut body, preview);
         }

@@ -117,7 +117,7 @@ fn clip_values_are_at_the_head_of_the_audio_menu() {
         .filter(|c| c.look == Look::Field)
         .collect();
     assert_eq!(fields.len(), 4);
-    assert_eq!(said(&s, Kind::Cents), "0ct");
+    assert_eq!(said(&s, Kind::Cents), "0 ct");
     // The fields stand in one column, inside the menu.
     assert!(fields.windows(2).all(|w| w[0].rect.x == w[1].rect.x));
     assert!(
@@ -188,7 +188,7 @@ fn a_typed_value_is_one_step_and_the_menu_stays_with_the_field_showing_it() {
     assert_eq!(said(&s, Kind::Cents), "−5");
     s.field_key(&g, "enter", None, false);
     assert_eq!(process(&s, 0).cents, -5);
-    assert_eq!(said(&s, Kind::Cents), "−5ct");
+    assert_eq!(said(&s, Kind::Cents), "−5 ct");
 
     // Each change is a step of its own.
     s.undo(&g);

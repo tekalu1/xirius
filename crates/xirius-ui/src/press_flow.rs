@@ -414,19 +414,21 @@ mod ruler_tests {
         let keys = track(&s, "Keys");
         let clip = s.project().tracks[&keys].clips[0].id;
         let ppq = i64::from(s.project().ppq);
-        let roll_origin = 16 * ppq + 137;
-        s.song
-            .run(
-                "clip.move",
-                json!({"ids":[clip.to_string()], "at":roll_origin}),
-            )
-            .unwrap();
         s.snap_mode = SnapMode::Bar;
         s.song.session_mut().state.view.roll.mode = Some("quantize".into());
         s.song
             .run("view.grid", json!({"editor":"roll","grid":"1/8"}))
             .unwrap();
-        for editor in ["arrange", "roll"] {
+        for (editor, roll_origin) in [
+            ("arrange", None),
+            ("roll", Some(16 * ppq)),
+            ("roll", Some(16 * ppq + 137)),
+        ] {
+            if let Some(at) = roll_origin {
+                s.song
+                    .run("clip.move", json!({"ids":[clip.to_string()], "at":at}))
+                    .unwrap();
+            }
             s.drawer_open = editor == "roll";
             s.tab = crate::studio::DrawerTab::Roll;
             s.selected_clip = Some((keys, clip));
@@ -434,11 +436,11 @@ mod ruler_tests {
             s.resized(&g);
             let (scale, ruler, snapped) = if editor == "roll" {
                 let ctx = s.roll_ctx(&g).unwrap();
-                assert_eq!(ctx.clip.start, roll_origin);
+                assert_eq!(Some(ctx.clip.start), roll_origin);
                 (
                     s.roll.ruler_scale(&ctx),
                     s.roll.frame(ctx.body).ruler,
-                    roll_origin + ppq,
+                    17 * ppq,
                 )
             } else {
                 (s.ruler_scale(&g), g.ruler, 8 * ppq)
@@ -459,7 +461,7 @@ mod ruler_tests {
                 let verify = |s: &Studio, route| {
                     assert_eq!(
                         s.playhead, expected,
-                        "{editor} {route}, snap={on} shift={shift}"
+                        "{editor} {roll_origin:?} {route}, snap={on} shift={shift}"
                     )
                 };
 
