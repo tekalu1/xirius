@@ -669,9 +669,9 @@ mod tests {
     fn the_panel_command_shows_and_hides_it() {
         let (mut s, g) = studio(1280.0);
         assert!(!s.rec_panel.open);
-        assert!(s.run_parsed(&g, "view.record-panel".into(), Default::default()));
+        assert!(s.run_parsed(&g, "view.record-panel".into(), Default::default(), false));
         assert!(s.rec_panel.open);
-        assert!(s.run_parsed(&g, "view.record-panel".into(), Default::default()));
+        assert!(s.run_parsed(&g, "view.record-panel".into(), Default::default(), false));
         assert!(!s.rec_panel.open);
     }
 }

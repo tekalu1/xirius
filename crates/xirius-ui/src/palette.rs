@@ -1171,7 +1171,7 @@ impl Studio {
                 if crate::palette_args::on_screen(row.name) {
                     let args = args.as_object().cloned().unwrap_or_default();
                     // design-lint: allow(ui-blocking-io) PRJ-031 review: guarded UI dispatcher; Session I/O is deferred and macros await the actual owner before continuing.
-                    return self.run_parsed(g, row.name.into(), args);
+                    return self.run_parsed(g, row.name.into(), args, false);
                 }
                 if self
                     .song

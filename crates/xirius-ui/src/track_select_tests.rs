@@ -131,7 +131,7 @@ fn shift_arrows_on_the_heads_widen_and_narrow_the_range() {
         let mut args = Map::new();
         args.insert("dir".into(), json!(dir));
         args.insert("extend".into(), Value::Bool(extend));
-        assert!(s.run_parsed(&g, "select.step".into(), args));
+        assert!(s.run_parsed(&g, "select.step".into(), args, false));
     };
     step(&mut s, "down", true);
     assert_eq!(picked(&s), (vec![keys, vocal], Some(vocal)));
@@ -154,7 +154,7 @@ fn ctrl_a_chooses_every_track_only_with_the_heads_in_focus() {
     let keys = row(&s, "Keys");
     head_click(&mut s, &g, keys, Mods::NONE);
     assert!(s.heads_focused());
-    assert!(s.run_parsed(&g, "select.all".into(), Map::new()));
+    assert!(s.run_parsed(&g, "select.all".into(), Map::new(), false));
     let every: Vec<_> = s
         .project()
         .tracks
@@ -172,7 +172,7 @@ fn ctrl_a_chooses_every_track_only_with_the_heads_in_focus() {
     // With the lanes in focus Ctrl+A takes the clips, and the tracks stay as they were.
     head_click(&mut s, &g, keys, Mods::NONE);
     s.arrange.heads = false;
-    assert!(s.run_parsed(&g, "select.all".into(), Map::new()));
+    assert!(s.run_parsed(&g, "select.all".into(), Map::new(), false));
     assert_eq!(picked(&s), (vec![keys], Some(keys)));
     assert!(!s.arrange.clips.is_empty());
 }
@@ -223,12 +223,12 @@ fn a_command_on_the_selected_tracks_takes_the_tracks_in_a_closed_folder() {
     assert!(s.press(&g, crate::studio::Hit::Chevron(percussion)));
     let keys = row(&s, "Keys");
     head_click(&mut s, &g, keys, Mods::NONE);
-    assert!(s.run_parsed(&g, "select.all".into(), Map::new()));
+    assert!(s.run_parsed(&g, "select.all".into(), Map::new(), false));
     assert!(s.picked_rows().contains(&RowKind::Folder(percussion)));
     let inside = s.project().tracks_in(percussion);
     assert!(!inside.is_empty());
     // M mutes every track the selection takes, the ones in the folder too.
-    assert!(s.run_parsed(&g, "track.mute".into(), Map::new()));
+    assert!(s.run_parsed(&g, "track.mute".into(), Map::new(), false));
     let p = s.project();
     let muted: Vec<_> = p.tracks.values().filter(|t| t.mute).map(|t| t.id).collect();
     for t in s.picked_tracks() {

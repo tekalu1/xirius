@@ -414,21 +414,12 @@ impl Studio {
             (name, args)
         };
         // design-lint: allow(ui-blocking-io) PRJ-031 review: guarded UI dispatcher; Session I/O is deferred and macros await the actual owner before continuing.
-        self.run_parsed_with_shift(g, name, args, shift)
+        self.run_parsed(g, name, args, shift)
     }
 
     /// Runs a command by its (current) name and arguments: what a typed binding, a key, the
     /// palette and a row of a menu all come to.
     pub(crate) fn run_parsed(
-        &mut self,
-        g: &Geometry,
-        name: String,
-        args: Map<String, Value>,
-    ) -> bool {
-        self.run_parsed_with_shift(g, name, args, false)
-    }
-
-    fn run_parsed_with_shift(
         &mut self,
         g: &Geometry,
         name: String,

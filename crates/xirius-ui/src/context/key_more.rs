@@ -440,7 +440,7 @@ impl Studio {
         asked.lock().unwrap_or_else(|e| e.into_inner()).busy = true;
         for (name, args) in list {
             // design-lint: allow(ui-blocking-io) PRJ-031 review: guarded UI dispatcher; Session I/O is deferred and macros await the actual owner before continuing.
-            self.run_parsed(g, name, args);
+            self.run_parsed(g, name, args, false);
         }
         // design-lint: allow(ui-blocking-io) PRJ-030/031: memory-only snapshot/queue; producers release this mutex before I/O.
         asked.lock().unwrap_or_else(|e| e.into_inner()).busy = false;

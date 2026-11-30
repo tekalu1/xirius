@@ -889,7 +889,7 @@ impl Studio {
                 let (name, args) = screen_cmd::act_command(&act);
                 let args = args.as_object().cloned().unwrap_or_default();
                 // design-lint: allow(ui-blocking-io) PRJ-031 review: guarded UI dispatcher; Session I/O is deferred and macros await the actual owner before continuing.
-                self.run_parsed(g, name.to_string(), args)
+                self.run_parsed(g, name.to_string(), args, false)
             }
         }
     }

@@ -527,7 +527,7 @@ impl Studio {
             self.palette = None;
             let args = args.as_object().cloned().unwrap_or_default();
             // design-lint: allow(ui-blocking-io) PRJ-031 review: guarded UI dispatcher; Session I/O is deferred and macros await the actual owner before continuing.
-            return self.run_parsed(g, command.into(), args);
+            return self.run_parsed(g, command.into(), args, false);
         }
         if self
             .song

@@ -624,7 +624,7 @@ mod tests {
             s.song.save_as(&root.path().join("song")).unwrap();
             s.bind_window_io();
             let g = s.geometry(1280.0, 800.0);
-            let _ = s.run_parsed(&g, name.to_string(), serde_json::Map::new());
+            let _ = s.run_parsed(&g, name.to_string(), serde_json::Map::new(), false);
             if s.error.as_deref().is_some_and(|e| e.contains("所有者")) {
                 refused.push(name);
             }

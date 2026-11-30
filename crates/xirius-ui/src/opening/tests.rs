@@ -551,7 +551,7 @@ fn close_and_quit_during_publication_or_retirement_do_not_promise_cancellation()
             assert_eq!(s.opening.as_ref().unwrap().title(), ADOPTING);
             if quit {
                 let g = s.geometry(1200.0, 800.0);
-                assert!(s.run_parsed(&g, "app.quit".into(), serde_json::Map::new()));
+                assert!(s.run_parsed(&g, "app.quit".into(), serde_json::Map::new(), false));
             } else {
                 assert!(!s.request_close());
             }
