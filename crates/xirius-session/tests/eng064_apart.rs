@@ -1,6 +1,6 @@
 //! The plugins that run in host processes of their own are asked for together when a song's
-//! player starts (ENG-064): the first step does not wait for their answers, the answers are
-//! counted as they come, and the plugins open at once, not one after another.
+//! player starts (ENG-064): the first step returns while the hosts are opening, and every
+//! host reaches the fixture's gate before any of them can answer.
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -13,8 +13,6 @@ use xirius_session::{host::HostConfig, plugins::Isolation, starting::Starting};
 mod crash_records;
 use crash_records::CrashRecords;
 
-/// How long the test plugin takes to be made (in each host).
-const OPEN: Duration = Duration::from_millis(700);
 const PLUGINS: u64 = 4;
 
 #[test]
@@ -24,10 +22,6 @@ fn plugins_in_hosts_of_their_own_open_at_once() {
         eprintln!("opening in hosts needs the plugin host binary");
         return;
     };
-    // SAFETY: the only test of this binary; the hosts it starts read it.
-    unsafe {
-        std::env::set_var("XIRIUS_TEST_VST3_OPEN_MS", OPEN.as_millis().to_string());
-    }
     xirius_test_vst3::fixture_marker();
     let deps = std::env::current_exe()
         .unwrap()
@@ -64,7 +58,11 @@ fn plugins_in_hosts_of_their_own_open_at_once() {
         p.tracks.insert(id, Arc::new(t));
         p.root.push(Node::Track(id));
     }
-    let began = Instant::now();
+    let gate = tempfile::tempdir().unwrap();
+    let hold = gate.path().join("hold");
+    std::fs::write(&hold, b"").unwrap();
+    // SAFETY: the only test of this binary; the hosts it starts inherit the gate directory.
+    unsafe { std::env::set_var("XIRIUS_TEST_VST3_OPEN_GATE", gate.path()) };
     let mut s = Starting::new(
         &p,
         HostConfig {
@@ -73,36 +71,34 @@ fn plugins_in_hosts_of_their_own_open_at_once() {
             ..Default::default()
         },
     );
-    assert!(!s.step(), "the first step only asks");
-    let asked = began.elapsed();
-    assert!(
-        asked < OPEN,
-        "asking does not wait for the answers: {asked:?}"
-    );
-    assert_eq!(s.progress().done, 0);
-    let mut seen = vec![0];
+    let ready = s.step();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let entered = loop {
+        let entered = std::fs::read_dir(gate.path())
+            .unwrap()
+            .map(Result::unwrap)
+            .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "entered"))
+            .count() as u64;
+        if entered == PLUGINS || Instant::now() >= deadline {
+            break entered;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    let done = s.progress().done;
+    std::fs::remove_file(hold).unwrap();
+    assert!(!ready, "the first step only asks");
+    assert_eq!(done, 0, "the hosts are still opening");
+    assert_eq!(entered, PLUGINS, "every host starts before any can answer");
+
     let deadline = Instant::now() + Duration::from_secs(60);
     while !s.step() {
-        let done = s.progress().done;
-        if seen.last() != Some(&done) {
-            seen.push(done);
-        }
-        assert!(Instant::now() < deadline, "{seen:?}");
+        assert!(Instant::now() < deadline, "{:?}", s.progress());
         std::thread::sleep(Duration::from_millis(5));
     }
-    let all = began.elapsed();
+    assert_eq!(s.progress().done as u64, PLUGINS);
     let (host, _audio, warnings) = s.finish(&p).unwrap();
     assert!(warnings.is_empty(), "{warnings:?}");
-    let took: Vec<Duration> = (1..=PLUGINS)
-        .map(|id| host.plugin_timings().opened(id).expect("an opening time"))
-        .collect();
-    eprintln!("asked in {asked:?}, all open in {all:?}, each {took:?}, counts {seen:?}");
-    for t in &took {
-        assert!(*t >= OPEN, "each took its time in its host: {took:?}");
+    for id in 1..=PLUGINS {
+        assert!(host.plugin_timings().opened(id).is_some());
     }
-    let one_after_another: Duration = took.iter().sum();
-    assert!(
-        all < one_after_another * 3 / 4,
-        "they opened at once: {all:?} for {took:?}"
-    );
 }

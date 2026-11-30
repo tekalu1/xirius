@@ -118,6 +118,27 @@ fn opening_gate() {
         let _ = std::fs::write(path.with_extension("timed-out"), b"gate timed out");
     }
 }
+
+/// Let a test see each host reach createInstance while none can finish opening.
+fn wait_at_open_gate() -> bool {
+    let Some(dir) = std::env::var_os("XIRIUS_TEST_VST3_OPEN_GATE") else {
+        return true;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    let hold = dir.join("hold");
+    if !hold.is_file() {
+        return true;
+    }
+    let entered = dir.join(format!("{}.entered", std::process::id()));
+    if std::fs::write(entered, b"").is_err() {
+        return false;
+    }
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while hold.is_file() && std::time::Instant::now() < end {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    !hold.is_file()
+}
 struct Factory;
 impl Class for Factory {
     type Interfaces = (IPluginFactory,);
@@ -199,7 +220,10 @@ impl IPluginFactoryTrait for Factory {
         }
         #[cfg(windows)]
         opening_gate();
-        // A slow plugin, for the opening of a song's plugins together (ENG-064).
+        if !wait_at_open_gate() {
+            return kResultFalse;
+        }
+        // A slow plugin for tests that need an opening to stay in progress.
         if let Some(ms) = std::env::var("XIRIUS_TEST_VST3_OPEN_MS")
             .ok()
             .and_then(|v| v.parse::<u64>().ok())
