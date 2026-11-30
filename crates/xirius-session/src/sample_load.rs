@@ -143,9 +143,13 @@ pub(crate) fn read(
             .file_name()
             .unwrap_or(name.as_os_str())
             .to_string_lossy();
-        match cache.load_slot(&path, rate, leaf.into_owned()) {
+        match cache.load_slot(&path, rate, leaf.to_string()) {
             Ok(slot) => loaded.slots.push(Some(slot)),
             Err(error) => {
+                let error = error
+                    .strip_prefix(path.to_string_lossy().as_ref())
+                    .map(|reason| format!("{leaf}{reason}"))
+                    .unwrap_or(error);
                 loaded.failures.insert(index, error);
                 let prior = old.or_else(|| {
                     previous.files.iter().enumerate().position(|(i, prior)| {

@@ -501,7 +501,10 @@ mod tests {
         let notices = host.take_sample_notices();
         assert_eq!(notices.len(), 1);
         assert_eq!(notices[0].0, kit);
-        assert!(notices[0].1.contains("A2 / レイヤー 1"), "{notices:?}");
+        assert!(
+            notices[0].1.starts_with("A2 / レイヤー 1: unreadable.wav "),
+            "{notices:?}"
+        );
         assert!(host.note(
             track,
             NoteKind::On {
