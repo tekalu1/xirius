@@ -9,6 +9,8 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Instant;
 
 use rtrb::{Consumer, Producer, RingBuffer};
 use xirius_params::{BuiltinDef, PADS, ParamSpec, file_key, pad_key};
@@ -165,6 +167,8 @@ pub struct Zone {
 /// [`FileSet::layout`].
 #[derive(Clone, Default)]
 pub struct FileSet {
+    /// The load request this layout belongs to, if it came from a file load.
+    pub load: Option<(u64, Instant)>,
     pub slots: Vec<Option<FileSlot>>,
     /// The Sampler's zones in key order; the Drum Kit's layers, pad by pad.
     pub zones: Vec<Zone>,
@@ -245,6 +249,7 @@ impl FileSet {
                 });
             }
             return FileSet {
+                load: None,
                 slots,
                 zones,
                 pads: Vec::new(),
@@ -329,6 +334,7 @@ impl FileSet {
         }
         let soloed = pads.iter().any(|p| p.solo);
         FileSet {
+            load: None,
             slots,
             zones,
             pads,
@@ -359,11 +365,23 @@ pub fn voicing(of: &dyn Fn(&str) -> Option<f64>) -> Voicing {
 
 /// The session's end of a device's file channel.
 pub struct FileOutbox {
+    applied: Arc<Applied>,
     tx: Producer<Arc<FileSet>>,
     retired: Consumer<Arc<FileSet>>,
 }
 
+#[derive(Default)]
+struct Applied {
+    generation: AtomicU64,
+    elapsed_ns: AtomicU64,
+}
+
 impl FileOutbox {
+    pub fn applied(&self) -> (u64, u64) {
+        let generation = self.applied.generation.load(Ordering::Acquire);
+        (generation, self.applied.elapsed_ns.load(Ordering::Relaxed))
+    }
+
     /// Hands `set` to the device at the start of its next block. `false` when the ring is
     /// full; the next send (an edit later) can try again.
     pub fn set(&mut self, set: FileSet) -> bool {
@@ -387,6 +405,7 @@ impl FileOutbox {
 
 /// The device's end, moved to the audio thread with the processor.
 pub struct FileInbox {
+    applied: Arc<Applied>,
     rx: Consumer<Arc<FileSet>>,
     retired: Producer<Arc<FileSet>>,
 }
@@ -395,12 +414,15 @@ pub struct FileInbox {
 pub fn channel() -> (FileOutbox, FileInbox) {
     let (tx, rx) = RingBuffer::new(QUEUE);
     let (back_tx, back_rx) = RingBuffer::new(QUEUE);
+    let applied = Arc::new(Applied::default());
     (
         FileOutbox {
+            applied: applied.clone(),
             tx,
             retired: back_rx,
         },
         FileInbox {
+            applied,
             rx,
             retired: back_tx,
         },
@@ -408,6 +430,19 @@ pub fn channel() -> (FileOutbox, FileInbox) {
 }
 
 impl FileInbox {
+    /// Called after the processor has switched its zones, before it reads note events.
+    pub fn acknowledge(&self, set: Option<&FileSet>) {
+        if let Some((generation, received)) = set.and_then(|set| set.load)
+            && self.applied.generation.load(Ordering::Relaxed) != generation
+        {
+            self.applied.elapsed_ns.store(
+                received.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64,
+                Ordering::Relaxed,
+            );
+            self.applied.generation.store(generation, Ordering::Release);
+        }
+    }
+
     /// Moves `cur` to the newest set; `true` when it changed. A replaced one goes back to be
     /// freed off this thread. While the way back is full the newer sets wait in the queue
     /// for a later call, so none is leaked (L2-smp-4); one that still finds it full is

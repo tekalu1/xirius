@@ -1528,6 +1528,19 @@ pub(crate) fn device_marks(s: &Studio, g: &Geometry) -> Vec<Mark> {
             node.set_bounds(bounds(tab.r));
             out.push(mark(format!("device-{}-tab-{t}", w.plugin), node));
         }
+        for pad in &body.pads {
+            use crate::device::play;
+            if let Some(status) = s.sample_status(x, Some(play::pad_of(pad.pitch))) {
+                let label = crate::instrument::sample_status::label(status);
+                let mut node = accesskit::Node::new(accesskit::Role::Status);
+                node.set_label(format!("{} {label}", play::pad_name(pad.pitch)));
+                node.set_bounds(bounds(pad.r));
+                out.push(mark(
+                    format!("device-{}-pad-status-{}", w.plugin, pad.pitch),
+                    node,
+                ));
+            }
+        }
         if let Some(at) = body.spectrum {
             let tap = s.instruments.tap(w.plugin);
             let mut node = accesskit::Node::new(accesskit::Role::ComboBox);

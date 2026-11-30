@@ -291,6 +291,9 @@ impl Processor for Sampler {
             && inbox.poll(&mut self.files)
         {
             self.take_set();
+            if let Some(inbox) = &self.files_in {
+                inbox.acknowledge(self.files.as_deref());
+            }
         }
         let mut at = 0;
         let mut next = 0;

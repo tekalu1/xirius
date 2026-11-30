@@ -297,6 +297,7 @@ impl Start {
         let catalog_update = retry_catalog.clone();
         let status = progress.clone();
         let config = t.host_config(dir.clone());
+        let sample_start = t.sample_start;
         let track_snapshot = p.tracks.iter().map(|(id, t)| (*id, t.clone())).collect();
         let p = p.clone();
         let prefs = t.io_prefs.clone();
@@ -313,7 +314,7 @@ impl Start {
         let player_dir = dir.clone();
         let job = Job::spawn("song-prepare", move || {
             let cleanup = Cleanup { previous };
-            let mut starting = Starting::new(&p, config);
+            let mut starting = Starting::new(&p, config).with_sample_intake(sample_start);
             while !starting.step() {
                 if stopped.load(Ordering::Acquire) {
                     return Err("中止しました".into());

@@ -2021,6 +2021,7 @@ impl Studio {
         self.roll.scale = self.song.session().state.view.scale;
         self.tree = self.shape_tree();
         let raw = self.project();
+        self.prune_sample_failures(&raw);
         // A window whose track went (a delete, an undo) closes: a pinned one kept every other
         // track's out until a restart.
         if self

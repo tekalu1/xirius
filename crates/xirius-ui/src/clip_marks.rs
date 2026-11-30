@@ -402,8 +402,16 @@ pub fn paint_status(pen: &mut Pen, status: Status, r: Rect) {
 
 /// The turning ring centred at `centre`: its track and the arc that goes round.
 pub(crate) fn spinner(pen: &mut Pen, centre: (f32, f32)) {
+    spinner_motion(pen, centre, false);
+}
+
+pub(crate) fn spinner_motion(pen: &mut Pen, centre: (f32, f32), reduced: bool) {
     let c = pen.c;
-    let turn = since_start_ms() / TURN_MS;
+    let turn = if reduced {
+        0.0
+    } else {
+        since_start_ms() / TURN_MS
+    };
     ring(pen, centre, 0.0, std::f32::consts::TAU, c.surface_3);
     ring(pen, centre, turn, turn + ARC, c.ring);
 }

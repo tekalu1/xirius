@@ -661,7 +661,16 @@ fn paint_held_keys(
 }
 
 /// The pads: `down` the one held, `hot` the one under the pointer.
-pub fn paint_pads(pen: &mut Pen, pads: &[Key], spots: &[Spot], lit: &[u8], hot: Option<u8>) {
+pub fn paint_pads<'a>(
+    pen: &mut Pen,
+    pads: &[Key],
+    spots: &[Spot],
+    lit: &[u8],
+    hot: Option<u8>,
+    reduced: bool,
+    status: impl Fn(usize) -> Option<xirius_session::host::SampleStatus<'a>>,
+) {
+    use xirius_session::host::SampleStatus;
     let c = pen.c;
     let none = Spot::new(Rect::default(), Mark::Pad(0), "");
     for k in pads {
@@ -717,14 +726,38 @@ pub fn paint_pads(pen: &mut Pen, pads: &[Key], spots: &[Spot], lit: &[u8], hot: 
             Align::Right,
         );
         let r = k.r;
-        if !s.text.is_empty() {
+        let status = status(pad_of(k.pitch));
+        if matches!(status, Some(SampleStatus::Loading)) {
+            crate::clip_marks::spinner_motion(pen, (r.x + 13.0, r.y + r.h / 2.0 - 1.0), reduced);
+        }
+        let warning = match status {
+            Some(SampleStatus::Failed { previous_name }) => {
+                pen.icon(
+                    "alert",
+                    Rect::new(r.right() - 19.0, r.y + r.h / 2.0 - 7.0, 12.0, 12.0),
+                    c.ink_alert,
+                );
+                Some(
+                    previous_name
+                        .map(crate::device::sampler::stem)
+                        .unwrap_or_default(),
+                )
+            }
+            _ => None,
+        };
+        let shown = warning.as_deref().unwrap_or(&s.text);
+        if !matches!(status, Some(SampleStatus::Loading)) && !shown.is_empty() {
             let t = Rect::new(
                 r.x + 6.0,
                 r.y + r.h / 2.0 - 8.0,
-                r.w - if s.output { 28.0 } else { 12.0 },
+                r.w - if s.output || warning.is_some() {
+                    28.0
+                } else {
+                    12.0
+                },
                 14.0,
             );
-            let name = pen.fit(&s.text, FontSize::Micro, Weight::Semibold, t.w);
+            let name = pen.fit(shown, FontSize::Micro, Weight::Semibold, t.w);
             pen.text(
                 &name,
                 FontSize::Micro,
@@ -733,7 +766,7 @@ pub fn paint_pads(pen: &mut Pen, pads: &[Key], spots: &[Spot], lit: &[u8], hot: 
                 t,
                 Align::Left,
             );
-            if s.output {
+            if s.output && warning.is_none() {
                 pen.icon(
                     "output",
                     Rect::new(r.right() - 19.0, t.y, 12.0, 12.0),

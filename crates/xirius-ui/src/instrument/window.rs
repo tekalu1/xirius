@@ -336,6 +336,9 @@ pub(crate) struct PadSel {
 /// The open windows, the last on top.
 #[derive(Debug, Default)]
 pub struct Windows {
+    pub(crate) sample_intake: Option<super::sample_status::Intake>,
+    pub(crate) sample_starting: Option<(PluginId, Vec<Option<usize>>)>,
+    pub(crate) sample_failures: HashMap<(PluginId, Option<usize>), Vec<String>>,
     pub(crate) keyboard_drag: Option<(PluginId, play::ScrollDrag)>,
     pub(crate) midi_pressed: HashMap<PluginId, Vec<u8>>,
     pub(crate) multi_pressed: HashMap<TrackId, Vec<u8>>,
@@ -2265,7 +2268,17 @@ impl Studio {
         let p = self.project();
         let kind = NoteKind::On { pitch, velocity };
         let heard = crate::midi_live::heard(&p, w.track, kind);
-        let direct = live(&p, &w).is_some_and(|(_, _, def)| def.uid == "sampler");
+        let device = live(&p, &w);
+        let direct = device.is_some_and(|(_, _, def)| def.uid == "sampler");
+        if let Some((_, plugin, def)) = device {
+            let pad = (!def.per_pad.is_empty()).then(|| play::pad_of(pitch));
+            if matches!(
+                self.sample_status(plugin, pad),
+                Some(xirius_session::host::SampleStatus::Loading)
+            ) {
+                return;
+            }
+        }
         if let Some(kind) = heard {
             if direct {
                 self.owned_note(
@@ -2774,7 +2787,16 @@ fn paint_window(
             crate::device::pitch::paint_keys(pen, &body.keys, shown[1], key, target);
         }
         let lit = ins.lit_pads(plugin.id, std::time::Instant::now());
-        play::paint_pads(pen, &body.pads, &body.spots, &lit, pad);
+        play::paint_pads(
+            pen,
+            &body.pads,
+            &body.spots,
+            &lit,
+            pad,
+            studio.ai.motion.reduced,
+            |pad| studio.sample_status(plugin, Some(pad)),
+        );
+
         let spot = match hot {
             Some(Part::Spot(n)) => Some(n),
             _ => None,
@@ -2873,6 +2895,16 @@ fn paint_window(
                 let dot = Rect::new(x + dx - 1.0, y + dy - 1.0, 2.0, 2.0);
                 pen.round(dot, c.scroll_thumb[0], Radius::Xs);
             }
+        }
+        if let Some(pitch) = pad
+            && let Some(status) = studio.sample_status(plugin, Some(play::pad_of(pitch)))
+        {
+            crate::settings::parts::paint_tip(
+                pen,
+                key_rect(&body.pads, pitch),
+                super::sample_status::label(status),
+                (r.right(), r.bottom()),
+            );
         }
     });
 }

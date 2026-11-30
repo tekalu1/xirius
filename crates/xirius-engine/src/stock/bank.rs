@@ -98,6 +98,7 @@ struct Files {
     slots: Vec<Option<FileSlot>>,
     /// The values kept per file and per pad (0..1), under the keys the song keeps them by.
     scoped: BTreeMap<String, f64>,
+    load: Option<(u64, std::time::Instant)>,
     /// The last layout did not get through (the ring was full): the next change or
     /// [`StockHandle::resend_files`] sends it.
     pending: bool,
@@ -105,7 +106,8 @@ struct Files {
 
 impl Files {
     fn send(&mut self, def: &'static BuiltinDef) -> bool {
-        let set = FileSet::layout(def, &self.scoped, self.slots.clone());
+        let mut set = FileSet::layout(def, &self.scoped, self.slots.clone());
+        set.load = self.load;
         self.pending = !self.out.set(set);
         !self.pending
     }
@@ -120,6 +122,7 @@ impl StockHandle {
                     out,
                     slots: Vec::new(),
                     scoped: BTreeMap::new(),
+                    load: None,
                     pending: false,
                 }))
             }),
@@ -211,12 +214,22 @@ impl StockHandle {
         slots: Vec<Option<FileSlot>>,
         values: impl IntoIterator<Item = (&'a String, &'a f64)>,
     ) -> (bool, Vec<String>) {
+        self.set_files_for_load(slots, values, None)
+    }
+
+    pub fn set_files_for_load<'a>(
+        &self,
+        slots: Vec<Option<FileSlot>>,
+        values: impl IntoIterator<Item = (&'a String, &'a f64)>,
+        load: Option<(u64, std::time::Instant)>,
+    ) -> (bool, Vec<String>) {
         let def = self.bank.def();
         let (scoped, unknown) = self.take_values(values);
         let Some(mut files) = self.files() else {
             return (false, unknown);
         };
         files.slots = slots;
+        files.load = load;
         files.scoped = scoped;
         (files.send(def), unknown)
     }
@@ -266,7 +279,16 @@ impl StockHandle {
             return false;
         };
         files.slots = slots;
+        files.load = None;
         files.send(def)
+    }
+
+    pub fn files_pending(&self) -> bool {
+        self.files().is_some_and(|files| files.pending)
+    }
+
+    pub fn files_applied(&self) -> (u64, u64) {
+        self.files().map_or((0, 0), |files| files.out.applied())
     }
 
     /// Sends again the layout a full ring turned away, once the device has polled (L2-smp-4):
