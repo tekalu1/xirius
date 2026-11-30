@@ -88,7 +88,7 @@ fn load(cx: &ExtContext<'_>, args: &Args, dry: bool) -> CmdResult<Plan> {
         let path = disk_path(given, cx.dir)?;
         if path.is_dir() {
             files.extend(audio_files(&path)?);
-        } else if path.is_file() || is_audio(&path) {
+        } else if path.is_file() {
             if !is_audio(&path) {
                 skipped.push(
                     path.file_name()
