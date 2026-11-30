@@ -9,22 +9,21 @@ empty (the sample song)
     ループ範囲のものを選択  [empty:006]  (dim)
     選択を反転  [empty:007]
 audio (the sample song)
-  クリップを分割  [audio:005]
-  クリップを複製  [audio:007]
-  クリップを削除  [audio:039]
+  名前を変更…  [audio:006]
+  トランスポーズ  [audio:002]
+  微調整  [audio:003]
+  テンポ  [audio:000]
+  速さ  [audio:001]
+  切り取り  [audio:037]
+  コピー  [audio:038]
+  分割  [audio:005]
+  複製  [audio:007]
+  削除  [audio:039]
   ループ範囲を設定  [audio:009]
-  編集
-    名前を変更…  [audio:006]
-    切り取り  [audio:037]
-    コピー  [audio:038]
   クリップ
-    トランスポーズ  [audio:002]
     クリップをミュート  [audio:008]
     クリップをループ  [audio:live-clip-loop]
   オーディオ
-    テンポ  [audio:000]
-    速さ  [audio:001]
-    微調整  [audio:003]
     曲のテンポに合わせる  [audio:004]
     フェードを削除  [audio:027]  (dim)
     ゲインを戻す  [audio:028]  (dim)
@@ -58,35 +57,16 @@ audio (the sample song)
       新しいトラックにバウンス  [audio:034]
     選択範囲を書き出す…  [audio:035]
 midi (the sample song)
+  名前を変更…  [midi:002]
+  トランスポーズ  [midi:000]
   ピアノロールで開く  [midi:001]
-  クリップを分割  [midi:003]
-  クリップを複製  [midi:004]
-  クリップを削除  [midi:035]
+  切り取り  [midi:033]
+  コピー  [midi:034]
+  分割  [midi:003]
+  複製  [midi:004]
+  削除  [midi:035]
   ループ範囲を設定  [midi:006]
-  色
-    トラックの色  [midi:007]
-      [midi:008]
-      [midi:009]
-      [midi:010]
-      [midi:011]
-      [midi:012]
-      [midi:013]
-      [midi:014]
-      [midi:015]
-      [midi:016]
-      [midi:017]
-      [midi:018]
-      [midi:019]
-      [midi:020]
-      [midi:021]
-      [midi:022]
-      [midi:023]
-  編集
-    名前を変更…  [midi:002]
-    切り取り  [midi:033]
-    コピー  [midi:034]
   クリップ
-    トランスポーズ  [midi:000]
     クリップをミュート  [midi:005]
     クリップをループ  [midi:live-clip-loop]
     ARA プラグインを追加…  [midi:028]  (dim)
@@ -96,6 +76,25 @@ midi (the sample song)
       50%  [midi:025]
       元に戻す  [midi:026]  (dim)
     トランスポーズをノートに反映  [midi:027]  (dim)
+  表示
+    色
+      トラックの色  [midi:007]
+        [midi:008]
+        [midi:009]
+        [midi:010]
+        [midi:011]
+        [midi:012]
+        [midi:013]
+        [midi:014]
+        [midi:015]
+        [midi:016]
+        [midi:017]
+        [midi:018]
+        [midi:019]
+        [midi:020]
+        [midi:021]
+        [midi:022]
+        [midi:023]
   書き出し
     バウンス
       クリップをバウンス  [midi:029]
@@ -103,35 +102,16 @@ midi (the sample song)
     選択範囲を書き出す…  [midi:031]
     MIDI ファイルとして書き出す…  [midi:032]
 midi (a range over it)
+  名前を変更…  [midi:002]
+  トランスポーズ  [midi:000]
   ピアノロールで開く  [midi:001]
-  クリップを分割  [midi:003]
-  クリップを複製  [midi:004]
-  クリップを削除  [midi:035]
+  切り取り  [midi:033]
+  コピー  [midi:034]
+  分割  [midi:003]
+  複製  [midi:004]
+  削除  [midi:035]
   ループ範囲を設定  [midi:006]
-  色
-    トラックの色  [midi:007]
-      [midi:008]
-      [midi:009]
-      [midi:010]
-      [midi:011]
-      [midi:012]
-      [midi:013]
-      [midi:014]
-      [midi:015]
-      [midi:016]
-      [midi:017]
-      [midi:018]
-      [midi:019]
-      [midi:020]
-      [midi:021]
-      [midi:022]
-      [midi:023]
-  編集
-    名前を変更…  [midi:002]
-    切り取り  [midi:033]
-    コピー  [midi:034]
   クリップ
-    トランスポーズ  [midi:000]
     クリップをミュート  [midi:005]
     クリップをループ  [midi:live-clip-loop]
     ARA プラグインを追加…  [midi:028]  (dim)
@@ -141,6 +121,25 @@ midi (a range over it)
       50%  [midi:025]
       元に戻す  [midi:026]  (dim)
     トランスポーズをノートに反映  [midi:027]  (dim)
+  表示
+    色
+      トラックの色  [midi:007]
+        [midi:008]
+        [midi:009]
+        [midi:010]
+        [midi:011]
+        [midi:012]
+        [midi:013]
+        [midi:014]
+        [midi:015]
+        [midi:016]
+        [midi:017]
+        [midi:018]
+        [midi:019]
+        [midi:020]
+        [midi:021]
+        [midi:022]
+        [midi:023]
   書き出し
     バウンス
       選択範囲をバウンス  [midi:live-range-bounce]

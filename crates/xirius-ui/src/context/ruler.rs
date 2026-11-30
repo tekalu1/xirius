@@ -28,13 +28,13 @@ impl Studio {
         &mut self,
         g: &Geometry,
         grip: Option<LoopGrip>,
-        at: Tick,
+        (at, seek_at): (Tick, Tick),
         x: f32,
         y: f32,
     ) -> bool {
         let items = match grip {
             Some(LoopGrip::Start | LoopGrip::End | LoopGrip::Body) => self.loop_items(g),
-            _ => self.ruler_items(at),
+            _ => self.ruler_items(at, seek_at),
         };
         self.open_classified(
             if matches!(grip, Some(LoopGrip::Start | LoopGrip::End | LoopGrip::Body)) {
@@ -50,7 +50,7 @@ impl Studio {
     }
 
     /// S10: what can be done at a point of the ruler.
-    fn ruler_items(&mut self, at: Tick) -> Vec<Item> {
+    fn ruler_items(&mut self, at: Tick, seek_at: Tick) -> Vec<Item> {
         let p = self.project();
         let bpm = p
             .tempo
@@ -71,7 +71,7 @@ impl Studio {
             })
             .collect();
         vec![
-            Item::act("ここから再生", "", Act::PlayFrom(at)),
+            Item::act("ここから再生", "", Act::PlayFrom(seek_at)),
             self.ctx_cmd("marker.add", json!({"at": at})),
             self.ctx_cmd("loop.start.set", json!({ "at": at })),
             self.ctx_cmd("loop.end.set", json!({ "at": at })),

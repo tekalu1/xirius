@@ -206,6 +206,11 @@ fn press_at(s: &mut Studio, g: &Geometry, path: &[usize], label: &str) -> Result
             return Err("its submenu did not open".into());
         }
     }
+    let inline_name = s
+        .ctx
+        .as_ref()
+        .and_then(|c| c.inline_name())
+        .is_some_and(|i| i.label == label);
     // A list longer than the window scrolls, a row at a time, until the row shows.
     let cell = loop {
         let popup = s.popup.as_mut().ok_or("no menu is open")?;
@@ -214,7 +219,13 @@ fn press_at(s: &mut Studio, g: &Geometry, path: &[usize], label: &str) -> Result
             .cells
             .iter()
             .rev()
-            .find(|c| c.text == label && !matches!(c.look, crate::popup::Look::Input))
+            .find(|c| {
+                if inline_name {
+                    c.action == Some(crate::popup::Action::CtxName)
+                } else {
+                    c.text == label && !matches!(c.look, crate::popup::Look::Input)
+                }
+            })
             .cloned();
         match found {
             Some(cell) => break cell,

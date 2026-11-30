@@ -199,6 +199,7 @@ pub enum Action {
     CtxAncestor(usize, Box<Action>),
     /// The search box at the top of a long menu: it takes the keys (UI-313).
     CtxSearch,
+    CtxName,
     /// A press in the meter's pop-over.
     Meter(crate::meter_popup::MAct),
     /// A press in the list of what a preset applied adjusted.
@@ -304,6 +305,8 @@ pub struct Popup {
     pub ctx_query: Option<String>,
     /// The search box of a right-click menu takes the keys now (no value's field does).
     pub ctx_search: bool,
+    pub ctx_name: Option<(String, bool)>,
+    pub ctx_name_editing: bool,
     /// The list of a [`PopupKind::Skipped`].
     pub skipped: Option<crate::dawproject_ui::List>,
     /// The files of a [`PopupKind::Cleanup`].
@@ -353,6 +356,8 @@ impl Popup {
             preset_save: None,
             ctx_query: None,
             ctx_search: false,
+            ctx_name: None,
+            ctx_name_editing: false,
             skipped: None,
             cleanup: None,
         }
@@ -369,6 +374,23 @@ impl Popup {
         self.pick.as_ref().map(|p| p.current()).unwrap_or_default()
     }
 
+    const CTX_NAME_ROOM: f32 = Layout::MENU_ROW_H + xirius_design::Space::X2.px();
+
+    pub(crate) fn context_room(&self, height: f32) -> f32 {
+        height
+            - 8.0
+            - if self.ctx_query.is_some() {
+                crate::search_box::MENU_ROOM
+            } else {
+                0.0
+            }
+            - if self.ctx_name.is_some() && self.ctx_parents.is_empty() {
+                Self::CTX_NAME_ROOM
+            } else {
+                0.0
+            }
+    }
+
     /// How far the wheel can move the list down at the window `size` (a list
     /// menu's rows shrink to the screen's edge, so it counts with it).
     pub fn max_offset(&self, size: (f32, f32)) -> usize {
@@ -378,13 +400,7 @@ impl Popup {
                 let cells = crate::context::cells(&rows, crate::context::width(&rows));
                 let height = cells.iter().map(|c| c.rect.bottom()).fold(0.0f32, f32::max)
                     + Layout::POPUP_PAD;
-                let room = size.1
-                    - 8.0
-                    - if self.ctx_query.is_some() {
-                        crate::search_box::MENU_ROOM
-                    } else {
-                        0.0
-                    };
+                let room = self.context_room(size.1);
                 ((height - room).max(0.0) / Layout::MENU_ROW_H).ceil() as usize
             }
             PopupKind::History => {
@@ -839,13 +855,7 @@ impl Popup {
                 None => {
                     let w = crate::context::width(&self.ctx);
                     let mut cells = crate::context::cells(&self.ctx, w);
-                    let room = size.1
-                        - 8.0
-                        - if self.ctx_query.is_some() {
-                            crate::search_box::MENU_ROOM
-                        } else {
-                            0.0
-                        };
+                    let room = self.context_room(size.1);
                     let scroll = self.offset.min(self.max_offset(size)) as f32 * Layout::MENU_ROW_H;
                     for cell in &mut cells {
                         cell.rect.y -= scroll;
@@ -861,12 +871,36 @@ impl Popup {
                         let mut input = crate::context::ask::cells(query, w);
                         input[0].icon = Some("search");
                         input[0].rect.h = crate::search_box::HEIGHT;
-                        if let Some(f) = &self.ctx_field {
+                        if self.ctx_search
+                            && let Some(f) = &self.ctx_field
+                        {
                             input[0] = input[0].clone().field(f.clone());
                         }
                         input[0] = input[0].clone().act(Action::CtxSearch).on(self.ctx_search);
                         input.extend(cells);
                         cells = input;
+                    }
+                    if let Some((name, enabled)) = &self.ctx_name {
+                        for cell in &mut cells {
+                            cell.rect.y += Self::CTX_NAME_ROOM;
+                        }
+                        let pad = Layout::POPUP_PAD;
+                        let r = Rect::new(pad, pad, w - pad * 2.0, Layout::MENU_ROW_H);
+                        let cell = if self.ctx_name_editing {
+                            let mut cell = Cell::new(r, Look::Input).text(name).on(true);
+                            if let Some(field) = &self.ctx_field {
+                                cell = cell.field(field.clone());
+                            }
+                            cell
+                        } else {
+                            Cell::new(r, Look::Note).text(name).tip("名前を変更…")
+                        };
+                        let cell = if *enabled {
+                            cell.act(Action::CtxName)
+                        } else {
+                            cell
+                        };
+                        cells.insert(0, cell);
                     }
                     (w, cells)
                 }

@@ -70,6 +70,10 @@ fn place(popup: &Popup, viewport: (f32, f32)) -> (PopupLayout, bool) {
     for depth in 0..=popup.ctx_parents.len() {
         let mut panel = popup.clone();
         panel.ctx_parents.clear();
+        if depth > 0 {
+            panel.ctx_name = None;
+            panel.ctx_name_editing = false;
+        }
         let ancestor = popup.ctx_parents.get(depth);
         if let Some((rows, _, offset)) = ancestor {
             panel.offset = *offset;

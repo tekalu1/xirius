@@ -14,7 +14,7 @@ use crate::studio::{Geometry, Studio};
 impl Studio {
     /// The right press in the roll: opens the menu of what is under it. False where the roll
     /// has no menu, or when no roll is open.
-    pub(crate) fn roll_context(&mut self, g: &Geometry, x: f32, y: f32) -> bool {
+    pub(crate) fn roll_context(&mut self, g: &Geometry, x: f32, y: f32, shift: bool) -> bool {
         let Some(ctx) = self.roll_input(g) else {
             return false;
         };
@@ -22,7 +22,7 @@ impl Studio {
             return false;
         }
         // The ruler and its loop band have the arrangement's menus (2026-11-05).
-        if let Some((grip, at)) = self.roll.ruler_menu_at(&ctx, x, y) {
+        if let Some((grip, at)) = self.roll.ruler_menu_at(&ctx, x, y, shift) {
             self.focus_arrange(false);
             return self.ruler_context(g, grip, at, x, y);
         }

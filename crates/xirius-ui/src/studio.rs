@@ -1979,15 +1979,11 @@ impl Studio {
                         // design-lint: allow(ui-blocking-io) PRJ-030/031: memory-only snapshot/queue; producers release this mutex before I/O.
                         .lock()
                         .unwrap_or_else(|e| e.into_inner());
-                    crate::mouse_dispatch::action(
-                        &s.mousemap,
-                        "ruler.any.empty.click",
-                        self.arrange.mods,
-                    )
+                    crate::mouse_dispatch::ruler_click(&s.mousemap, self.arrange.mods)
                 };
                 if matches!(act.as_deref(), None | Some("transport.locate")) {
                     // design-lint: allow(ui-blocking-io) PRJ-031: transport playhead seek updates memory and submits an engine command.
-                    self.seek(tick);
+                    self.seek(self.pointer_seek_tick(tick, self.arrange.mods.shift));
                 }
                 true
             }
@@ -2398,10 +2394,20 @@ impl Studio {
             .then(|| self.perf_view());
         let ctx = (self.popup.as_ref().map(|p| p.kind) == Some(PopupKind::Context))
             .then(|| self.context_rows());
-        let ask = self
-            .ctx
-            .as_ref()
-            .and_then(|s| s.ask.as_ref())
+        let current_ask = self.ctx.as_ref().and_then(|s| s.ask.as_ref());
+        let ctx_name_editing = current_ask.is_some_and(|a| a.inline_initial.is_some());
+        let ctx_name = self.ctx.as_ref().and_then(|s| {
+            let item = s.inline_name()?;
+            let crate::context::Run::Ask(_, _, _, initial) = &item.run else {
+                return None;
+            };
+            let name = current_ask
+                .filter(|_| ctx_name_editing)
+                .map_or_else(|| initial.clone(), |a| a.input.text());
+            Some((name, item.enabled))
+        });
+        let ask = current_ask
+            .filter(|_| !ctx_name_editing)
             .map(|a| a.input.text());
         let query = if ask.is_none() {
             self.context_query()
@@ -2450,7 +2456,10 @@ impl Studio {
                 .and_then(|a| a.preset.clone());
             p.ctx_query = query;
             p.ctx_field = ctx_field;
-            p.ctx_search = self.ctx.as_ref().is_some_and(|s| s.field.is_none());
+            p.ctx_search =
+                !ctx_name_editing && self.ctx.as_ref().is_some_and(|s| s.field.is_none());
+            p.ctx_name = ctx_name;
+            p.ctx_name_editing = ctx_name_editing;
         }
         p.history = self.song.history();
         p.notes = self.song.history_notes();
@@ -2845,6 +2854,7 @@ impl Studio {
                 self.context_restore(depth);
                 return self.popup_action(g, *action);
             }
+            Action::CtxName => return self.context_name_edit(),
             Action::CtxSearch => {
                 self.context_search();
                 return true;

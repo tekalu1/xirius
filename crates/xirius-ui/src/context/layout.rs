@@ -4,7 +4,8 @@
 //! R1 up to 12 root rows are laid out as the caller gave them, with no category groups;
 //! R2 only 13 or more rows spanning two or more categories become groups;
 //! R3 a group that would hold one row is not made;
-//! R4 rows that all fall in one category are not grouped.
+//! R4 rows that all fall in one category are not grouped;
+//! R9 single clip menus have declared controls, direct rows, and groups.
 use super::{Item, Run};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -97,6 +98,41 @@ pub fn shape(rows: usize, categories: usize) -> Shape {
     } else {
         Shape::Grouped
     }
+}
+
+#[cfg(test)]
+pub(super) fn is_clip_control(item: &Item) -> bool {
+    item.inline_name || matches!(item.run, Run::Field(..))
+}
+
+pub(super) fn build_clip(
+    controls: Vec<Item>,
+    direct: Vec<Item>,
+    entries: Vec<Entry>,
+) -> Result<Vec<Item>, Error> {
+    let mut by_category: [Vec<Entry>; 12] = std::array::from_fn(|_| Vec::new());
+    for entry in entries {
+        by_category[entry.category as usize].push(entry);
+    }
+    let mut groups = Vec::new();
+    let mut extra = Vec::new();
+    for (category, entries) in Category::ALL.into_iter().zip(by_category) {
+        if entries.is_empty() {
+            continue;
+        }
+        let rows = render(face(entries));
+        if rows.len() == 1 && category == Category::Device {
+            extra.extend(rows);
+        } else {
+            groups.push(Item::sub(category.label(), rows).enabled(true));
+        }
+    }
+    let actions = apart(vec![direct, groups, extra]);
+    let count = root_rows(&actions);
+    if count > ROOT_ROWS {
+        return Err(Error::TooManyRootRows(count));
+    }
+    Ok(apart(vec![controls, actions]))
 }
 
 fn is_row(item: &Item) -> bool {

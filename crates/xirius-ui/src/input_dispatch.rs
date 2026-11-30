@@ -354,8 +354,8 @@ impl Studio {
                 candidates.insert(0, Chord::new(bits(mods), &code));
             }
             let no_notes = self.roll.selected.is_empty();
-            candidates.into_iter().find_map(|c| {
-                let hit = s.keymap.lookup(context, &c)?;
+            let exact = candidates.iter().find_map(|c| {
+                let hit = s.keymap.lookup(context, c)?;
                 // Shift+↑↓ move the roll's selected notes an octave (UI-295); with none, the
                 // key goes on to the wider row and the selection grows.
                 if no_notes
@@ -364,9 +364,21 @@ impl Studio {
                     && hit.1.starts_with("note.transpose")
                 {
                     let wider = *xirius_prefs::catalog::chain("roll").get(1)?;
-                    return s.keymap.lookup(wider, &c);
+                    return s.keymap.lookup(wider, c);
                 }
                 Some(hit)
+            });
+            exact.or_else(|| {
+                if !mods.shift {
+                    return None;
+                }
+                // The locate shortcut can also be used with the temporary snap override.
+                candidates.iter().find_map(|c| {
+                    let chord = Chord::new(c.mods & !xirius_prefs::chord::SHIFT, &c.key);
+                    s.keymap
+                        .lookup(context, &chord)
+                        .filter(|(_, command)| command == "transport.locate-mouse")
+                })
             })
         };
         let Some((_, command)) = binding else {
@@ -376,10 +388,14 @@ impl Studio {
         if self.home_shown() && !crate::home::is_window_command(&command) {
             return false;
         }
-        self.run_binding(g, &command)
+        self.run_binding_with_shift(g, &command, mods.shift)
     }
 
     pub fn run_binding(&mut self, g: &Geometry, binding: &str) -> bool {
+        self.run_binding_with_shift(g, binding, false)
+    }
+
+    fn run_binding_with_shift(&mut self, g: &Geometry, binding: &str, shift: bool) -> bool {
         let (name, args) = match xirius_prefs::cmdline::parse(binding, Some(self.song.registry())) {
             Ok(v) => v,
             Err(e) => {
@@ -398,7 +414,7 @@ impl Studio {
             (name, args)
         };
         // design-lint: allow(ui-blocking-io) PRJ-031 review: guarded UI dispatcher; Session I/O is deferred and macros await the actual owner before continuing.
-        self.run_parsed(g, name, args)
+        self.run_parsed_with_shift(g, name, args, shift)
     }
 
     /// Runs a command by its (current) name and arguments: what a typed binding, a key, the
@@ -408,6 +424,16 @@ impl Studio {
         g: &Geometry,
         name: String,
         args: Map<String, Value>,
+    ) -> bool {
+        self.run_parsed_with_shift(g, name, args, false)
+    }
+
+    fn run_parsed_with_shift(
+        &mut self,
+        g: &Geometry,
+        name: String,
+        args: Map<String, Value>,
+        shift: bool,
     ) -> bool {
         if self.macro_run.is_some() && !self.macro_stepping {
             return true;
@@ -624,8 +650,22 @@ impl Studio {
                 return true;
             }
             "transport.locate-mouse" => {
+                let (x, y) = self.input_map.pointer;
+                let at = self
+                    .roll_input(g)
+                    .filter(|ctx| ctx.body.contains(x, y))
+                    .map_or_else(
+                        || self.pointer_seek_tick(self.tick_at(g, x), shift),
+                        |ctx| {
+                            self.roll.pointer_seek_tick(
+                                &ctx,
+                                self.roll.ruler_scale(&ctx).tick(x),
+                                shift,
+                            )
+                        },
+                    );
                 // design-lint: allow(ui-blocking-io) PRJ-031: transport playhead seek updates memory and submits an engine command.
-                self.seek(self.tick_at(g, self.input_map.pointer.0).max(0));
+                self.seek(at);
                 return true;
             }
             "loop.selection" | "transport.locate-selection" => {

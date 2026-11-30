@@ -4,88 +4,91 @@
     "key": "audio",
     "target": "オーディオクリップ",
     "tobe": [
-      "クリップを分割"
+      "分割"
     ],
     "category": "クリップ",
-    "label": "クリップを分割",
+    "label": "分割",
     "command": "clip.split",
-    "args": {}
+    "args": {},
+    "direct_order": 3
   },
   {
     "id": "audio:007",
     "key": "audio",
     "target": "オーディオクリップ",
     "tobe": [
-      "クリップを複製"
+      "複製"
     ],
     "category": "編集",
-    "label": "クリップを複製",
+    "label": "複製",
     "command": "clip.duplicate",
-    "args": {}
+    "args": {},
+    "direct_order": 4
   },
   {
     "id": "audio:039",
     "key": "audio",
     "target": "オーディオクリップ",
     "tobe": [
-      "クリップを削除"
+      "削除"
     ],
     "category": "編集",
-    "label": "クリップを削除",
+    "label": "削除",
     "command": "clip.delete",
-    "args": {}
+    "args": {},
+    "direct_order": 5
   },
   {
     "id": "audio:006",
     "key": "audio",
     "target": "オーディオクリップ",
     "tobe": [
-      "編集",
       "名前を変更…"
     ],
     "category": "編集",
     "label": "名前を変更…",
     "command": "clip.rename",
-    "args": {}
+    "args": {},
+    "control_order": 0
   },
   {
     "id": "audio:037",
     "key": "audio",
     "target": "オーディオクリップ",
     "tobe": [
-      "編集",
       "切り取り"
     ],
     "category": "編集",
     "label": "切り取り",
     "command": "edit.cut",
-    "args": {}
+    "args": {},
+    "direct_order": 1
   },
   {
     "id": "audio:038",
     "key": "audio",
     "target": "オーディオクリップ",
     "tobe": [
-      "編集",
       "コピー"
     ],
     "category": "編集",
     "label": "コピー",
     "command": "edit.copy",
-    "args": {}
+    "args": {},
+    "direct_order": 2
   },
   {
     "id": "audio:002",
     "key": "audio",
     "target": "オーディオクリップ",
     "tobe": [
-      "クリップ",
       "トランスポーズ"
     ],
     "category": "クリップ",
     "label": "トランスポーズ",
     "command": "clip.transpose",
-    "args": {}
+    "args": {},
+    "control_order": 1
   },
   {
     "id": "audio:008",
@@ -105,39 +108,39 @@
     "key": "audio",
     "target": "オーディオクリップ",
     "tobe": [
-      "オーディオ",
       "テンポ"
     ],
     "category": "オーディオ",
     "label": "テンポ",
     "command": "clip.tempo.set",
-    "args": {}
+    "args": {},
+    "control_order": 3
   },
   {
     "id": "audio:001",
     "key": "audio",
     "target": "オーディオクリップ",
     "tobe": [
-      "オーディオ",
       "速さ"
     ],
     "category": "オーディオ",
     "label": "速さ",
     "command": "clip.speed.set",
-    "args": {}
+    "args": {},
+    "control_order": 4
   },
   {
     "id": "audio:003",
     "key": "audio",
     "target": "オーディオクリップ",
     "tobe": [
-      "オーディオ",
       "微調整"
     ],
     "category": "オーディオ",
     "label": "微調整",
     "command": "clip.tune",
-    "args": {}
+    "args": {},
+    "control_order": 2
   },
   {
     "id": "audio:004",
@@ -239,13 +242,13 @@
     "key": "audio",
     "target": "オーディオクリップ",
     "tobe": [
-      "時間",
       "ループ範囲を設定"
     ],
     "category": "時間",
     "label": "ループ範囲を設定",
     "command": "loop.set",
-    "args": {}
+    "args": {},
+    "direct_order": 6
   },
   {
     "id": "audio:010",
@@ -587,95 +590,99 @@
     "category": "表示",
     "label": "ピアノロールで開く",
     "command": "clip.open",
-    "args": {}
+    "args": {},
+    "direct_order": 0
   },
   {
     "id": "midi:003",
     "key": "midi",
     "target": "MIDIクリップ",
     "tobe": [
-      "クリップを分割"
+      "分割"
     ],
     "category": "クリップ",
-    "label": "クリップを分割",
+    "label": "分割",
     "command": "clip.split",
-    "args": {}
+    "args": {},
+    "direct_order": 3
   },
   {
     "id": "midi:004",
     "key": "midi",
     "target": "MIDIクリップ",
     "tobe": [
-      "クリップを複製"
+      "複製"
     ],
     "category": "編集",
-    "label": "クリップを複製",
+    "label": "複製",
     "command": "clip.duplicate",
-    "args": {}
+    "args": {},
+    "direct_order": 4
   },
   {
     "id": "midi:002",
     "key": "midi",
     "target": "MIDIクリップ",
     "tobe": [
-      "編集",
       "名前を変更…"
     ],
     "category": "編集",
     "label": "名前を変更…",
     "command": "clip.rename",
-    "args": {}
+    "args": {},
+    "control_order": 0
   },
   {
     "id": "midi:033",
     "key": "midi",
     "target": "MIDIクリップ",
     "tobe": [
-      "編集",
       "切り取り"
     ],
     "category": "編集",
     "label": "切り取り",
     "command": "edit.cut",
-    "args": {}
+    "args": {},
+    "direct_order": 1
   },
   {
     "id": "midi:034",
     "key": "midi",
     "target": "MIDIクリップ",
     "tobe": [
-      "編集",
       "コピー"
     ],
     "category": "編集",
     "label": "コピー",
     "command": "edit.copy",
-    "args": {}
+    "args": {},
+    "direct_order": 2
   },
   {
     "id": "midi:035",
     "key": "midi",
     "target": "MIDIクリップ",
     "tobe": [
-      "クリップを削除"
+      "削除"
     ],
     "category": "編集",
-    "label": "クリップを削除",
+    "label": "削除",
     "command": "clip.delete",
-    "args": {}
+    "args": {},
+    "direct_order": 5
   },
   {
     "id": "midi:000",
     "key": "midi",
     "target": "MIDIクリップ",
     "tobe": [
-      "クリップ",
       "トランスポーズ"
     ],
     "category": "クリップ",
     "label": "トランスポーズ",
     "command": "clip.transpose",
-    "args": {}
+    "args": {},
+    "control_order": 1
   },
   {
     "id": "midi:005",
@@ -771,13 +778,13 @@
     "key": "midi",
     "target": "MIDIクリップ",
     "tobe": [
-      "時間",
       "ループ範囲を設定"
     ],
     "category": "時間",
     "label": "ループ範囲を設定",
     "command": "loop.set",
-    "args": {}
+    "args": {},
+    "direct_order": 6
   },
   {
     "id": "midi:007",

@@ -25,7 +25,7 @@ fn win_move(s: &mut Studio, g: &Geometry, x: f32, y: f32, m: Mods) {
         || s.edge_move(g, y)
         || s.side_move(g, x)
         || s.pan_move(g, x, y)
-        || s.ruler_drag_move(g, x, y)
+        || s.ruler_drag_move(g, x, y, m.shift)
     {
         return;
     }

@@ -126,9 +126,9 @@ fn delete_and_a_right_press_off_a_draft_do_nothing() {
             Off::Press(row) => {
                 let r = s.home_layout(&g).unwrap().rect(row_spot(&s, &g, row));
                 let at = centre(r.unwrap());
-                Some(s.window_right_press(&g, at.0, at.1))
+                Some(s.window_right_press(&g, at.0, at.1, false))
             }
-            Off::Empty => Some(s.window_right_press(&g, g.size.0 - 10.0, g.size.1 - 10.0)),
+            Off::Empty => Some(s.window_right_press(&g, g.size.0 - 10.0, g.size.1 - 10.0, false)),
         };
         // The list's Delete is its own key; a right press off a draft goes no further.
         let want = match case {
@@ -202,7 +202,7 @@ fn a_right_press_on_a_draft_row_opens_the_one_row_menu_and_chooses_the_row() {
             .rect(row_spot(&s, &g, 0))
             .unwrap(),
     );
-    assert!(s.window_right_press(&g, at.0, at.1));
+    assert!(s.window_right_press(&g, at.0, at.1, false));
     assert!(s.context_open());
     let rows = s.context_rows();
     assert_eq!(rows.len(), 1);

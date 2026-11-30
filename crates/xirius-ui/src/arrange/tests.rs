@@ -301,7 +301,7 @@ fn the_mark_opens_the_rows_menu_and_joins_a_shift_selection() {
     assert!(matches!(s.hit(&g, at.0, at.1), Hit::TrackMark(t) if t == keys));
 
     // The right press on the mark gives the row's menu, the one the head's plain part gives.
-    assert!(s.timeline_context(&g, at.0, at.1));
+    assert!(s.timeline_context(&g, at.0, at.1, false));
     let on_mark: Vec<String> = s.context_rows().into_iter().map(|r| r.label).collect();
     s.ctx = None;
     s.popup = None;
@@ -311,7 +311,7 @@ fn the_mark_opens_the_rows_menu_and_joins_a_shift_selection() {
         g.column.x + parts.name_x + 2.0,
         s.row_y(&g, &row) + RowParts::LINE_1_Y + 4.0,
     );
-    assert!(s.timeline_context(&g, plain.0, plain.1));
+    assert!(s.timeline_context(&g, plain.0, plain.1, false));
     let on_row: Vec<String> = s.context_rows().into_iter().map(|r| r.label).collect();
     assert_eq!(on_mark, on_row);
     s.ctx = None;

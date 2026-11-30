@@ -24,6 +24,7 @@ pub struct Ask {
     pub input: Field,
     /// The box takes a number.
     pub number: bool,
+    pub inline_initial: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -386,8 +387,27 @@ impl Studio {
             Run::AskNumber(n, a, g, i) => (true, (n, a, g, i)),
             _ => return,
         };
+        let inline = self
+            .ctx
+            .as_ref()
+            .and_then(|st| st.inline_name())
+            .is_some_and(|item| matches!(&item.run, Run::Ask(command, ..) if *command == name));
+        if inline {
+            self.close_wheel_group();
+            if let Some(st) = self.ctx.as_mut() {
+                st.field = None;
+                if let Some(search) = &mut st.search {
+                    search.field = Field::new(FieldId::Search, String::new());
+                }
+            }
+            self.filter_context();
+            if let Some(popup) = &mut self.popup {
+                popup.offset = 0;
+            }
+        }
         if let Some(st) = self.ctx.as_mut() {
             st.ask = Some(Ask {
+                inline_initial: inline.then(|| initial.clone()),
                 preset: None,
                 name,
                 args,
@@ -401,6 +421,39 @@ impl Studio {
             });
         }
         self.refresh_popup();
+    }
+
+    pub(crate) fn context_name_edit(&mut self) -> bool {
+        let Some(state) = &self.ctx else { return false };
+        if state
+            .ask
+            .as_ref()
+            .is_some_and(|ask| ask.inline_initial.is_some())
+        {
+            return true;
+        }
+        let Some(run) = state
+            .inline_name()
+            .filter(|item| item.enabled)
+            .map(|item| item.run.clone())
+        else {
+            return false;
+        };
+        self.ask_open(run);
+        true
+    }
+
+    fn context_name_cancel(&mut self) -> bool {
+        let Some(st) = &mut self.ctx else {
+            return false;
+        };
+        if st.ask.as_ref().is_none_or(|a| a.inline_initial.is_none()) {
+            return false;
+        }
+        st.ask = None;
+        self.filter_context();
+        self.refresh_popup();
+        true
     }
 
     /// The box, while the menu asks for a name.
@@ -478,6 +531,7 @@ impl Studio {
 
     /// Gives the keys to the menu's search box (it keeps the search box's composition clear).
     pub(crate) fn context_search(&mut self) {
+        self.context_name_cancel();
         if self.ctx.as_ref().is_some_and(|s| !s.trail.is_empty()) {
             self.context_restore(0);
         }
@@ -508,6 +562,9 @@ impl Studio {
         }
         match key {
             "escape" => {
+                if self.context_name_cancel() {
+                    return Some(true);
+                }
                 if self.ctx.as_ref().is_some_and(|s| s.ask.is_none())
                     && let Some(search) = self.ctx.as_mut().and_then(|s| s.search.as_mut())
                     && !search.field.value.is_empty()
@@ -566,6 +623,12 @@ impl Studio {
             return;
         };
         let text = ask.input.value.trim().to_string();
+        if let Some(initial) = &ask.inline_initial
+            && (text.is_empty() || text == initial.trim())
+        {
+            self.context_name_cancel();
+            return;
+        }
         let value = if text.is_empty() {
             None
         } else if ask.number {

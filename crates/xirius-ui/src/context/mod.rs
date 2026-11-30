@@ -192,6 +192,7 @@ pub enum Act {
 pub struct Item {
     /// Approved routing identity; dynamic candidates share the generating rule's identity.
     pub ledger_id: Option<String>,
+    pub inline_name: bool,
     pub label: String,
     /// The key, as the palette writes it.
     pub key: String,
@@ -215,6 +216,7 @@ impl Item {
     pub(crate) fn new(label: &str, run: Run) -> Item {
         Item {
             ledger_id: None,
+            inline_name: false,
             label: label.to_string(),
             key: String::new(),
             enabled: true,
@@ -387,7 +389,26 @@ pub struct State {
 }
 
 impl State {
+    pub(crate) fn inline_name(&self) -> Option<&Item> {
+        let root = self
+            .trail
+            .first()
+            .or_else(|| self.search.as_ref().map(|s| &s.pool));
+        root.unwrap_or(&self.items)
+            .iter()
+            .find(|item| item.inline_name)
+    }
+
+    fn hides_name_row(&self, item: &Item) -> bool {
+        item.inline_name
+            && self
+                .search
+                .as_ref()
+                .is_none_or(|s| s.field.value.trim().is_empty())
+    }
+
     pub fn rows(&self) -> Vec<Row> {
+        let single_clip = self.inline_name().is_some();
         self.items
             .iter()
             .enumerate()
@@ -407,7 +428,7 @@ impl State {
                 gap: matches!(i.run, Run::Gap),
                 title: matches!(i.run, Run::Title),
                 back: matches!(i.run, Run::Back),
-                hidden: false,
+                hidden: self.hides_name_row(i),
                 swatch: i.swatch,
                 mark: i.mark,
                 field: match &i.run {
@@ -415,6 +436,7 @@ impl State {
                         *kind,
                         *value,
                         self.field.as_ref().filter(|t| t.row == n),
+                        single_clip,
                     )),
                     _ => None,
                 },
@@ -665,18 +687,20 @@ impl Studio {
         if let Some(search) = &mut search {
             search.pool = items.clone();
         }
-        // The transposition's field takes the keys when the menu opens (UI-313, P3-5 of review
-        // 15): the caret and its ring are there at once, the search box keeps none of the IME's
-        // composition, and a menu without it gives the keys to its first value's field. A
-        // destructible field such as the tempo is not picked first on an audio clip.
-        let first = items
-            .iter()
-            .position(|i| i.enabled && matches!(i.run, Run::Field(fields::Kind::Semis, ..)))
-            .or_else(|| {
+        // A single clip menu opens with search focused (R9). Other menus keep their previous
+        // initial field focus: transpose first, then any other available value (UI-313).
+        let first = (!items.iter().any(|item| item.inline_name))
+            .then(|| {
                 items
                     .iter()
-                    .position(|i| i.enabled && matches!(i.run, Run::Field(..)))
-            });
+                    .position(|i| i.enabled && matches!(i.run, Run::Field(fields::Kind::Semis, ..)))
+                    .or_else(|| {
+                        items
+                            .iter()
+                            .position(|i| i.enabled && matches!(i.run, Run::Field(..)))
+                    })
+            })
+            .flatten();
         self.ctx = Some(State {
             parent_rows: Vec::new(),
             parent_offsets: Vec::new(),
@@ -764,6 +788,7 @@ impl Studio {
             st.hover_pending = None;
             st.cursors.push(st.cursor.take());
             st.search = None;
+            st.ask = None;
             st.field = None;
             self.refresh_popup();
             return true;
@@ -872,6 +897,10 @@ impl Studio {
     /// The right press at a point of the body: opens the menu of what is there. False when
     /// no scene claims the point.
     pub(crate) fn scene_context(&mut self, g: &Geometry, x: f32, y: f32) -> bool {
+        self.scene_context_at(g, x, y, false)
+    }
+
+    pub(crate) fn scene_context_at(&mut self, g: &Geometry, x: f32, y: f32, shift: bool) -> bool {
         // The start screen covers the song: what is under it is not drawn and has no menu.
         if self.home_shown() {
             return false;
@@ -892,12 +921,12 @@ impl Studio {
             return true;
         }
         if self.roll_input(g).is_some_and(|c| c.body.contains(x, y)) {
-            return self.roll_context(g, x, y);
+            return self.roll_context(g, x, y, shift);
         }
         if self.mixer_shown() && g.drawer_body.contains(x, y) {
             return self.mixer_context(g, x, y);
         }
-        self.timeline_context(g, x, y)
+        self.timeline_context(g, x, y, shift)
     }
 
     /// Shift+F10 and the menu key: the menu of what is selected where the keys go, opened where

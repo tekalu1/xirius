@@ -83,10 +83,13 @@ impl Studio {
                 // design-lint: allow(ui-blocking-io) PRJ-030/031: memory-only snapshot/queue; producers release this mutex before I/O.
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
-            (
-                crate::mouse_dispatch::action(&s.mousemap, "ruler.any.empty.drag", mods),
-                s.mousemap.changed.contains_key("ruler.any.empty.drag"),
-            )
+            let gesture = "ruler.any.empty.drag";
+            let action = crate::mouse_dispatch::action(&s.mousemap, gesture, mods).or_else(|| {
+                (mods == Mods::shift())
+                    .then(|| crate::mouse_dispatch::action(&s.mousemap, gesture, Mods::NONE))
+                    .flatten()
+            });
+            (action, s.mousemap.changed.contains_key(gesture))
         };
         let Some(action) = action.filter(|a| !a.is_empty()) else {
             return;
@@ -103,7 +106,7 @@ impl Studio {
     }
 
     /// The pointer moved with the button down. True when the view changed.
-    pub fn ruler_drag_move(&mut self, g: &Geometry, x: f32, y: f32) -> bool {
+    pub fn ruler_drag_move(&mut self, g: &Geometry, x: f32, y: f32, shift: bool) -> bool {
         let Some(grab) = &mut self.ruler_grab else {
             return false;
         };
@@ -127,16 +130,17 @@ impl Studio {
         let (place, at) = (grab.place, grab.from);
         if !grab.mapped && grab.direction == Some(Direction::Horizontal) {
             let tick = match place {
-                Place::Arrange => self.ruler_scale(g).tick(x),
+                Place::Arrange => self.pointer_seek_tick(self.ruler_scale(g).tick(x), shift),
                 Place::Roll => {
                     let Some(ctx) = self.roll_ctx(g) else {
                         return false;
                     };
-                    self.roll.ruler_scale(&ctx).tick(x)
+                    self.roll
+                        .pointer_seek_tick(&ctx, self.roll.ruler_scale(&ctx).tick(x), shift)
                 }
             };
             // design-lint: allow(ui-blocking-io) PRJ-031: transport seek updates memory and submits an engine command.
-            self.seek(tick.max(0));
+            self.seek(tick);
             return true;
         }
         let action = grab.action.clone();
@@ -220,10 +224,10 @@ mod tests {
         s.ruler_drag_down(&g, x, y, Mods::NONE);
         assert!(s.ruler_grab.is_some());
         assert!(
-            !s.ruler_drag_move(&g, x, y + 2.0),
+            !s.ruler_drag_move(&g, x, y + 2.0, false),
             "inside the slop nothing moves"
         );
-        assert!(s.ruler_drag_move(&g, x, y + 60.0));
+        assert!(s.ruler_drag_move(&g, x, y + 60.0, false));
         assert_eq!(
             crate::pointer::of_studio(&s, &g).style,
             gpui::CursorStyle::ResizeUpDown
@@ -238,7 +242,7 @@ mod tests {
         // Up zooms out.
         let zoomed = s.beat_w;
         s.ruler_drag_down(&g, x, y, Mods::NONE);
-        s.ruler_drag_move(&g, x, y - 80.0);
+        s.ruler_drag_move(&g, x, y - 80.0, false);
         assert!(s.beat_w < zoomed);
         s.ruler_drag_up();
     }
@@ -266,13 +270,13 @@ mod tests {
         let beat = s.beat_w;
         s.scroll.0 = 200.0;
         s.ruler_drag_down(&g, x, y, Mods::NONE);
-        s.ruler_drag_move(&g, x - 60.0, y);
+        s.ruler_drag_move(&g, x - 60.0, y, false);
         assert_eq!(s.beat_w, beat);
         assert!(s.scroll.0 > 200.0, "the time axis follows the pointer");
         s.ruler_drag_up();
         map(&mut s, "view.zoom.data");
         s.ruler_drag_down(&g, x, y, Mods::NONE);
-        s.ruler_drag_move(&g, x, y + 60.0);
+        s.ruler_drag_move(&g, x, y + 60.0, false);
         assert_eq!(s.beat_w, beat, "the rows' height, not the time axis");
         s.ruler_drag_up();
         map(&mut s, "");
@@ -286,11 +290,16 @@ mod tests {
         let (x, y) = below_band(&g);
         let beat = s.beat_w;
         s.ruler_drag_down(&g, x, y, Mods::NONE);
-        assert!(s.ruler_drag_move(&g, x + 60.0, y));
-        let first = s.playhead;
-        assert_eq!(first, s.ruler_scale(&g).tick(x + 60.0).max(0));
-        assert!(s.ruler_drag_move(&g, x + 120.0, y + 90.0));
-        assert_eq!(s.playhead, s.ruler_scale(&g).tick(x + 120.0).max(0));
+        assert!(s.ruler_drag_move(&g, x + 60.0, y, false));
+        assert_eq!(
+            s.playhead,
+            s.snap_tick(s.ruler_scale(&g).tick(x + 60.0), false)
+        );
+        assert!(s.ruler_drag_move(&g, x + 120.0, y + 90.0, false));
+        assert_eq!(
+            s.playhead,
+            s.snap_tick(s.ruler_scale(&g).tick(x + 120.0), false)
+        );
         assert_eq!(s.beat_w, beat, "direction stays horizontal");
         s.ruler_drag_up();
     }
@@ -303,7 +312,7 @@ mod tests {
         assert!(matches!(hit, crate::studio::Hit::Ruler(_)), "{hit:?}");
         s.ruler_drag_down(&g, x, y, Mods::NONE);
         s.press(&g, hit);
-        assert_eq!(s.playhead, s.px_to_ticks(x - g.lanes.x + s.scroll.0).max(0));
+        assert_eq!(s.playhead, s.snap_tick(s.tick_at(&g, x), false));
     }
 
     #[test]
@@ -320,7 +329,7 @@ mod tests {
         let before = s.roll.view(&ctx).beat_px;
         s.ruler_drag_down(&g, x, y, Mods::NONE);
         assert!(s.ruler_grab.is_some());
-        assert!(s.ruler_drag_move(&g, x, y + 60.0));
+        assert!(s.ruler_drag_move(&g, x, y + 60.0, false));
         assert!(s.roll.view(&ctx).beat_px > before);
         s.ruler_drag_up();
     }

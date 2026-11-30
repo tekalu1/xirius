@@ -45,6 +45,20 @@ impl Roll {
         self.loop_grip(ctx, f, x, y)
     }
 
+    /// The playhead uses the roll's grid, resolving through the clip's head.
+    pub(crate) fn pointer_seek_tick(&self, ctx: &Ctx, tick: Tick, shift: bool) -> Tick {
+        let tick = tick.max(0);
+        if shift {
+            tick
+        } else {
+            (ctx.tools
+                .snap
+                .snapped(&ctx.meter(self.beat_px), false, tick - ctx.clip.start)
+                + ctx.clip.start)
+                .max(0)
+        }
+    }
+
     /// A right press on the ruler: the loop grip under it (`None` below the band) and the
     /// tick the ruler's menu acts at, on the grid. `None` off the ruler. The menus are the
     /// arrangement's (2026-11-05).
@@ -53,16 +67,18 @@ impl Roll {
         ctx: &Ctx,
         x: f32,
         y: f32,
-    ) -> Option<(Option<LoopGrip>, Tick)> {
+        shift: bool,
+    ) -> Option<(Option<LoopGrip>, (Tick, Tick))> {
         self.sync(ctx);
         let f = self.frame(ctx.body);
         if !f.ruler.contains(x, y) {
             return None;
         }
         self.cancel();
-        let at = self.ruler_scale(ctx).tick(x).max(0) - ctx.clip.start;
-        let at = (ctx.snapped(self.beat_px, false, at) + ctx.clip.start).max(0);
-        Some((self.loop_grip(ctx, &f, x, y), at))
+        let tick = self.ruler_scale(ctx).tick(x).max(0);
+        let at = (ctx.snapped(self.beat_px, false, tick - ctx.clip.start) + ctx.clip.start).max(0);
+        let seek_at = self.pointer_seek_tick(ctx, tick, shift);
+        Some((self.loop_grip(ctx, &f, x, y), (at, seek_at)))
     }
 
     /// Whether a point on the ruler's lower half is on the clip's end handle.
@@ -86,14 +102,16 @@ impl Roll {
     /// grip or the body of the loop drags the loop; a press elsewhere on the
     /// band starts a new range without locating the playhead.
     pub(super) fn ruler_down(&mut self, ctx: &Ctx, f: &Frame, x: f32, y: f32) -> Out {
-        let at = self.ruler_scale(ctx).tick(x).max(0);
         if self.end_grab(ctx, f, x, y) {
             self.drag = Some(Drag::new(Mode::ClipEnd, (x, y)));
             return Out::used();
         }
         let Some(grip) = self.loop_grip(ctx, f, x, y) else {
+            let act = crate::mouse_dispatch::ruler_click(&ctx.mousemap, self.mods);
+            let seek = matches!(act.as_deref(), None | Some("transport.locate"));
+            let at = self.ruler_scale(ctx).tick(x);
             return Out {
-                seek: Some(at),
+                seek: seek.then(|| self.pointer_seek_tick(ctx, at, self.mods.shift)),
                 ..Out::used()
             };
         };

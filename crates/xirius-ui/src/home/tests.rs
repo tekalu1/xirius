@@ -985,7 +985,7 @@ fn a_right_press_over_the_start_screen_opens_no_menu_of_the_song_under_it() {
         }
     }
     for (x, y) in points {
-        assert!(!s.window_right_press(&g, x, y), "a menu at {x},{y}");
+        assert!(!s.window_right_press(&g, x, y, false), "a menu at {x},{y}");
         assert!(s.popup.is_none() && s.ctx.is_none(), "a menu at {x},{y}");
     }
     // The entries themselves do nothing either.
@@ -1005,7 +1005,7 @@ fn a_right_press_over_the_start_screen_opens_no_menu_of_the_song_under_it() {
     assert!(!open.home_shown());
     let g = open.geometry(1280.0, 720.0);
     let (x, y) = menu_places(&open, &g, t)[0].1;
-    assert!(open.window_right_press(&g, x, y));
+    assert!(open.window_right_press(&g, x, y, false));
     assert!(open.popup.is_some(), "the menu of the insert row");
 }
 
