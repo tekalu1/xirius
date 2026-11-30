@@ -91,6 +91,14 @@ impl Starting {
         }
     }
 
+    pub fn with_sample_intake(
+        mut self,
+        intake: Option<(xirius_core::id::PluginId, crate::host::SampleLoad)>,
+    ) -> Self {
+        self.builder.plugins_mut().sample_intake = intake;
+        self
+    }
+
     /// Opens a little more: the first step asks for every plugin that runs in a host
     /// process, each later one opens one plugin here. Whether everything is open.
     pub fn step(&mut self) -> bool {

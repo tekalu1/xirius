@@ -416,6 +416,7 @@ fn apply_remote(r: &mut Remote, x: &Plugin) -> bool {
 
 /// A running built-in and the song's plugin it was last given.
 struct Stock {
+    loaded: crate::sample_load::Loaded,
     handle: StockHandle,
     applied: Plugin,
     /// The plugin whose files a full ring turned away: applied once
@@ -488,7 +489,9 @@ pub struct PluginLoader {
     dir: Option<PathBuf>,
     rate: u32,
     /// Read files by path and rate (a file read once is not decoded again until it changes).
-    wavs: crate::wav::WavCache,
+    wavs: Arc<Mutex<crate::wav::WavCache>>,
+    live_build: bool,
+    pub(crate) sample_intake: Option<(PluginId, crate::sample_load::Generation)>,
     /// Files that could not be read while `apply` moved a running built-in's samples.
     file_warnings: Vec<String>,
     /// The plugins opened ahead of the next build ([`PluginLoader::preload`]).
@@ -634,6 +637,7 @@ impl PluginLoader {
                 (
                     *id,
                     Stock {
+                        loaded: value.loaded.clone(),
                         handle: value.handle.clone(),
                         applied: value.applied.clone(),
                         waiting: value.waiting.clone(),
@@ -644,6 +648,8 @@ impl PluginLoader {
         let (dir, rate, tempo, process_setup) =
             (self.dir.clone(), self.rate, self.tempo, self.process_setup);
         let pressed = self.pressed.clone();
+        let wavs = self.wavs.clone();
+        let sample_intake = self.sample_intake;
         Ok(move || Self {
             pressed,
             editor_contexts,
@@ -655,6 +661,9 @@ impl PluginLoader {
             dedicated,
             remotes,
             stock,
+            wavs,
+            live_build: true,
+            sample_intake,
             dir,
             rate,
             tempo,
@@ -1333,40 +1342,75 @@ impl PluginLoader {
         self.rate = rate;
     }
 
-    /// `name` on the disk: relative names are the song folder's.
-    fn resolve(&self, name: &str) -> PathBuf {
-        let path = std::path::Path::new(name);
-        match (&self.dir, path.is_absolute()) {
-            (Some(dir), false) => dir.join(path),
-            _ => path.to_path_buf(),
-        }
+    pub(crate) fn sample_cache(&self) -> Arc<Mutex<crate::wav::WavCache>> {
+        self.wavs.clone()
     }
 
-    /// Reads the files `x` lists into slots at the mix's rate, off the audio thread; the
-    /// handle lays them out with the device's values. A file that cannot be read is an empty
-    /// slot and is named in `warnings`.
-    fn load_set(
+    pub(crate) fn sample_device(
+        &self,
+        id: PluginId,
+    ) -> Option<(&stock::StockHandle, &crate::sample_load::Loaded)> {
+        let stock = self.stock.get(&id)?;
+        stock
+            .handle
+            .takes_files()
+            .then_some((&stock.handle, &stock.loaded))
+    }
+
+    pub(crate) fn sample_devices(&self) -> impl Iterator<Item = PluginId> + '_ {
+        self.stock
+            .iter()
+            .filter_map(|(id, stock)| stock.handle.takes_files().then_some(*id))
+    }
+
+    pub(crate) fn publish_samples(
         &mut self,
+        x: &Plugin,
+        loaded: crate::sample_load::Loaded,
+    ) -> bool {
+        let stock = self.stock.get_mut(&x.id).expect("running sample device");
+        let load = loaded.generation.map(|g| (g.id, g.received));
+        let sent = stock
+            .handle
+            .set_files_for_load(loaded.slots.clone(), &x.params, load)
+            .0;
+        stock.loaded = loaded;
+        if sent {
+            stock.applied = x.clone();
+            stock.waiting = None;
+        } else {
+            stock.waiting = Some(x.clone());
+        }
+        sent
+    }
+
+    fn read_samples(
+        &self,
+        x: &Plugin,
+        generation: Option<crate::sample_load::Generation>,
+    ) -> crate::sample_load::Loaded {
+        let previous = self.stock.get(&x.id).map(|s| &s.loaded);
+        let empty = crate::sample_load::Loaded::default();
+        crate::sample_load::read(
+            crate::sample_load::files(x),
+            previous.unwrap_or(&empty),
+            &[],
+            self.dir.as_deref(),
+            self.rate,
+            &mut self.wavs.lock().unwrap_or_else(|e| e.into_inner()),
+            generation,
+        )
+    }
+
+    #[cfg(test)]
+    fn load_set(
+        &self,
         x: &Plugin,
         warnings: &mut Vec<String>,
     ) -> Vec<Option<xirius_engine::stock::files::FileSlot>> {
-        use xirius_engine::stock::files::FileSlot;
-        let mut slots = Vec::with_capacity(x.samples.len());
-        for name in &x.samples {
-            let path = self.resolve(name);
-            let leaf = path
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_else(|| name.clone());
-            match self.wavs.load(&path, self.rate) {
-                Ok(data) => slots.push(Some(FileSlot::new(leaf, data))),
-                Err(e) => {
-                    warnings.push(e);
-                    slots.push(None);
-                }
-            }
-        }
-        slots
+        let loaded = self.read_samples(x, None);
+        warnings.extend(loaded.failures.into_values());
+        loaded.slots
     }
 
     /// Warnings `apply` left while it moved a built-in's files (the missing ones).
@@ -1386,9 +1430,26 @@ impl PluginLoader {
             .into_iter()
             .map(|k| format!("{} に「{k}」というパラメーターはありません", x.name))
             .collect();
+        let mut loaded = crate::sample_load::Loaded::default();
         if !x.samples.is_empty() && handle.takes_files() {
-            let set = self.load_set(x, &mut warnings);
-            handle.set_files(set);
+            let generation = if self.sample_intake.is_some_and(|(id, _)| id == x.id) {
+                self.sample_intake.take().expect("matching sample intake").1
+            } else {
+                crate::sample_load::Generation::new(x.id)
+            };
+            generation.mark("worker_start");
+            loaded = self.read_samples(x, Some(generation));
+            loaded.pending_pads = loaded.files.iter().map(|f| f.pad).collect();
+            generation.mark("worker_end");
+            if !self.live_build {
+                warnings.extend(loaded.failures.values().cloned());
+            }
+            handle.set_files_for_load(
+                loaded.slots.clone(),
+                &x.params,
+                Some((generation.id, generation.received)),
+            );
+            generation.mark("sent");
         }
         if self.tempo > 0.0 {
             handle.set_tempo(self.tempo);
@@ -1396,6 +1457,7 @@ impl PluginLoader {
         self.stock.insert(
             x.id,
             Stock {
+                loaded,
                 handle,
                 applied: x.clone(),
                 waiting: None,
@@ -1413,6 +1475,9 @@ impl PluginLoader {
             if s.handle.resend_files()
                 && let Some(x) = s.waiting.take()
             {
+                if let Some(load) = s.loaded.generation {
+                    load.mark("sent");
+                }
                 s.applied = x;
             }
         }
@@ -1483,20 +1548,20 @@ impl PluginLoader {
             }
             // A new set of files reaches the running device without a new mix (ENG-077).
             let handle = s.handle.clone();
-            let mut w = Vec::new();
-            let set = self.load_set(x, &mut w);
+            let loaded = self.read_samples(x, None);
             self.file_warnings
-                .extend(w.into_iter().map(|e| format!("{}: {e}", x.name)));
+                .extend(loaded.failures.values().map(|e| format!("{}: {e}", x.name)));
             // The ring being full (the device is not polling) keeps `applied` as it was, so
             // the next `apply` or `resend_files` sends the set again.
             // The values with the files, in one place of the ring: the new files never
             // sound with the last ones' values (the fifth review's low 1, the sixth's low 4).
             let sent = if params {
-                handle.set_files_with(set, &x.params).0
+                handle.set_files_with(loaded.slots.clone(), &x.params).0
             } else {
-                handle.set_files(set)
+                handle.set_files(loaded.slots.clone())
             };
             if let Some(s) = self.stock.get_mut(&x.id) {
+                s.loaded = loaded;
                 if sent {
                     s.applied = x.clone();
                     s.waiting = None;

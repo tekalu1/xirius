@@ -273,6 +273,18 @@ impl Studio {
     /// more to do, so the frames keep coming.
     pub(crate) fn poll_swap(&mut self) -> bool {
         let (busy, said) = self.transport.step_swap();
+        let mut sample_errors = std::collections::BTreeMap::<_, Vec<_>>::new();
+        if let Some(host) = self.transport.host_mut() {
+            for (id, error) in host.take_sample_notices() {
+                sample_errors.entry(id).or_default().push(error);
+            }
+        }
+        for (id, errors) in sample_errors {
+            self.error_on(id, errors.join("。"));
+        }
+        if !self.transport.preparing() {
+            self.instruments.sample_starting = None;
+        }
         let state_failed = self
             .transport
             .host_mut()

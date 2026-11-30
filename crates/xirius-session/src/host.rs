@@ -226,9 +226,19 @@ impl TimelineState {
 }
 
 mod live_graph;
+mod live_samples;
+pub use live_samples::{SampleLoad, SampleStatus};
 mod material;
 
 pub struct SessionHost {
+    sample_work: BTreeMap<PluginId, live_samples::Update>,
+    sample_acks: BTreeMap<PluginId, u64>,
+    sample_notices: Vec<(PluginId, String)>,
+    sample_retries: BTreeMap<PluginId, (Vec<Option<usize>>, SampleLoad)>,
+    play_pending: bool,
+    stop_requested: bool,
+    #[cfg(test)]
+    sample_test_hold: bool,
     pub(crate) mouse_inputs: Vec<crate::live::MouseInput>,
     material: Option<material::Update>,
     material_dirty: bool,
@@ -408,6 +418,14 @@ impl SessionHost {
         let tmap = TempoMap::from_project(p);
         let mut host = SessionHost {
             mouse_inputs: Vec::with_capacity(128),
+            sample_work: BTreeMap::new(),
+            sample_acks: BTreeMap::new(),
+            sample_notices: Vec::new(),
+            sample_retries: BTreeMap::new(),
+            play_pending: false,
+            stop_requested: false,
+            #[cfg(test)]
+            sample_test_hold: false,
             material: None,
             material_dirty: false,
             graph_work: None,
@@ -667,6 +685,7 @@ impl SessionHost {
         self.builder.plugins_mut().settle_following();
         // What a full file ring turned away while the engine was not taking it.
         self.builder.plugins_mut().resend_files();
+        self.poll_sample_acks();
         self.follow();
         self.refresh_latency();
         self.refresh_processed();
@@ -1091,11 +1110,44 @@ impl SessionHost {
     }
 
     pub fn play(&mut self) -> bool {
-        self.send(Command::Play)
+        if self.windowed
+            && (self.stop_requested || !self.status.playing)
+            && self.play_waiting_for_edits()
+        {
+            self.play_pending = true;
+            return true;
+        }
+        self.start_playback()
+    }
+
+    fn start_playback(&mut self) -> bool {
+        if !self.send(Command::Play) {
+            return false;
+        }
+        self.play_pending = false;
+        self.stop_requested = false;
+        true
+    }
+
+    pub fn play_pending(&self) -> bool {
+        self.play_pending
+    }
+
+    fn play_waiting_for_edits(&self) -> bool {
+        self.pending.is_some()
+            || self.graph_work.is_some()
+            || self.material.is_some()
+            || !self.sample_work.is_empty()
+            || self.samples_waiting_to_send()
     }
 
     pub fn stop(&mut self) -> bool {
-        self.send(Command::Stop)
+        self.play_pending = false;
+        let sent = self.send(Command::Stop);
+        // A following Play may need to wait for edits before the callback handles this Stop.
+        // Keep the reported position and playing state together until the engine confirms both.
+        self.stop_requested |= sent;
+        sent
     }
 
     pub fn seek_frame(&mut self, frame: u64) -> bool {
@@ -1570,6 +1622,7 @@ impl SessionHost {
             return report;
         }
         if self.windowed {
+            self.queue_sample_retries(p, &mut report);
             self.begin_material(p, &mut report);
         }
         if graph != self.graph || structure != self.structure {
@@ -1694,16 +1747,22 @@ impl SessionHost {
                 .collect()
         };
         let (old, new, heard) = (rows(&self.structure), rows(new), rows(heard));
-        let loader = self.builder.plugins_mut();
         for ((a, b), effective) in old.iter().zip(&new).zip(&heard) {
             if !same_values(a, b) || restore_params.contains(&b.id) {
-                if self.windowed && a.samples != b.samples {
-                    return false;
-                }
-                let running = is_hosted(b) || loader.is_stock(b.id);
+                let running = is_hosted(b) || self.builder.plugins().is_stock(b.id);
                 let mut values = b.clone();
                 values.params.clone_from(&effective.params);
-                if (!b.runs() && !is_hosted(b))
+                if self.windowed
+                    && a.runs()
+                    && b.runs()
+                    && same_stock_device(a, b)
+                    && self.queue_samples(b, &values, report)
+                {
+                    continue;
+                }
+                let loader = self.builder.plugins_mut();
+                if (self.windowed && a.samples != b.samples && loader.sample_device(b.id).is_none())
+                    || (!b.runs() && !is_hosted(b))
                     || a.deactivated != b.deactivated
                     || !running
                     || !loader.apply(&values)
@@ -1837,7 +1896,11 @@ impl SessionHost {
 
     /// A new mix is waiting for its plugins to open.
     pub fn swap_pending(&self) -> bool {
-        self.pending.is_some() || self.material.is_some() || self.graph_work.is_some()
+        self.pending.is_some()
+            || self.material.is_some()
+            || self.graph_work.is_some()
+            || self.play_pending
+            || self.samples_busy()
     }
 
     /// Whether a change of latency builds its mix as [`SessionHost::sync_later`] does, instead
@@ -1879,10 +1942,24 @@ impl SessionHost {
     /// everything is open and gives what that did.
     pub fn step_swap(&mut self) -> Option<SyncReport> {
         if self.windowed {
-            if self.pending.is_some() || self.graph_work.is_some() {
-                return self.step_live_graph();
+            let report = if self.pending.is_some() || self.graph_work.is_some() {
+                self.step_live_graph()
+            } else {
+                let mut samples = self.step_samples();
+                match self.step_material() {
+                    Some(mut material) => {
+                        material.warnings.append(&mut samples.warnings);
+                        material.commands += samples.commands;
+                        Some(material)
+                    }
+                    None if samples != SyncReport::default() => Some(samples),
+                    None => None,
+                }
+            };
+            if self.play_pending && !self.play_waiting_for_edits() {
+                self.start_playback();
             }
-            return self.step_material();
+            return report;
         }
         let setup = setup(self.builder.rate(), RenderMode::Realtime);
         let pd = self.pending.as_mut()?;
@@ -2127,6 +2204,11 @@ fn without_plugin_values(s: &Structure) -> Structure {
             if is_hosted(x) || x.builtin().is_some() {
                 x.params.clear();
                 x.state = None;
+                if x.builtin()
+                    .is_some_and(|d| matches!(d.uid, "sampler" | "drum-kit"))
+                {
+                    x.samples.clear();
+                }
                 if is_hosted(x) {
                     x.bypass = false;
                     // A preset's display name does not change the running graph.
@@ -2141,6 +2223,13 @@ fn without_plugin_values(s: &Structure) -> Structure {
     }
     strip(&mut s.master_inserts);
     s
+}
+
+fn same_stock_device(a: &Plugin, b: &Plugin) -> bool {
+    let mut a = a.clone();
+    a.params.clone_from(&b.params);
+    a.samples.clone_from(&b.samples);
+    same_values(&a, b)
 }
 
 /// Plugins equal in what a running plugin takes in place: the sidechain's on

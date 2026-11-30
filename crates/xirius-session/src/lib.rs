@@ -68,6 +68,7 @@ pub mod recent;
 pub mod record;
 pub mod reveal;
 pub mod sample_files;
+mod sample_load;
 pub mod samples;
 pub mod smf;
 pub mod starting;

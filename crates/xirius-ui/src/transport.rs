@@ -21,7 +21,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde_json::json;
-use xirius_core::id::TrackId;
+use xirius_core::id::{PluginId, TrackId};
 use xirius_core::model::Project;
 use xirius_core::time::Tick;
 use xirius_engine::click::Click;
@@ -164,6 +164,7 @@ pub struct Transport {
     /// note starts here, so it does not take the playhead back to the start (UI-285).
     parked: Tick,
     expect: Option<Expect>,
+    pub(crate) sample_start: Option<(PluginId, xirius_session::host::SampleLoad)>,
     /// The loudest level of each strip since the screen last took them.
     levels: BTreeMap<Strip, MeterReading>,
     /// Where the player looks its VST3 plugins up: the list the screen shows.
@@ -232,6 +233,7 @@ impl Transport {
             from: 0,
             parked: 0,
             expect: None,
+            sample_start: None,
             levels: BTreeMap::new(),
             catalog: None,
             input: [0.0; MAX_INPUT_CHANNELS],
@@ -362,6 +364,7 @@ impl Transport {
             match self.new_start(p, dir) {
                 Ok(start) => {
                     self.prepared_start = Some(start);
+                    self.sample_start = None;
                     return true;
                 }
                 Err(error) => {
@@ -372,7 +375,9 @@ impl Transport {
                 }
             }
         }
-        self.starting = Some((Starting::new(p, self.host_config(dir.clone())), dir));
+        let start = Starting::new(p, self.host_config(dir.clone()))
+            .with_sample_intake(self.sample_start.take());
+        self.starting = Some((start, dir));
         true
     }
 
@@ -1352,7 +1357,7 @@ impl Transport {
             let answered = st.playing == e.playing
                 && e.frame
                     .is_none_or(|f| st.frame >= f && st.frame <= f + u64::from(rate) / 2);
-            if !answered && e.since.elapsed() < EXPECT_WAIT {
+            if !answered && (pl.host.play_pending() || e.since.elapsed() < EXPECT_WAIT) {
                 return None;
             }
             self.expect = None;

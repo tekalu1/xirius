@@ -18,6 +18,7 @@ pub mod keys;
 pub mod kit_drag;
 pub mod menu;
 pub mod presets;
+pub(crate) mod sample_status;
 pub mod shots;
 mod spots;
 pub mod window;

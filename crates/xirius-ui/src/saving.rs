@@ -493,6 +493,7 @@ impl Studio {
         if let Some(ui) = &mut self.settings {
             ui.toast = None;
         }
+        self.begin_sample_intake(name, &raw);
         let popup = self.popup.take();
         let capture = self
             .song
@@ -1086,7 +1087,11 @@ impl Studio {
             }
             match result {
                 Ok(Some(result)) => {
+                    let start_samples = self.finish_sample_intake(&name, &result.data);
                     self.io_command_finished(&name, &raw, &result);
+                    if start_samples {
+                        self.prepare_song();
+                    }
                     if let Some(g) = save.device_entry {
                         self.start_audio(&g);
                     }
@@ -1100,15 +1105,8 @@ impl Studio {
                         self.scan_not_started(error.to_string());
                         return true;
                     }
-                    // A device window's own load says its fault under that window (UI-353).
-                    let on = (name == "plugin.samples.load")
-                        .then(|| raw.get("id").and_then(|v| v.as_str()))
-                        .flatten()
-                        .and_then(|id| id.parse::<xirius_core::id::PluginId>().ok())
-                        .filter(|id| self.instruments.detached.contains(id));
-                    match on {
-                        Some(id) => self.error_on(id, error.to_string()),
-                        None => self.error = Some(error.to_string()),
+                    if !self.fail_sample_intake(&name, error.to_string()) {
+                        self.error = Some(error.to_string());
                     }
                     if let Some(ui) = &mut self.settings {
                         ui.tell(error.to_string(), None);
