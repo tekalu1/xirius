@@ -280,7 +280,7 @@ impl Studio {
             }
         }
         for (id, errors) in sample_errors {
-            self.error_on(id, errors.join("?"));
+            self.error_on(id, errors.join("。"));
         }
         if !self.transport.preparing() {
             self.instruments.sample_starting = None;
