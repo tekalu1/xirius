@@ -172,7 +172,7 @@ pub const CTX: &[Shot] = &[
         name: "c14-folder-menu",
         acts: &[Act::Reset, staged(0), staged(26)],
     },
-    // "色" chosen: the squares, and the row that paints the tracks inside too.
+    // "色" chosen: the palette opens beside the folder menu.
     Shot {
         name: "c15-folder-colors",
         acts: &[staged(27)],
@@ -521,6 +521,23 @@ fn lane(s: &Studio, g: &Geometry, name: &str, bar: i64) -> (f32, f32) {
 }
 
 pub(crate) fn choose(studio: &Rc<RefCell<Studio>>, label: &str, window: &mut Window, cx: &mut App) {
+    if label == "名前を変更…" {
+        let at = {
+            let s = studio.borrow();
+            let g = crate::screen::geometry(&s, window);
+            s.popup.as_ref().and_then(|p| {
+                p.layout(g.size)
+                    .cells
+                    .into_iter()
+                    .find(|c| c.action == Some(crate::popup::Action::CtxName))
+                    .map(|c| (c.rect.x + c.rect.w / 2.0, c.rect.y + c.rect.h / 2.0))
+            })
+        };
+        if let Some(at) = at {
+            press(at, MouseButton::Left, window, cx);
+            return;
+        }
+    }
     for _ in 0..8 {
         let path = studio
             .borrow()

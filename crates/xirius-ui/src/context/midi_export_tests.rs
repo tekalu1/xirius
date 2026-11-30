@@ -9,7 +9,7 @@ use crate::popup::PopupKind;
 use crate::studio::{Geometry, Studio};
 use crate::tree::RowKind;
 
-const STEM: &str = "このトラックのステム…";
+const STEM: &str = "ステム…";
 const MIDI: &str = "MIDI ファイル…";
 const CLIP_MIDI: &str = "MIDI ファイルとして書き出す…";
 

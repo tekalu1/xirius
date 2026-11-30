@@ -2396,9 +2396,12 @@ impl Studio {
         let ctx = (self.popup.as_ref().map(|p| p.kind) == Some(PopupKind::Context))
             .then(|| self.context_rows());
         let current_ask = self.ctx.as_ref().and_then(|s| s.ask.as_ref());
+        let ask_number = current_ask.is_some_and(|ask| ask.number);
         let ctx_name_editing = current_ask.is_some_and(|a| a.inline_initial.is_some());
         let ctx_name = self.ctx.as_ref().and_then(|s| {
-            let item = s.inline_name()?;
+            let Some(item) = s.inline_name() else {
+                return s.heading.clone().map(|heading| (heading, false));
+            };
             let crate::context::Run::Ask(_, _, _, initial) = &item.run else {
                 return None;
             };
@@ -2450,6 +2453,7 @@ impl Studio {
                 })
                 .unwrap_or_default();
             p.ask = ask;
+            p.ask_number = ask_number;
             p.preset_save = self
                 .ctx
                 .as_ref()
@@ -2777,6 +2781,7 @@ impl Studio {
                     ));
                 }
             }
+            Action::ConfirmVersionName => return self.typed(g, "enter", None),
             Action::SelectVersion(i) => {
                 self.popup.as_mut().unwrap().selected = Some(i);
             }
@@ -2856,6 +2861,7 @@ impl Studio {
                 return self.popup_action(g, *action);
             }
             Action::CtxName => return self.context_name_edit(),
+            Action::ConfirmContextName => return self.ask_key("enter").unwrap_or(false),
             Action::CtxSearch => {
                 self.context_search();
                 return true;

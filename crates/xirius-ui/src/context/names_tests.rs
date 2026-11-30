@@ -44,6 +44,10 @@ pub(super) fn literals(src: &str) -> Vec<(usize, String)> {
 fn no_row_explains_in_a_sentence() {
     for (file, src) in SOURCES {
         for (line, s) in literals(src) {
+            // The approved bus label identifies the only available duplication mode.
+            if s == "複製（設定だけ）" {
+                continue;
+            }
             for c in ['。', '（', '）', '(', ')'] {
                 assert!(!s.contains(c), "{file}:{line}: 「{s}」に補足「{c}」");
             }

@@ -51,14 +51,13 @@ pub fn preset_cells(save: &PresetSave, text: &str) -> Vec<Cell> {
     };
     let mut cells = vec![
         Cell::new(Rect::new(12.0, 12.0, w - 24.0, 32.0), Look::Label).text(save.scope.clone()),
-        Cell::new(Rect::new(12.0, 48.0, w - 24.0, 32.0), Look::Input)
-            .text(if save.folder_focus {
-                save.name.clone()
-            } else {
-                text.into()
-            })
-            .on(!save.folder_focus)
-            .act(Action::Ctx(0)),
+        crate::popup::name_field::input(
+            Rect::new(12.0, 48.0, w - 24.0, 32.0),
+            if save.folder_focus { &save.name } else { text },
+            None,
+        )
+        .on(!save.folder_focus)
+        .act(Action::Ctx(0)),
         {
             let c = Cell::new(Rect::new(12.0, 88.0, w - 24.0, 32.0), Look::Check)
                 .text("FX を含める".to_string())

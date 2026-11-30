@@ -112,9 +112,7 @@ fn lookup_path(target: &str, path: &[String]) -> Vec<String> {
             ("other-67", label) if label == "学習" || label.starts_with("学習: ") => {
                 "学習（最近触ったターゲット）"
             }
-            ("other-19", "まとめを解く") => "フォルダーを展開",
             ("other-21", "ループの始まりをここに") => "ループ開始を設定",
-            ("other-18", "出力先を設定") => "出力",
             ("other-21", "ループの終わりをここに") => "ループ終了を設定",
             ("other-22", "ループ") => "ループ切替",
             ("other-22", "ループ範囲のものを選択") => "ループ内選択",
@@ -122,8 +120,6 @@ fn lookup_path(target: &str, path: &[String]) -> Vec<String> {
             ("other-26", "テンポポイントを削除") => "テンポを削除",
             ("other-27", "テンポの変化をすべて削除") => "テンポをクリア",
             ("other-41", "ノートを削除") => "削除",
-            ("other-49", "トラックを複製") => "トラックを複製（設定だけ）",
-            ("other-50", "ミックスダウンを書き出す…") => "ミックスダウン",
             (
                 "other-72" | "other-73" | "track-browser-device-preset" | "track-browser-blank",
                 "工場出荷のプリセットを読み込み直す",
@@ -133,9 +129,6 @@ fn lookup_path(target: &str, path: &[String]) -> Vec<String> {
             _ => continue,
         };
         *part = alias.into();
-    }
-    if target == "other-19" && out.first().is_some_and(|s| s == "中のトラックにも塗る") {
-        out.insert(0, "色".into());
     }
     out
 }
@@ -213,13 +206,49 @@ struct Placed {
     titles: Vec<Item>,
 }
 
+pub(super) fn classified(target: &str, items: Vec<Item>) -> Vec<Item> {
+    match organize(target, items.clone()) {
+        Ok(rows) => rows,
+        Err(error) => {
+            #[cfg(test)]
+            panic!("unclassified menu row: {error:?}");
+            #[cfg(not(test))]
+            {
+                // Keep future operations usable even if their routing data is missing.
+                let _ = error;
+                items
+            }
+        }
+    }
+}
+
 /// An explicit target is required. Unknown rows are errors, rather than silently hidden.
 ///
 /// The shape is decided here, from the rows alone (R1–R4): up to 12 root rows keep the
 /// caller's own order, gaps and submenus; more rows that span two or more categories become
 /// category groups.
 pub fn organize(target: &str, items: Vec<Item>) -> Result<Vec<Item>, Missing> {
-    let caller_rows = layout::root_rows(&items);
+    // R10 menus declare their approved order in the builder and their paths in the ledger.
+    let channel_menu = matches!(
+        target,
+        "track" | "other-18" | "other-19" | "other-48" | "other-49" | "other-50"
+    );
+    let caller_rows = if channel_menu {
+        let actions: Vec<_> = items
+            .iter()
+            .filter(|item| !matches!(item.run, Run::Ask("track.rename" | "folder.rename", ..)))
+            .cloned()
+            .collect();
+        layout::root_rows(&actions)
+    } else {
+        layout::root_rows(&items)
+    };
+    if channel_menu && caller_rows > layout::ROOT_ROWS {
+        return Err(Missing {
+            target: target.into(),
+            path: vec!["root exceeds 12 rows".into()],
+        });
+    }
     let caller = items.clone();
     #[cfg(test)]
     let caller_tree = items.clone();
@@ -306,6 +335,9 @@ pub fn organize(target: &str, items: Vec<Item>) -> Result<Vec<Item>, Missing> {
             .filter(|r| target_matches(&r.target, target))
             .collect();
         candidates.sort_by_key(|route| route.target != target);
+        let route_path = |r: &'static Route| {
+            if channel_menu { &r.after } else { &r.before }
+        };
         let command = command_of(&item);
         let mut lookup = lookup_path(target, &path);
         let empty = matches!(&item.run, Run::Sub(children) if children.is_empty());
@@ -318,20 +350,19 @@ pub fn organize(target: &str, items: Vec<Item>) -> Result<Vec<Item>, Missing> {
             .iter()
             .copied()
             .find(|r| {
-                same_path(&r.before, &lookup)
+                same_path(route_path(r), &lookup)
                     && (r.command.is_empty() || command.is_empty() || r.runs(command))
             })
             .or_else(|| {
                 candidates.iter().copied().find(|r| {
+                    let path = route_path(r);
+                    let parent = &path[..path.len() - 1];
                     (r.dynamic || empty || matches!(item.run, Run::Do(super::Act::Preset(..))))
                         && if empty {
-                            same_path(&r.before[..r.before.len() - 1], &lookup)
+                            same_path(parent, &lookup)
                         } else {
-                            lookup.len() >= r.before.len()
-                                && same_path(
-                                    &r.before[..r.before.len() - 1],
-                                    &lookup[..r.before.len() - 1],
-                                )
+                            lookup.len() > parent.len()
+                                && same_path(parent, &lookup[..parent.len()])
                         }
                         && (empty
                             || if r.dynamic {
@@ -633,6 +664,7 @@ fn verify_live_tree(target: &str, original: &[Item], result: &[Item], grouped: b
     let rows = result
         .iter()
         .filter(|i| !matches!(i.run, Run::Gap | Run::Title))
+        .filter(|i| !i.inline_name)
         .filter(|i| !matches!(target, "audio" | "midi") || !layout::is_clip_control(i))
         .count();
     if grouped {
