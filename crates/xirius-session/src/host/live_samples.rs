@@ -246,6 +246,26 @@ impl SessionHost {
             })
     }
 
+    /// For a failed layer or zone, the name of the retained sample, if any.
+    pub fn failed_sample_name(
+        &self,
+        id: PluginId,
+        pad: Option<usize>,
+        index: usize,
+        requested: &str,
+    ) -> Option<Option<&str>> {
+        if !matches!(
+            self.sample_status(id, pad),
+            Some(SampleStatus::Failed { .. })
+        ) {
+            return None;
+        }
+        let (_, loaded) = self.builder.plugins().sample_device(id)?;
+        let file = loaded.files.get(index)?;
+        (file.pad == pad && file.name == requested && loaded.failures.contains_key(&index))
+            .then(|| loaded.slots[index].as_ref().map(|slot| slot.name.as_str()))
+    }
+
     pub fn take_sample_notices(&mut self) -> Vec<(PluginId, String)> {
         std::mem::take(&mut self.sample_notices)
     }
@@ -499,6 +519,28 @@ mod tests {
                 previous_name: Some("previous.wav")
             })
         ));
+        let samples = &song.project().tracks[&track]
+            .inserts
+            .iter()
+            .find(|plugin| plugin.id == kit)
+            .unwrap()
+            .samples;
+        let index = |name: &str| {
+            samples
+                .iter()
+                .position(|path| path.ends_with(name))
+                .unwrap()
+        };
+        let a1 = index("a1.wav");
+        let a2 = index("unreadable.wav");
+        assert_eq!(
+            host.failed_sample_name(kit, Some(0), a1, &samples[a1]),
+            None
+        );
+        assert_eq!(
+            host.failed_sample_name(kit, Some(1), a2, &samples[a2]),
+            Some(Some("previous.wav"))
+        );
         let notices = host.take_sample_notices();
         assert_eq!(notices.len(), 1);
         assert_eq!(notices[0].0, kit);

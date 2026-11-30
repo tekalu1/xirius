@@ -4,8 +4,8 @@
 //! it at once, and Tab goes to the next field. The menu stays open, so the clip changes under
 //! it. Clips whose values differ show 「—」, and a value typed there goes to all of them.
 //!
-//! The unit is not drawn beside the field (UI-311): the value carries it (「100%」) or is a
-//! signed number (「+2」), and only what a screen reader says keeps the unit
+//! The unit is not drawn beside the field (UI-311): the value carries it (「100%」,
+//! 「0 ct」) or is a signed number (「+2」). Screen readers say the full unit
 //! (「トランスポーズ +2 半音」).
 //!
 //! The rows are `Run::Field`; the value each shows is the song's, read again after each change.
@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 use xirius_core::id::ClipId;
 use xirius_core::model::{AudioProcess, ClipBody, Project};
-use xirius_design::{FontSize, Radius, Weight};
+use xirius_design::{FontSize, Radius, Space, Weight};
 
 use super::{Item, Run};
 use crate::draw::{Align, Pen};
@@ -35,8 +35,8 @@ const FIELD_W: f32 = 64.0;
 const BUTTON_W: f32 = 30.0;
 const BUTTON_GAP: f32 = 4.0;
 /// How wide a field's row wants the menu to be: the name and the field, and room for the
-/// tempo's ×2 and ÷2 at the row's right (as the menu was before the name was widened).
-pub const ROW_W: f32 = 196.0;
+/// tempo's ×2 and ÷2 at the row's right.
+pub const ROW_W: f32 = LABEL_W + FIELD_W + 2.0 * Space::X2.px() + 2.0 * BUTTON_W + BUTTON_GAP;
 /// The most characters a field takes.
 const LONGEST: usize = 7;
 
@@ -168,7 +168,7 @@ impl Kind {
             Kind::Tempo => format!("{} {text} BPM", self.label()),
             Kind::Speed => format!("{} {text}", self.label()),
             Kind::Semis | Kind::TrackSemis => format!("{} {text} 半音", self.label()),
-            Kind::Cents => format!("{} {} セント", self.label(), text.trim_end_matches("ct")),
+            Kind::Cents => format!("{} {} セント", self.label(), text.trim_end_matches(" ct")),
             Kind::TrackVelocity => format!("{} {text}", self.label()),
         }
     }
@@ -352,7 +352,7 @@ impl Shown {
     ) -> Shown {
         let mut text = kind.text(value);
         if single_clip && kind == Kind::Cents && value.is_some() {
-            text.push_str("ct");
+            text.push_str(" ct");
         }
         if let Some(t) = typing {
             if !t.fresh {
@@ -384,7 +384,7 @@ pub enum FieldAct {
 /// The row's parts: the name, the field, and for the tempo ×2 and ÷2 at the end.
 pub fn cells(r: Rect, i: usize, shown: &Shown, enabled: bool) -> Vec<Cell> {
     let h = ROW_H;
-    let field = Rect::new(r.x + LABEL_W, r.y + 1.0, FIELD_W, h - 2.0);
+    let field = Rect::new(r.x + LABEL_W + Space::X2.px(), r.y + 1.0, FIELD_W, h - 2.0);
     let put = |cell: Cell, act: FieldAct| {
         if enabled {
             cell.act(Action::Field(i, act))
@@ -932,7 +932,7 @@ mod tests {
         assert_eq!(Kind::Semis.spoken("+2"), "トランスポーズ +2 半音");
         assert_eq!(Kind::Tempo.spoken("120.00"), "テンポ 120.00 BPM");
         assert_eq!(Kind::Speed.spoken("100%"), "速さ 100%");
-        assert_eq!(Kind::Cents.spoken("−5ct"), "微調整 −5 セント");
+        assert_eq!(Kind::Cents.spoken("−5 ct"), "微調整 −5 セント");
     }
 
     #[test]
