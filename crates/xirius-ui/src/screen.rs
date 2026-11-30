@@ -191,7 +191,7 @@ impl Screen {
             }
             return;
         }
-        if s.window_right_press(&g, x, y) {
+        if s.window_right_press(&g, x, y, ev.modifiers.shift) {
             cx.notify();
         }
     }

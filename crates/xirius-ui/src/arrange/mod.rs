@@ -754,6 +754,16 @@ impl Studio {
         self.tools().snap.snapped(&self.meter(), shift, t)
     }
 
+    /// The playhead follows the editing grid only when snap is on and Shift is up.
+    pub(crate) fn pointer_seek_tick(&self, tick: Tick, shift: bool) -> Tick {
+        let tick = tick.max(0);
+        if shift {
+            tick
+        } else {
+            self.snap_tick(tick, false)
+        }
+    }
+
     fn bar_ticks(&self) -> Tick {
         let tm = self.project().time_map();
         (tm.bar_start(2) - tm.bar_start(1)).max(1)
@@ -1466,6 +1476,7 @@ impl Studio {
 
     /// The button came up: run what the drag planned.
     pub fn arrange_up(&mut self, g: &Geometry, x: f32, y: f32, mods: Mods) -> bool {
+        let shift = mods.shift;
         let mods = self
             .arrange
             .drag
@@ -1487,7 +1498,7 @@ impl Studio {
             return true;
         }
         if !d.started {
-            return self.arrange_click(g, &d);
+            return self.arrange_click(g, &d, shift);
         }
         let plan = self.plan(g, &d);
         self.arrange.stroke.clear();
@@ -1571,7 +1582,7 @@ impl Studio {
     }
 
     /// A press and release without moving.
-    fn arrange_click(&mut self, g: &Geometry, d: &Drag) -> bool {
+    fn arrange_click(&mut self, g: &Geometry, d: &Drag, shift: bool) -> bool {
         // `select.after`: the clips from the pointer on (the click on a clip or on the empty part).
         // Only for the tool that is chosen: Alt that turns Cut or Eraser into Select stays a plain select.
         if d.tool == Tool::Select
@@ -1603,7 +1614,7 @@ impl Studio {
                         .any(|(a, b)| *a <= d.tick && d.tick <= *b)
                 {
                     // design-lint: allow(ui-blocking-io) PRJ-031: transport playhead seek updates memory and submits an engine command.
-                    self.seek(d.tick);
+                    self.seek(self.pointer_seek_tick(d.tick, shift));
                     return true;
                 }
                 if !d.mods.shift {
@@ -1613,7 +1624,7 @@ impl Studio {
                 self.arrange.ranges.clear();
                 if self.arrange.click_locates {
                     // design-lint: allow(ui-blocking-io) PRJ-031: transport playhead seek updates memory and submits an engine command.
-                    self.seek(d.tick);
+                    self.seek(self.pointer_seek_tick(d.tick, shift));
                 }
                 self.arrange.touched();
                 true
@@ -1627,7 +1638,7 @@ impl Studio {
             // A click in the range moves the playhead, as the range tool's does.
             Spot::RangeTrim(_) => {
                 // design-lint: allow(ui-blocking-io) PRJ-031: transport playhead seek updates memory and submits an engine command.
-                self.seek(d.tick);
+                self.seek(self.pointer_seek_tick(d.tick, shift));
                 true
             }
             Spot::FrameGrip { .. } => true,

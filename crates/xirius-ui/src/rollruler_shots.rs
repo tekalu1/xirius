@@ -79,6 +79,10 @@ pub const ROLL_RULER: &[Shot] = &[
             Act::RollRuler(9),
         ],
     },
+    Shot {
+        name: "r11-horizontal-seek",
+        acts: &[Act::Reset, Act::RollRuler(10)],
+    },
 ];
 
 /// The part of the screen a stage aims at, read without holding the studio
@@ -300,7 +304,10 @@ pub(crate) fn play(stage: u8, studio: &Rc<RefCell<Studio>>, window: &mut Window,
                     let l = ctx.project.loop_range?;
                     let scale = s.roll.ruler_scale(&ctx);
                     let p = ((scale.x(l.start) + scale.x(l.end)) / 2.0, r.y + 6.0);
-                    let grip = s.roll.ruler_menu_at(&ctx, p.0, p.1).and_then(|(g, _)| g);
+                    let grip = s
+                        .roll
+                        .ruler_menu_at(&ctx, p.0, p.1, false)
+                        .and_then(|(g, _)| g);
                     Some((p, grip))
                 })
             };
@@ -312,6 +319,17 @@ pub(crate) fn play(stage: u8, studio: &Rc<RefCell<Studio>>, window: &mut Window,
             );
             click(p, window, cx);
             leave(window, cx);
+        }
+        10 => {
+            pause(studio);
+            let from = ruler(studio, window, 200.0, 22.0).expect("roll ruler");
+            let to = ruler(studio, window, 420.0, 22.0).expect("roll ruler");
+            drag(from, to, window, cx);
+            read(studio, window, |s, g| {
+                let ctx = s.roll_ctx(g).expect("roll");
+                let raw = s.roll.ruler_scale(&ctx).tick(to.0);
+                assert_eq!(s.playhead, s.roll.pointer_seek_tick(&ctx, raw, false));
+            });
         }
         _ => {}
     }
@@ -327,7 +345,7 @@ mod tests {
         for shot in ROLL_RULER {
             for act in shot.acts {
                 if let Act::RollRuler(n) = act {
-                    assert!(*n <= 9, "{act:?}");
+                    assert!(*n <= 10, "{act:?}");
                 }
             }
         }

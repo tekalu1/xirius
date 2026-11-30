@@ -50,7 +50,7 @@ fn play(s: &mut Studio, g: &Geometry, n: u8) {
     match n {
         0 => {
             let at = row_centre(s, g, 0);
-            s.window_right_press(g, at.0, at.1);
+            s.window_right_press(g, at.0, at.1, false);
         }
         1..=3 => {
             choose(s, usize::from(n == 3));

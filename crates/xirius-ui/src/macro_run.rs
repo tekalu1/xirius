@@ -81,7 +81,7 @@ impl Studio {
             let (w, h) = self.viewport_size.get();
             let g = self.geometry(w, h);
             // design-lint: allow(ui-blocking-io) PRJ-031 review: guarded UI dispatcher; Session I/O is deferred and macros await the actual owner before continuing.
-            self.run_parsed(&g, command, args);
+            self.run_parsed(&g, command, args, false);
             if self.input_blocked()
                 || self.job.is_some()
                 || self.dawproject.is_some()

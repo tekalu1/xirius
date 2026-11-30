@@ -10,7 +10,7 @@ use crate::tree::RowKind;
 
 impl Studio {
     /// The right press in the arrangement: the menu of what is under the pointer.
-    pub(crate) fn timeline_context(&mut self, g: &Geometry, x: f32, y: f32) -> bool {
+    pub(crate) fn timeline_context(&mut self, g: &Geometry, x: f32, y: f32, shift: bool) -> bool {
         self.focus_arrange(true);
         self.input_map.tempo_selected = None;
         self.input_map.marker_selected = None;
@@ -31,7 +31,7 @@ impl Studio {
                 true
             }
             Spot::Space(RowKind::Track(t)) => {
-                let items = self.lane_items(g, t, x);
+                let items = self.lane_items(g, t, x, shift);
                 self.open_classified("empty", items, x, y);
                 true
             }
@@ -39,8 +39,10 @@ impl Studio {
             | Spot::Fx { track, clip, .. }
             | Spot::Ara { track, clip } => self.clip_context(g, track, clip, x, y),
             Spot::Loop(grip) => {
-                let at = self.ctx_tick(g, x);
-                self.ruler_context(g, Some(grip), at, x, y)
+                let tick = self.tick_at(g, x);
+                let at = self.pointer_seek_tick(tick, false);
+                let seek_at = self.pointer_seek_tick(tick, shift);
+                self.ruler_context(g, Some(grip), (at, seek_at), x, y)
             }
             Spot::Section { id, .. } => self.section_context(g, id, x, y),
             Spot::Band => self.band_context(g, x, y),
@@ -66,8 +68,10 @@ impl Studio {
             } => self.auto_lane_context(g, track, target, Some(index), (x, y)),
             Spot::Lane { track, target } => self.auto_lane_context(g, track, target, None, (x, y)),
             Spot::None if g.ruler.contains(x, y) => {
-                let at = self.ctx_tick(g, x);
-                self.ruler_context(g, None, at, x, y)
+                let tick = self.tick_at(g, x);
+                let at = self.pointer_seek_tick(tick, false);
+                let seek_at = self.pointer_seek_tick(tick, shift);
+                self.ruler_context(g, None, (at, seek_at), x, y)
             }
             Spot::TempoGap if self.in_range(g, x) => self.tempo_range_context((x, y)),
             Spot::TempoGap => self.tempo_row_context(g, x, y),
@@ -129,7 +133,13 @@ impl Studio {
     }
 
     /// S01: the empty part of a track's lane.
-    fn lane_items(&mut self, g: &Geometry, track: xirius_core::id::TrackId, x: f32) -> Vec<Item> {
+    fn lane_items(
+        &mut self,
+        g: &Geometry,
+        track: xirius_core::id::TrackId,
+        x: f32,
+        shift: bool,
+    ) -> Vec<Item> {
         let at = self.ctx_tick(g, x);
         let t = track.to_string();
         let instrument = self
@@ -144,7 +154,8 @@ impl Studio {
             .ctx_cmd("clip.add.midi", json!({ "track": t, "at": at, "bars": 1 }))
             .selecting()
             .enabled(instrument);
-        let seek = self.ctx_do("transport.seek", super::Act::Seek(at));
+        let seek_at = self.pointer_seek_tick(self.tick_at(g, x), shift);
+        let seek = self.ctx_do("transport.seek", super::Act::Seek(seek_at));
         let select = vec![
             self.ctx_key(g, "select.all"),
             self.ctx_key(g, "select.on-tracks"),

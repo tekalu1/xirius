@@ -153,7 +153,7 @@ impl Kind {
                     n => format!("−{}%", -n),
                 }
             }
-            Kind::Semis | Kind::Cents | Kind::TrackSemis => match v.round() as i64 {
+            Kind::Semis | Kind::TrackSemis | Kind::Cents => match v.round() as i64 {
                 0 => "0".to_string(),
                 n if n > 0 => format!("+{n}"),
                 n => format!("−{}", -n),
@@ -168,7 +168,7 @@ impl Kind {
             Kind::Tempo => format!("{} {text} BPM", self.label()),
             Kind::Speed => format!("{} {text}", self.label()),
             Kind::Semis | Kind::TrackSemis => format!("{} {text} 半音", self.label()),
-            Kind::Cents => format!("{} {text} セント", self.label()),
+            Kind::Cents => format!("{} {} セント", self.label(), text.trim_end_matches("ct")),
             Kind::TrackVelocity => format!("{} {text}", self.label()),
         }
     }
@@ -344,12 +344,22 @@ pub struct Shown {
 }
 
 impl Shown {
-    pub(super) fn of(kind: Kind, value: Option<f64>, typing: Option<&Typing>) -> Shown {
-        let text = match typing {
-            Some(t) if !t.fresh => format!("{}{}", t.text.replace('-', "−"), t.marked),
-            Some(t) => format!("{}{}", kind.text(value), t.marked),
-            _ => kind.text(value),
-        };
+    pub(super) fn of(
+        kind: Kind,
+        value: Option<f64>,
+        typing: Option<&Typing>,
+        single_clip: bool,
+    ) -> Shown {
+        let mut text = kind.text(value);
+        if single_clip && kind == Kind::Cents && value.is_some() {
+            text.push_str("ct");
+        }
+        if let Some(t) = typing {
+            if !t.fresh {
+                text = t.text.replace('-', "−");
+            }
+            text.push_str(&t.marked);
+        }
         Shown {
             kind,
             text,
@@ -534,6 +544,7 @@ impl Studio {
             return false;
         }
         if let Some(st) = self.ctx.as_mut() {
+            st.ask = None;
             // The field takes the keys, so the search box keeps no composition (UI-313).
             if let Some(search) = st.search.as_mut() {
                 search.field.marked.clear();
@@ -921,7 +932,7 @@ mod tests {
         assert_eq!(Kind::Semis.spoken("+2"), "トランスポーズ +2 半音");
         assert_eq!(Kind::Tempo.spoken("120.00"), "テンポ 120.00 BPM");
         assert_eq!(Kind::Speed.spoken("100%"), "速さ 100%");
-        assert_eq!(Kind::Cents.spoken("−5"), "微調整 −5 セント");
+        assert_eq!(Kind::Cents.spoken("−5ct"), "微調整 −5 セント");
     }
 
     #[test]

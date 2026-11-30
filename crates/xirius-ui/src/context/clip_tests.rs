@@ -56,7 +56,7 @@ fn a_midi_clip_shows_the_keys_of_its_rows() {
     // The rows are in tests/context_menus/menus.txt (midi).
     let (mut s, g) = studio();
     assert!(press_on(&mut s, &g, "Keys", 0));
-    assert_eq!(key(&s, "クリップを複製"), "D");
+    assert_eq!(key(&s, "複製"), "D");
     assert_eq!(
         key(&s, "コピー"),
         if cfg!(target_os = "macos") {
@@ -66,7 +66,7 @@ fn a_midi_clip_shows_the_keys_of_its_rows() {
         }
     );
     assert_eq!(
-        key(&s, "クリップを削除"),
+        key(&s, "削除"),
         if cfg!(target_os = "macos") {
             "⌫"
         } else {
@@ -132,7 +132,7 @@ fn split_cuts_the_clip_where_the_menu_was_opened() {
     assert!(s.scene_context(&g, x, y));
     let at = s.ctx_tick(&g, x);
     let n = steps(&s);
-    assert!(choose(&mut s, &g, "クリップを分割"));
+    assert!(choose(&mut s, &g, "分割"));
     assert_eq!(steps(&s), n + 1);
     let clips = &s.project().tracks[&keys].clips;
     assert_eq!(clips.len(), before + 1);
@@ -190,15 +190,16 @@ fn the_transpose_field_sets_the_clips_value_and_the_notes_stay_as_written() {
     // operations inside 「クオンタイズ」, where it cannot be mistaken for the field (UI-313).
     assert_eq!(
         labels(&s)[..3],
-        ["ピアノロールで開く", "クリップを分割", "クリップを複製"]
+        ["名前を変更…", "トランスポーズ", "ピアノロールで開く"]
     );
     assert!(choose(&mut s, &g, "クオンタイズ"));
     assert_eq!(labels(&s), ["戻る", "今のグリッド", "50%", "元に戻す"]);
     assert!(choose(&mut s, &g, "戻る"));
     assert!(!enabled(&s, "トランスポーズをノートに反映"));
 
+    s.context_restore(0);
+
     // 12 typed into the field is the clip's value: the notes do not move.
-    assert!(choose(&mut s, &g, "クリップ"));
     let field = s
         .context_rows()
         .iter()
@@ -250,7 +251,6 @@ fn the_transpose_field_shows_what_was_typed_and_the_menu_stays_after_enter() {
             .as_deref(),
         Some("0")
     );
-    assert!(choose(&mut s, &g, "クリップ"));
     let field = s
         .context_rows()
         .iter()
@@ -268,8 +268,6 @@ fn the_transpose_field_shows_what_was_typed_and_the_menu_stays_after_enter() {
 
     // Nothing is half typed now: one Escape closes the menu (P2-1 of review 15).
     assert_eq!(s.field_key(&g, "escape", None, false), Some(true));
-    assert!(s.context_open());
-    assert_eq!(s.ask_key("escape"), Some(true));
     assert!(!s.context_open());
 }
 
@@ -389,25 +387,77 @@ fn a_press_on_a_clip_that_is_not_selected_makes_it_the_only_one() {
 
 #[test]
 fn audio_and_midi_names_are_entered_from_the_menu_and_undo_once() {
-    let (mut s, g) = studio();
-    // Choosing a clip selects its track; the instrument-input arm that would
-    // follow is not what this test checks (REC-024).
-    s.rec_set(
-        "prefs.set",
-        serde_json::json!({"key": "midi.follow-selection", "value": "false"}),
-    );
     for name in ["Vocal", "Keys"] {
+        let (mut s, g) = studio();
+        // Clip selection may arm the track independently of the rename (REC-024).
+        s.rec_set(
+            "prefs.set",
+            serde_json::json!({"key": "midi.follow-selection", "value": "false"}),
+        );
         let before = s.project();
-        assert!(press_on(&mut s, &g, name, 0));
-        assert!(choose(&mut s, &g, "名前を変更…"));
-        for _ in 0..60 {
-            s.ask_key("backspace");
+        let id = track(&s, name);
+        let initial = before.tracks[&id].clips[0].name.clone();
+        let n = steps(&s);
+        for (text, key) in [
+            ("Discard", "escape"),
+            ("  ", "enter"),
+            (&initial, "enter"),
+            ("Lead", "enter"),
+        ] {
+            assert!(press_on(&mut s, &g, name, 0));
+            let layout = s.popup.as_ref().unwrap().layout(g.size);
+            let header = layout
+                .cells
+                .iter()
+                .find(|c| c.action == Some(crate::popup::Action::CtxName))
+                .unwrap();
+            assert_eq!(header.look, Look::Note);
+            assert_eq!(header.text, initial);
+            assert!(
+                layout
+                    .cells
+                    .iter()
+                    .any(|c| c.icon == Some("search") && c.on)
+            );
+            if text == "Lead" {
+                s.ask_text(None, "名前を変更", false);
+                assert!(choose(&mut s, &g, "名前を変更…"));
+            } else {
+                let hit = s.hit(&g, header.rect.x + 8.0, header.rect.y + header.rect.h / 2.0);
+                assert!(s.press(&g, hit));
+            }
+            let layout = s.popup.as_ref().unwrap().layout(g.size);
+            assert!(
+                layout
+                    .cells
+                    .iter()
+                    .any(|c| c.look == Look::Input && c.on && c.text == initial)
+            );
+            let ctrl = crate::tools::Mods {
+                ctrl: true,
+                ..crate::tools::Mods::NONE
+            };
+            assert!(matches!(
+                s.text_key("c", ctrl),
+                crate::interaction::TextKey::Copy(_)
+            ));
+            assert!(matches!(
+                s.text_key("x", ctrl),
+                crate::interaction::TextKey::Copy(_)
+            ));
+            s.ask_text(None, text, false);
+            assert_eq!(s.ask_field().unwrap().value, text);
+            assert_eq!(s.ask_key(key), Some(true));
+            if text == "Lead" {
+                assert_eq!(s.project().tracks[&id].clips[0].name, "Lead", "{name}");
+                assert_eq!(steps(&s), n + 1, "{name}");
+                s.undo(&g);
+                assert_eq!(s.project(), before);
+            } else {
+                assert_eq!(steps(&s), n);
+                assert_eq!(s.project().tracks[&id].clips[0].name, initial);
+            }
         }
-        s.ask_text(None, "Lead", false);
-        s.ask_key("enter");
-        assert_eq!(s.project().tracks[&track(&s, name)].clips[0].name, "Lead");
-        s.undo(&g);
-        assert_eq!(s.project(), before);
     }
 }
 
@@ -551,10 +601,7 @@ fn an_audio_clip_starts_with_following_the_tempo_and_groups_processing_and_bounc
     let (mut s, g) = studio();
     assert!(press_on(&mut s, &g, "Vocal", 0));
     let rows = super::tests::all_labels(&s);
-    assert_eq!(
-        labels(&s)[..3],
-        ["クリップを分割", "クリップを複製", "クリップを削除"]
-    );
+    assert_eq!(labels(&s)[5..8], ["切り取り", "コピー", "分割"]);
     assert!(rows.contains(&"曲のテンポに合わせる".into()));
     assert!(rows.contains(&"オーディオ".to_string()), "{rows:?}");
     assert!(rows.contains(&"バウンス".to_string()), "{rows:?}");
@@ -563,9 +610,6 @@ fn an_audio_clip_starts_with_following_the_tempo_and_groups_processing_and_bounc
         labels(&s),
         [
             "戻る",
-            "テンポ",
-            "速さ",
-            "微調整",
             "曲のテンポに合わせる",
             "フェードを削除",
             "ゲインを戻す",

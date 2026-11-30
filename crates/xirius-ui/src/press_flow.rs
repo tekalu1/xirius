@@ -96,7 +96,7 @@ impl Studio {
         if self.chain_down(g, x, y) {
             return PressOut::BOTH;
         }
-        if clicks == 2 && self.ruler_double_click(g, x, y) {
+        if clicks == 2 && self.ruler_double_click(g, x, y, mods.shift) {
             return PressOut::NOTIFY;
         }
         self.ruler_drag_down(g, x, y, mods);
@@ -117,17 +117,14 @@ impl Studio {
     }
 
     /// The two rows of either ruler have distinct double-click actions.
-    fn ruler_double_click(&mut self, g: &Geometry, x: f32, y: f32) -> bool {
-        let (ruler, scale) = if let Some(ctx) = self.roll_ctx(g) {
-            let ruler = self.roll.frame(ctx.body).ruler;
-            if ruler.contains(x, y) {
-                (ruler, self.roll.ruler_scale(&ctx))
-            } else {
-                (g.ruler, self.ruler_scale(g))
-            }
-        } else {
-            (g.ruler, self.ruler_scale(g))
-        };
+    fn ruler_double_click(&mut self, g: &Geometry, x: f32, y: f32, shift: bool) -> bool {
+        let roll = self
+            .roll_ctx(g)
+            .filter(|ctx| self.roll.frame(ctx.body).ruler.contains(x, y));
+        let (ruler, scale) = roll.as_ref().map_or_else(
+            || (g.ruler, self.ruler_scale(g)),
+            |ctx| (self.roll.frame(ctx.body).ruler, self.roll.ruler_scale(ctx)),
+        );
         if !ruler.contains(x, y) {
             return false;
         }
@@ -146,6 +143,16 @@ impl Studio {
         }
         let tick = scale.tick(x).max(0);
         if !crate::ruler::on_band(ruler, y) {
+            if roll
+                .as_ref()
+                .is_some_and(|ctx| self.roll.end_grab(ctx, &self.roll.frame(ctx.body), x, y))
+            {
+                return false;
+            }
+            let tick = roll.as_ref().map_or_else(
+                || self.pointer_seek_tick(tick, shift),
+                |ctx| self.roll.pointer_seek_tick(ctx, tick, shift),
+            );
             // design-lint: allow(ui-blocking-io) PRJ-031: transport seek submits the existing command without external I/O.
             self.seek(tick);
             if !self.transport.playing {
@@ -175,14 +182,17 @@ impl Studio {
     /// A right press at (`x`, `y`) in the body that no dialog, setting or palette took: the
     /// menu of what is there. The start screen covers the body, and what is under it is not
     /// drawn: no menu of the song opens through it; only a draft's row has a menu (UI-351).
-    pub(crate) fn window_right_press(&mut self, g: &Geometry, x: f32, y: f32) -> bool {
+    pub(crate) fn window_right_press(&mut self, g: &Geometry, x: f32, y: f32, shift: bool) -> bool {
         if self.home_shown() {
             return self.home_right_press(g, x, y);
         }
         if self.popup.is_none() && self.instrument_right(g, x, y) {
             return true;
         }
-        if self.cpu_context(g, x, y) || self.lib_context(g, x, y) || self.scene_context(g, x, y) {
+        if self.cpu_context(g, x, y)
+            || self.lib_context(g, x, y)
+            || self.scene_context_at(g, x, y, shift)
+        {
             return true;
         }
         self.roll_input(g).is_none() && self.context_press(g, x, y)
@@ -238,7 +248,7 @@ impl Studio {
                 || self.edge_move(g, y)
                 || self.side_move(g, x)
                 || self.pan_move(g, x, y)
-                || self.ruler_drag_move(g, x, y)
+                || self.ruler_drag_move(g, x, y, mods.shift)
             {
                 return true;
             }
@@ -357,17 +367,20 @@ mod ruler_tests {
         let scale = studio.roll.ruler_scale(&ctx);
         let x = ruler.x + 300.0;
         let before = studio.playhead;
-        assert!(studio.ruler_double_click(&g, x, ruler.y + 2.0));
+        assert!(studio.ruler_double_click(&g, x, ruler.y + 2.0, false));
         assert_eq!(studio.playhead, before);
         assert!(studio.transport.looping);
         let project = studio.project();
         let span = project.loop_range.unwrap();
         let map = project.time_map();
         assert_eq!(span.end, map.bar_start(map.to_bbt(span.start).0 + 1));
-        assert!(studio.ruler_double_click(&g, x, ruler.bottom() - 3.0));
-        assert_eq!(studio.playhead, scale.tick(x).max(0));
+        assert!(studio.ruler_double_click(&g, x, ruler.bottom() - 3.0, false));
+        assert_eq!(
+            studio.playhead,
+            studio.roll.pointer_seek_tick(&ctx, scale.tick(x), false)
+        );
         assert!(studio.transport.playing);
-        assert!(studio.ruler_double_click(&g, x + 20.0, ruler.bottom() - 3.0));
+        assert!(studio.ruler_double_click(&g, x + 20.0, ruler.bottom() - 3.0, false));
         assert!(studio.transport.playing);
     }
 
@@ -379,7 +392,7 @@ mod ruler_tests {
         let x = g.ruler.x + 300.0;
         let y = g.ruler.y + 2.0;
         let playhead = studio.playhead;
-        assert!(studio.ruler_double_click(&g, x, y));
+        assert!(studio.ruler_double_click(&g, x, y, false));
         assert_eq!(studio.playhead, playhead);
         assert!(studio.transport.looping);
         let project = studio.project();
@@ -391,16 +404,116 @@ mod ruler_tests {
     }
 
     #[test]
-    fn double_click_on_the_lower_row_seeks_and_starts_playing() {
-        let mut studio = Studio::sample();
-        studio.transport.mode = xirius_session::output::OutputMode::Silent { paced: false };
-        let g = studio.geometry(1440.0, 860.0);
-        studio.resized(&g);
-        let x = g.ruler.x + 300.0;
-        let y = g.ruler.bottom() - 3.0;
-        let tick = studio.ruler_scale(&g).tick(x).max(0);
-        assert!(studio.ruler_double_click(&g, x, y));
-        assert_eq!(studio.playhead, tick);
-        assert!(studio.transport.playing);
+    fn pointer_seek_routes_use_the_active_grid_with_a_shift_override() {
+        use crate::arrange::probe::{row_at, track};
+        use crate::tools::{SnapMode, Tool};
+        use serde_json::json;
+
+        let mut s = Studio::sample();
+        s.transport.mode = xirius_session::output::OutputMode::Silent { paced: false };
+        let keys = track(&s, "Keys");
+        let clip = s.project().tracks[&keys].clips[0].id;
+        let ppq = i64::from(s.project().ppq);
+        let roll_origin = 16 * ppq + 137;
+        s.song
+            .run(
+                "clip.move",
+                json!({"ids":[clip.to_string()], "at":roll_origin}),
+            )
+            .unwrap();
+        s.snap_mode = SnapMode::Bar;
+        s.song.session_mut().state.view.roll.mode = Some("quantize".into());
+        s.song
+            .run("view.grid", json!({"editor":"roll","grid":"1/8"}))
+            .unwrap();
+        for editor in ["arrange", "roll"] {
+            s.drawer_open = editor == "roll";
+            s.tab = crate::studio::DrawerTab::Roll;
+            s.selected_clip = Some((keys, clip));
+            let g = s.geometry(1440.0, 1000.0);
+            s.resized(&g);
+            let (scale, ruler, snapped) = if editor == "roll" {
+                let ctx = s.roll_ctx(&g).unwrap();
+                assert_eq!(ctx.clip.start, roll_origin);
+                (
+                    s.roll.ruler_scale(&ctx),
+                    s.roll.frame(ctx.body).ruler,
+                    roll_origin + ppq,
+                )
+            } else {
+                (s.ruler_scale(&g), g.ruler, 8 * ppq)
+            };
+            let raw = snapped + 103;
+            let x = scale.x(raw);
+            let y = ruler.bottom() - 3.0;
+            for (on, shift) in [(true, false), (true, true), (false, false), (false, true)] {
+                let flag = if on { "on" } else { "off" };
+                s.song
+                    .run("view.snap", json!({"editor":editor, (flag):true}))
+                    .unwrap();
+                let mods = Mods {
+                    shift,
+                    ..Mods::NONE
+                };
+                let expected = if on && !shift { snapped } else { raw };
+                let verify = |s: &Studio, route| {
+                    assert_eq!(
+                        s.playhead, expected,
+                        "{editor} {route}, snap={on} shift={shift}"
+                    )
+                };
+
+                s.seek(0);
+                s.window_press(&g, x, y, 1, mods);
+                s.window_released(&g, x, y, mods);
+                verify(&s, "ruler click");
+
+                s.seek(0);
+                s.window_press(&g, x - 35.0, y, 1, mods);
+                assert!(s.window_moved(&g, x, y, mods));
+                s.window_released(&g, x, y, mods);
+                verify(&s, "horizontal drag");
+
+                s.seek(0);
+                assert!(s.ruler_double_click(&g, x, y, shift));
+                verify(&s, "ruler playback");
+                assert!(s.transport.playing);
+                s.toggle_play();
+
+                s.seek(0);
+                assert!(s.window_right_press(&g, x, y, shift));
+                assert!(s.context_choose(&g, "ここから再生"));
+                verify(&s, "ruler menu");
+                s.toggle_play();
+
+                s.seek(0);
+                s.input_map.pointer = (x, y);
+                let locate = Mods { ctrl: true, ..mods };
+                assert!(s.mapped_key(&g, "space", None, locate));
+                verify(&s, "locate mouse");
+
+                if editor == "arrange" {
+                    let lane = row_at(&s, &g, crate::tree::RowKind::Track(keys), 0.5);
+                    s.seek(0);
+                    s.tool = Tool::Select;
+                    s.window_press(&g, x, lane, 1, mods);
+                    s.window_released(&g, x, lane, mods);
+                    verify(&s, "empty lane click");
+
+                    s.seek(0);
+                    assert!(s.window_right_press(&g, x, lane, shift));
+                    assert!(s.context_choose(&g, "再生位置を移動"));
+                    verify(&s, "empty lane menu");
+
+                    s.seek(0);
+                    s.tool = Tool::Range;
+                    s.arrange.range = Some((raw - ppq, raw + ppq));
+                    s.window_press(&g, x, lane, 1, mods);
+                    s.window_released(&g, x, lane, mods);
+                    verify(&s, "range click");
+                    s.arrange.range = None;
+                }
+            }
+        }
     }
 }

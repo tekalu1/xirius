@@ -233,6 +233,7 @@ pub fn of_action(action: &Action) -> &'static str {
         Action::About(_) => "about.panel",
         Action::Ctx(_) => "context.row",
         Action::CtxSearch => "context.search",
+        Action::CtxName => "context.rename",
         Action::Meter(_) => "timesig.set",
         Action::Report(_) => "preset.report",
         Action::Cleanup(crate::cleanup_dialog::Act::Trash) => "project.cleanup",

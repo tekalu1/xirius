@@ -31,6 +31,14 @@ pub const SHOTS: &[Shot] = &[
         name: "rd04-dragged-up-zoomed-out",
         acts: &[stage(3)],
     },
+    Shot {
+        name: "rd05-click-snapped",
+        acts: &[Act::Reset, stage(4)],
+    },
+    Shot {
+        name: "rd06-drag-snapped",
+        acts: &[stage(5)],
+    },
 ];
 
 fn at(x: f32, y: f32) -> gpui::Point<gpui::Pixels> {
@@ -103,7 +111,7 @@ fn play(n: u8, studio: &Rc<RefCell<Studio>>, window: &mut Window, cx: &mut App) 
             let s = studio.borrow();
             assert!(s.ruler_grab.is_none());
         }
-        _ => {
+        3 => {
             let before = studio.borrow().beat_w;
             down(x, y, window, cx);
             for step in 1..=8 {
@@ -112,6 +120,21 @@ fn play(n: u8, studio: &Rc<RefCell<Studio>>, window: &mut Window, cx: &mut App) 
             up(x, y - 64.0, window, cx);
             let s = studio.borrow();
             assert!(s.beat_w < before, "{} < {before}", s.beat_w);
+        }
+        _ => {
+            let end = if n == 4 { x } else { x + 143.0 };
+            let raw = {
+                let s = studio.borrow();
+                s.ruler_scale(&crate::screen::geometry(&s, window))
+                    .tick(end)
+            };
+            down(x, y, window, cx);
+            if n == 5 {
+                moved(end, y, true, window, cx);
+            }
+            up(end, y, window, cx);
+            let s = studio.borrow();
+            assert_eq!(s.playhead, s.snap_tick(raw, false));
         }
     }
 }

@@ -13,7 +13,6 @@ use crate::studio::{Geometry, Hit, Studio};
 fn open(s: &mut Studio, g: &Geometry, i: usize) {
     let (x, y) = clip_mid(s, g, "Vocal", i);
     assert!(s.scene_context(g, x, y));
-    assert!(super::tests::choose(s, g, "オーディオ"));
 }
 
 /// Opens the menu and explicitly chooses the clip's transpose editor.
@@ -44,7 +43,8 @@ fn said(s: &Studio, kind: Kind) -> String {
     {
         return row.text;
     }
-    let root = s.ctx.as_ref().unwrap().trail.first().expect("root");
+    let state = s.ctx.as_ref().unwrap();
+    let root = state.trail.first().unwrap_or(&state.items);
     super::search::find(root, "")
         .into_iter()
         .find_map(|(i, _)| match i.run {
@@ -80,11 +80,7 @@ fn focus(s: &mut Studio, g: &Geometry, kind: Kind) {
     for (depth, &row) in path[..path.len() - 1].iter().enumerate() {
         assert!(s.context_pick(g, row + if depth == 0 { 0 } else { 2 }));
     }
-    let i = s
-        .context_rows()
-        .iter()
-        .position(|r| r.field.as_ref().is_some_and(|f| f.kind == kind))
-        .expect("the field");
+    let i = field_index(s, kind);
     assert!(press(
         s,
         g,
@@ -92,18 +88,25 @@ fn focus(s: &mut Studio, g: &Geometry, kind: Kind) {
     ));
 }
 
+fn field_index(s: &Studio, kind: Kind) -> usize {
+    s.context_rows()
+        .iter()
+        .position(|r| r.field.as_ref().is_some_and(|f| f.kind == kind))
+        .expect("the field")
+}
+
 fn type_in(s: &mut Studio, text: &str) {
     s.ask_text(None, text, false);
 }
 
 #[test]
-fn audio_values_and_clip_transpose_live_in_their_approved_categories() {
+fn clip_values_are_at_the_head_of_the_audio_menu() {
     let (mut s, g) = studio();
     open(&mut s, &g, 0);
     let rows = labels(&s);
     assert_eq!(
         rows[..5],
-        ["戻る", "テンポ", "速さ", "微調整", "曲のテンポに合わせる",]
+        ["名前を変更…", "トランスポーズ", "微調整", "テンポ", "速さ"]
     );
     assert_eq!(said(&s, Kind::Speed), "100%");
     assert_eq!(said(&s, Kind::Semis), "0");
@@ -113,7 +116,8 @@ fn audio_values_and_clip_transpose_live_in_their_approved_categories() {
         .iter()
         .filter(|c| c.look == Look::Field)
         .collect();
-    assert_eq!(fields.len(), 3);
+    assert_eq!(fields.len(), 4);
+    assert_eq!(said(&s, Kind::Cents), "0ct");
     // The fields stand in one column, inside the menu.
     assert!(fields.windows(2).all(|w| w[0].rect.x == w[1].rect.x));
     assert!(
@@ -121,8 +125,7 @@ fn audio_values_and_clip_transpose_live_in_their_approved_categories() {
             .iter()
             .all(|c| layout.rect.contains(c.rect.x, c.rect.y))
     );
-    // No unit is drawn beside a field (UI-311): the value carries 「%」, and the other units
-    // are only said.
+    // No unit is drawn beside a field (UI-311): the value carries 「%」 or 「ct」 where applicable.
     assert!(
         !layout
             .cells
@@ -185,6 +188,7 @@ fn a_typed_value_is_one_step_and_the_menu_stays_with_the_field_showing_it() {
     assert_eq!(said(&s, Kind::Cents), "−5");
     s.field_key(&g, "enter", None, false);
     assert_eq!(process(&s, 0).cents, -5);
+    assert_eq!(said(&s, Kind::Cents), "−5ct");
 
     // Each change is a step of its own.
     s.undo(&g);
@@ -355,7 +359,7 @@ fn the_search_box_takes_the_keys_and_the_label_gives_them_back() {
         .iter()
         .position(|r| r.label == "トランスポーズ")
         .unwrap();
-    assert_eq!(rows[at].path, "クリップ");
+    assert_eq!(rows[at].path, "");
     assert!(s.context_pick(&g, at));
     assert!(s.field_typing().is_some());
 }
@@ -365,11 +369,19 @@ fn semis(s: &Studio) -> i8 {
 }
 
 #[test]
-fn the_menu_opens_with_the_first_field_taking_the_keys_and_the_ime_writes_there() {
+fn the_menu_focuses_search_and_the_ime_can_write_into_a_selected_field() {
     let (mut s, g) = studio();
-    assert!(press_on(&mut s, &g, "Keys", 0));
-    // The field takes the keys as the menu opens, so the caret is already there (UI-313).
-    assert!(s.field_typing().is_some_and(|t| t.row == 2 && t.fresh));
+    let (x, y) = clip_mid(&s, &g, "Keys", 0);
+    assert!(s.scene_context(&g, x, y));
+    assert!(s.field_typing().is_none());
+    let layout = s.popup.as_ref().unwrap().layout(g.size);
+    assert!(
+        layout
+            .cells
+            .iter()
+            .any(|c| c.icon == Some("search") && c.on)
+    );
+    focus(&mut s, &g, Kind::Semis);
     // The IME composes 「５」: the field keeps it, and the search box keeps none of it.
     s.ask_text(None, "５", true);
     let t = s.field_typing().expect("the field");
@@ -397,15 +409,6 @@ fn the_menu_opens_with_the_first_field_taking_the_keys_and_the_ime_writes_there(
 }
 
 #[test]
-fn a_digit_and_enter_change_the_field_as_soon_as_the_menu_opens() {
-    let (mut s, g) = studio();
-    assert!(press_on(&mut s, &g, "Keys", 0));
-    s.ask_text(None, "3", false);
-    assert_eq!(s.field_key(&g, "enter", None, false), Some(true));
-    assert_eq!(semis(&s), 3);
-}
-
-#[test]
 fn escape_shuts_the_menu_when_nothing_is_typed_and_only_drops_the_typing_otherwise() {
     let (mut s, g) = studio();
     assert!(press_on(&mut s, &g, "Keys", 0));
@@ -414,9 +417,6 @@ fn escape_shuts_the_menu_when_nothing_is_typed_and_only_drops_the_typing_otherwi
             .is_some_and(|t| t.fresh && t.marked.is_empty())
     );
     assert!(s.field_keys(&g, "escape", None, crate::tools::Mods::NONE));
-    assert!(s.context_open(), "Esc returns to the parent");
-    assert!(s.ctx.as_ref().unwrap().trail.is_empty());
-    assert_eq!(s.ask_key("escape"), Some(true));
     assert!(!s.context_open());
 
     assert!(press_on(&mut s, &g, "Keys", 0));
@@ -509,9 +509,10 @@ fn a_wheel_over_a_menu_field_changes_it_and_does_not_move_the_list() {
     // Fixed times: the whole turn is one undo step whatever the machine's load (P3-4 of review
     // 15).
     let mut now = std::time::Instant::now();
+    let i = field_index(&s, Kind::Semis);
     let mut turn = |s: &mut Studio, px: f32| {
         now += std::time::Duration::from_millis(10);
-        s.context_field_wheel_at(&g, 2, px, false, false, now)
+        s.context_field_wheel_at(&g, i, px, false, false, now)
     };
     assert!(turn(&mut s, 60.0));
     assert_eq!(semis(&s), 1);
@@ -577,16 +578,6 @@ fn the_window_delivers_wheel_turns_to_midi_and_audio_transpose_cells() {
 }
 
 #[test]
-fn the_clip_category_opens_the_transpose_editor() {
-    let (mut s, g) = studio();
-    open(&mut s, &g, 0);
-    focus(&mut s, &g, Kind::Semis);
-    let t = s.field_typing().expect("a field takes the keys");
-    assert_eq!(t.row, 2, "the transpose, after the tempo and the speed");
-    assert_eq!(s.context_rows()[2].label, "トランスポーズ");
-}
-
-#[test]
 fn a_turn_left_in_one_field_does_not_move_the_next_field() {
     let (mut s, g) = studio();
     open(&mut s, &g, 0);
@@ -595,10 +586,10 @@ fn a_turn_left_in_one_field_does_not_move_the_next_field() {
     // turn: its 20 px is not the rest of the transpose's notch (P3-1 of review 15).
     focus(&mut s, &g, Kind::Semis);
     now += std::time::Duration::from_millis(10);
-    assert!(s.context_field_wheel_at(&g, 2, 40.0, false, false, now));
+    assert!(s.context_field_wheel_at(&g, field_index(&s, Kind::Semis), 40.0, false, false, now));
     now += std::time::Duration::from_millis(10);
     focus(&mut s, &g, Kind::Cents);
-    assert!(s.context_field_wheel_at(&g, 4, 20.0, false, false, now));
+    assert!(s.context_field_wheel_at(&g, field_index(&s, Kind::Cents), 20.0, false, false, now));
     let p = process(&s, 0);
     assert_eq!((p.semis, p.cents), (0, 0));
 }

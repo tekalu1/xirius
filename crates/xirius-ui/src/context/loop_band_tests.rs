@@ -96,7 +96,7 @@ fn roll_at(s: &Studio, g: &Geometry, t: Tick, dy: f32) -> (f32, f32) {
 fn roll_grip(s: &mut Studio, g: &Geometry, at: (f32, f32)) -> Option<LoopGrip> {
     let c = ctx(s, g);
     s.roll
-        .ruler_menu_at(&c, at.0, at.1)
+        .ruler_menu_at(&c, at.0, at.1, false)
         .and_then(|(grip, _)| grip)
 }
 
@@ -254,35 +254,35 @@ fn the_right_press_on_either_ruler_has_the_same_menus() {
     let (mut s, g) = with_roll();
     // On the loop.
     let arr = band_at(&s, &g, 6 * BAR);
-    assert!(s.timeline_context(&g, arr.0, arr.1));
+    assert!(s.timeline_context(&g, arr.0, arr.1, false));
     let arrange_loop = labels(&s);
     s.popup = None;
     let roll = roll_at(&s, &g, 6 * BAR, 5.0);
-    assert!(s.roll_context(&g, roll.0, roll.1));
+    assert!(s.roll_context(&g, roll.0, roll.1, false));
     assert_eq!(labels(&s), arrange_loop);
     assert_eq!(arrange_loop[0], "ループ");
     s.popup = None;
     // Elsewhere on the ruler: below the band's row, and in the row outside the band.
     for (t, dy) in [(10 * BAR, 20.0), (10 * BAR, 5.0)] {
         let arr = (s.tick_x(&g, t), g.ruler.y + dy);
-        assert!(s.timeline_context(&g, arr.0, arr.1));
+        assert!(s.timeline_context(&g, arr.0, arr.1, false));
         let arrange_ruler = labels(&s);
         s.popup = None;
         let roll = roll_at(&s, &g, t, dy);
-        assert!(s.roll_context(&g, roll.0, roll.1));
+        assert!(s.roll_context(&g, roll.0, roll.1, false));
         assert_eq!(labels(&s), arrange_ruler);
         assert_eq!(arrange_ruler[0], "ここから再生");
         s.popup = None;
     }
     // The roll's rows act at the roll's tick: its loop's end lands on bar 11.
     let roll = roll_at(&s, &g, 10 * BAR, 20.0);
-    assert!(s.roll_context(&g, roll.0, roll.1));
+    assert!(s.roll_context(&g, roll.0, roll.1, false));
     assert!(choose(&mut s, &g, "ループの終わりをここに"));
     assert_eq!(loop_now(&s), Some((4 * BAR, 10 * BAR)));
     // From the roll's band, its menu's 「ループ」 turns the loop on.
     let roll = roll_at(&s, &g, 6 * BAR, 5.0);
     set_loop(&mut s, 4 * BAR, 8 * BAR);
-    assert!(s.roll_context(&g, roll.0, roll.1));
+    assert!(s.roll_context(&g, roll.0, roll.1, false));
     assert!(choose(&mut s, &g, "ループ"));
     assert!(s.transport.looping);
 }
@@ -478,7 +478,7 @@ fn a_band_brought_back_or_pulled_to_nothing_changes_nothing_and_a_press_works_wh
 fn a_screen_reader_is_offered_neither_band_under_a_menu() {
     let (mut s, g) = with_roll();
     let rb = roll_at(&s, &g, 6 * BAR, 5.0);
-    assert!(s.roll_context(&g, rb.0, rb.1));
+    assert!(s.roll_context(&g, rb.0, rb.1, false));
     assert!(s.popup.is_some(), "the menu is open");
     let keys: Vec<_> = crate::a11y::marks(&s, &g)
         .into_iter()

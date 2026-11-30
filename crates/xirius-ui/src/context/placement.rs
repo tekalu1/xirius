@@ -14,6 +14,8 @@ struct Route {
     after: Vec<String>,
     category: Category,
     dynamic: bool,
+    control_order: Option<u64>,
+    direct_order: Option<u64>,
     /// The commands the row runs, from the mapping (more than one where it runs one of them by
     /// what it stands on); empty where it runs none.
     command: Vec<String>,
@@ -66,6 +68,8 @@ fn routes() -> &'static [Route] {
                         .find(|c| Some(c.label()) == to["category"].as_str())
                         .expect("classified route"),
                     dynamic: from["dynamic"].as_bool().unwrap_or(false),
+                    control_order: to["control_order"].as_u64(),
+                    direct_order: to["direct_order"].as_u64(),
                     command: match &to["command"] {
                         Value::Array(_) => strings(&to["command"]),
                         Value::String(c) if !c.is_empty() => vec![c.clone()],
@@ -203,6 +207,8 @@ struct Placed {
     destination: Vec<String>,
     /// The caller put it below a submenu, but the ledger keeps it on the root.
     lift: bool,
+    control_order: Option<u64>,
+    direct_order: Option<u64>,
     gaps: usize,
     titles: Vec<Item>,
 }
@@ -341,6 +347,7 @@ pub fn organize(target: &str, items: Vec<Item>) -> Result<Vec<Item>, Missing> {
                 path: path.clone(),
             })?;
         item.ledger_id = Some(route.id.clone());
+        item.inline_name = route.control_order.is_some() && matches!(item.run, Run::Ask(..));
         let mut destination = route.after.clone();
         if empty {
             destination.pop();
@@ -350,6 +357,8 @@ pub fn organize(target: &str, items: Vec<Item>) -> Result<Vec<Item>, Missing> {
         let quantize = target == "note"
             && destination.len() == 1
             && destination[0].starts_with("クオンタイズ（");
+        let original_reason = (!item.enabled && item.reason.is_empty())
+            .then(|| crate::disabled_reason::label(&item.label));
         if item.swatch.is_none() {
             // Only the approved operation renames. Ledger descriptions of generated
             // candidates (e.g. a renamed Macro knob) are not their display labels.
@@ -360,16 +369,24 @@ pub fn organize(target: &str, items: Vec<Item>) -> Result<Vec<Item>, Missing> {
                 "名前を変更…".into()
             } else if item.label == "別のチャンネルへ写す" {
                 "別のチャンネルへコピー".into()
-            } else if quantize {
+            } else if quantize || route.direct_order.is_some() {
                 destination[0].clone()
             } else {
                 item.label
             };
         }
+        if let Some(reason) = original_reason
+            && route.direct_order.is_some()
+            && reason != crate::disabled_reason::label(&item.label)
+        {
+            item.reason = reason.into();
+        }
         placed.push(Placed {
             item,
             category: route.category,
             lift: quantize && path.len() > 1,
+            control_order: route.control_order,
+            direct_order: route.direct_order,
             destination,
             gaps,
             titles,
@@ -378,12 +395,22 @@ pub fn organize(target: &str, items: Vec<Item>) -> Result<Vec<Item>, Missing> {
     let mut spans: Vec<_> = placed.iter().map(|p| p.category).collect();
     spans.sort();
     spans.dedup();
-    let grouped = layout::shape(caller_rows, spans.len()) == Shape::Grouped;
+    let clip = matches!(target, "audio" | "midi");
+    let grouped = clip || layout::shape(caller_rows, spans.len()) == Shape::Grouped;
     // R4: many rows in one category are laid out by `build` too, without a group.
     let result = if grouped || caller_rows > layout::ROOT_ROWS {
+        let (mut controls, mut direct) = (Vec::new(), Vec::new());
         let entries = placed
             .into_iter()
-            .map(|p| {
+            .filter_map(|p| {
+                if let Some(n) = p.control_order {
+                    controls.push((n, p.item));
+                    return None;
+                }
+                if let Some(n) = p.direct_order {
+                    direct.push((n, p.item));
+                    return None;
+                }
                 let parents = p
                     .destination
                     .get(1..p.destination.len() - 1)
@@ -403,17 +430,28 @@ pub fn organize(target: &str, items: Vec<Item>) -> Result<Vec<Item>, Missing> {
                         }
                     })
                     .collect();
-                Entry {
+                Some(Entry {
                     category: p.category,
                     direct: p.destination.len() == 1,
                     item: p.item,
                     parents,
                     gaps: p.gaps,
                     titles: p.titles,
-                }
+                })
             })
             .collect();
-        layout::build(entries).map_err(|_| Missing {
+        let result = if clip {
+            controls.sort_by_key(|(n, _)| *n);
+            direct.sort_by_key(|(n, _)| *n);
+            layout::build_clip(
+                controls.into_iter().map(|(_, item)| item).collect(),
+                direct.into_iter().map(|(_, item)| item).collect(),
+                entries,
+            )
+        } else {
+            layout::build(entries)
+        };
+        result.map_err(|_| Missing {
             target: target.into(),
             path: vec!["root exceeds 12 rows".into()],
         })?
@@ -513,6 +551,13 @@ fn verify_shape(target: &str, original: &[Item], result: &[Item], grouped: bool)
     );
     // T2/T13: a group holds at least 2 rows or entries.
     for g in &groups {
+        if matches!(target, "audio" | "midi")
+            && [Category::Clip, Category::View]
+                .iter()
+                .any(|c| c.label() == g.label)
+        {
+            continue;
+        }
         let Run::Sub(children) = &g.run else { continue };
         assert!(
             rows(children) >= 2,
@@ -521,7 +566,18 @@ fn verify_shape(target: &str, original: &[Item], result: &[Item], grouped: bool)
         );
     }
     // T4: the direct rows lead a grouped menu: at most 4, in table order.
-    if grouped {
+    if matches!(target, "audio" | "midi") {
+        let ranks = result.iter().filter_map(|item| {
+            let route = routes()
+                .iter()
+                .find(|r| Some(&r.id) == item.ledger_id.as_ref())?;
+            route
+                .control_order
+                .map(|n| (0, n))
+                .or_else(|| route.direct_order.map(|n| (1, n)))
+        });
+        assert!(ranks.is_sorted(), "{target}: approved root order");
+    } else if grouped {
         let lead: Vec<&Item> = result
             .iter()
             .take_while(|i| !matches!(i.run, Run::Gap | Run::Title))
@@ -577,6 +633,7 @@ fn verify_live_tree(target: &str, original: &[Item], result: &[Item], grouped: b
     let rows = result
         .iter()
         .filter(|i| !matches!(i.run, Run::Gap | Run::Title))
+        .filter(|i| !matches!(target, "audio" | "midi") || !layout::is_clip_control(i))
         .count();
     if grouped {
         let order: Vec<_> = result
@@ -641,11 +698,17 @@ fn verify_live_tree(target: &str, original: &[Item], result: &[Item], grouped: b
                 old.run == item.run
                     && old.key == item.key
                     && old.enabled == item.enabled
-                    && old.reason == item.reason
+                    && (old.reason == item.reason
+                        || (route.direct_order.is_some()
+                            && old.reason.is_empty()
+                            && !old.enabled
+                            && crate::disabled_reason::label(&old.label) == item.reason))
                     && old.on == item.on
                     && old.selects == item.selects
                     && old.swatch == item.swatch
                     && (old.label == item.label
+                        || (route.direct_order.is_some()
+                            && old.label.strip_prefix("クリップを") == Some(item.label.as_str()))
                         || (item.label == "名前を変更…"
                             && (old.label.ends_with("名を変更")
                                 || old.label.ends_with("名を変更…")

@@ -94,6 +94,18 @@ pub fn action(map: &Mousemap, context: &str, raw: Mods) -> Option<String> {
         .or_else(|| map.table(context).get(&modifier).cloned())
 }
 
+/// Shift alone keeps the ruler's click mapping and temporarily bypasses snapping.
+pub(crate) fn ruler_click(map: &Mousemap, mods: Mods) -> Option<String> {
+    let gesture = "ruler.any.empty.click";
+    action(map, gesture, mods).or_else(|| {
+        if mods == Mods::shift() {
+            action(map, gesture, Mods::NONE)
+        } else {
+            None
+        }
+    })
+}
+
 pub fn during(map: &Mousemap, context: &str, raw: Mods, mut mapped: Mods) -> Mods {
     if !map.changed.contains_key(context) {
         return mapped;
