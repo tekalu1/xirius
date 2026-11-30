@@ -205,7 +205,7 @@ fn play(n: u8, studio: &Rc<RefCell<Studio>>, window: &mut Window, cx: &mut App) 
             remember(&studio.borrow());
             right_click(studio, track_row("Vocal"), window, cx);
         }
-        8 => choose(studio, "トラックを複製", window, cx),
+        8 => choose(studio, "複製", window, cx),
         _ => {
             let tracks = studio.borrow().project().tracks.len();
             choose(studio, "設定だけ", window, cx);

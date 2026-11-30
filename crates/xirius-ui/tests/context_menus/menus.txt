@@ -274,19 +274,9 @@ multi-mixed (a MIDI and an audio clip)
     選択範囲を書き出す…  [multi-mixed:025]
 track (the sample song)
   名前を変更…  [track:000]
-  チャンネルエディターを開く  [track:027]
-  オートメーションを表示
-    ボリューム  [track:030]
-    パン  [track:030]
-    ミュート  [track:030]
-    Macro 1  [track:030]
-    Macro 2  [track:030]
-    Macro 3  [track:030]
-    Macro 4  [track:030]
-    Macro 5  [track:030]
-    Macro 6  [track:030]
-    Macro 7  [track:030]
-    Macro 8  [track:030]
+  複製
+    中身ごと  [track:018]
+    設定だけ  [track:019]
   色
     既定  [track:001]
       [track:002]
@@ -305,12 +295,21 @@ track (the sample song)
       [track:015]
       [track:016]
       [track:017]
-  編集
-    トラックを複製
-      中身ごと  [track:018]
-      設定だけ  [track:019]
-    コピー  [track:036]
-    トラックを削除  [track:037]
+  フリーズ  [track:033]
+  チャンネルエディターを開く  [track:027]
+  コピー  [track:036]
+  オートメーションを表示
+    ボリューム  [track:030]
+    パン  [track:030]
+    ミュート  [track:030]
+    Macro 1  [track:030]
+    Macro 2  [track:030]
+    Macro 3  [track:030]
+    Macro 4  [track:030]
+    Macro 5  [track:030]
+    Macro 6  [track:030]
+    Macro 7  [track:030]
+    Macro 8  [track:030]
   トラック
     下にトラックを追加
       オーディオ  [track:020]
@@ -320,29 +319,19 @@ track (the sample song)
     トラックのプリセットとして保存…  [track:028]
     トラックのプリセットを適用  [track:029]  (dim)
     フォルダーにまとめる  [track:031]
-    トラックをフリーズ  [track:033]
   機器
     エフェクトを追加…  [track:025]
     スプリッターを追加  [track:026]
   書き出し
     新しいトラックにバウンス  [track:032]
-    このトラックのステム…  [track:034]
+    ステム…  [track:034]
     MIDI ファイル…  [track:035]  (dim)
+  削除  [track:037]
 track (an instrument track)
   名前を変更…  [track:000]
-  チャンネルエディターを開く  [track:027]
-  オートメーションを表示
-    ボリューム  [track:030]
-    パン  [track:030]
-    ミュート  [track:030]
-    Macro 1  [track:030]
-    Macro 2  [track:030]
-    Macro 3  [track:030]
-    Macro 4  [track:030]
-    Macro 5  [track:030]
-    Macro 6  [track:030]
-    Macro 7  [track:030]
-    Macro 8  [track:030]
+  複製
+    中身ごと  [track:018]
+    設定だけ  [track:019]
   色
     既定  [track:001]
       [track:002]
@@ -361,12 +350,21 @@ track (an instrument track)
       [track:015]
       [track:016]
       [track:017]
-  編集
-    トラックを複製
-      中身ごと  [track:018]
-      設定だけ  [track:019]
-    コピー  [track:036]
-    トラックを削除  [track:037]
+  フリーズ  [track:033]
+  チャンネルエディターを開く  [track:027]
+  コピー  [track:036]
+  オートメーションを表示
+    ボリューム  [track:030]
+    パン  [track:030]
+    ミュート  [track:030]
+    Macro 1  [track:030]
+    Macro 2  [track:030]
+    Macro 3  [track:030]
+    Macro 4  [track:030]
+    Macro 5  [track:030]
+    Macro 6  [track:030]
+    Macro 7  [track:030]
+    Macro 8  [track:030]
   トラック
     下にトラックを追加
       オーディオ  [track:020]
@@ -376,30 +374,20 @@ track (an instrument track)
     トラックのプリセットとして保存…  [track:028]
     トラックのプリセットを適用  [track:029]  (dim)
     フォルダーにまとめる  [track:031]
-    トラックをフリーズ  [track:033]
   機器
     レイヤーを追加…  [track:024]
     エフェクトを追加…  [track:025]
     スプリッターを追加  [track:026]
   書き出し
     新しいトラックにバウンス  [track:032]
-    このトラックのステム…  [track:034]
+    ステム…  [track:034]
     MIDI ファイル…  [track:035]
+  削除  [track:037]
 track (a saved preset)
   名前を変更…  [track:000]
-  チャンネルエディターを開く  [track:027]
-  オートメーションを表示
-    ボリューム  [track:030]
-    パン  [track:030]
-    ミュート  [track:030]
-    Macro 1  [track:030]
-    Macro 2  [track:030]
-    Macro 3  [track:030]
-    Macro 4  [track:030]
-    Macro 5  [track:030]
-    Macro 6  [track:030]
-    Macro 7  [track:030]
-    Macro 8  [track:030]
+  複製
+    中身ごと  [track:018]
+    設定だけ  [track:019]
   色
     既定  [track:001]
       [track:002]
@@ -418,12 +406,21 @@ track (a saved preset)
       [track:015]
       [track:016]
       [track:017]
-  編集
-    トラックを複製
-      中身ごと  [track:018]
-      設定だけ  [track:019]
-    コピー  [track:036]
-    トラックを削除  [track:037]
+  フリーズ  [track:033]
+  チャンネルエディターを開く  [track:027]
+  コピー  [track:036]
+  オートメーションを表示
+    ボリューム  [track:030]
+    パン  [track:030]
+    ミュート  [track:030]
+    Macro 1  [track:030]
+    Macro 2  [track:030]
+    Macro 3  [track:030]
+    Macro 4  [track:030]
+    Macro 5  [track:030]
+    Macro 6  [track:030]
+    Macro 7  [track:030]
+    Macro 8  [track:030]
   トラック
     下にトラックを追加
       オーディオ  [track:020]
@@ -436,14 +433,14 @@ track (a saved preset)
       Chain  [track:029]
     トラックのプリセットを更新  [track-states:001]
     フォルダーにまとめる  [track:031]
-    トラックをフリーズ  [track:033]
   機器
     エフェクトを追加…  [track:025]
     スプリッターを追加  [track:026]
   書き出し
     新しいトラックにバウンス  [track:032]
-    このトラックのステム…  [track:034]
+    ステム…  [track:034]
     MIDI ファイル…  [track:035]  (dim)
+  削除  [track:037]
 note (three notes)
   クオンタイズ（今のグリッド）  [note:000]
   クオンタイズ（50%）  [note:001]
@@ -506,10 +503,9 @@ other-17 (a clip and a point)
   コピー  [other-17:001]  (dim)
   削除  [other-17:002]
 other-18 (two tracks)
-  新しいバスへまとめる  [other-18:000]
-  出力先を設定
-    マスター  [other-18:001]
-  フォルダーにまとめる  [other-18:003]
+  複製
+    中身ごと  [other-18:021]
+    設定だけ  [other-18:022]
   色
     既定  [other-18:004]
       [other-18:005]
@@ -528,42 +524,44 @@ other-18 (two tracks)
       [other-18:018]
       [other-18:019]
       [other-18:020]
-  トラックを複製
+  新しいバスへまとめる  [other-18:000]
+  フォルダーにまとめる  [other-18:003]
+  出力先を設定
+    マスター  [other-18:001]
+  ステムを書き出す…  [other-18:024]
+  削除  [other-18:023]
+other-18 (two tracks and a bus)
+  複製
     中身ごと  [other-18:021]
     設定だけ  [other-18:022]
-  ステムを書き出す…  [other-18:024]
-  トラックを削除  [other-18:023]
-other-18 (two tracks and a bus)
+  色
+    既定  [other-18:004]
+      [other-18:005]
+      [other-18:006]
+      [other-18:007]
+      [other-18:008]
+      [other-18:009]
+      [other-18:010]
+      [other-18:011]
+      [other-18:012]
+      [other-18:013]
+      [other-18:014]
+      [other-18:015]
+      [other-18:016]
+      [other-18:017]
+      [other-18:018]
+      [other-18:019]
+      [other-18:020]
   新しいバスへまとめる  [other-18:000]
+  フォルダーにまとめる  [other-18:003]
   出力先を設定
     マスター  [other-18:001]
     Fx  [other-18:002]
-  フォルダーにまとめる  [other-18:003]
-  色
-    既定  [other-18:004]
-      [other-18:005]
-      [other-18:006]
-      [other-18:007]
-      [other-18:008]
-      [other-18:009]
-      [other-18:010]
-      [other-18:011]
-      [other-18:012]
-      [other-18:013]
-      [other-18:014]
-      [other-18:015]
-      [other-18:016]
-      [other-18:017]
-      [other-18:018]
-      [other-18:019]
-      [other-18:020]
-  トラックを複製
-    中身ごと  [other-18:021]
-    設定だけ  [other-18:022]
   ステムを書き出す…  [other-18:024]
-  トラックを削除  [other-18:023]
+  削除  [other-18:023]
 other-19 (the sample song)
   名前を変更…  [other-19:000]
+  複製  [other-19:001]
   色
     既定  [other-19:004]
       [other-19:005]
@@ -601,12 +599,11 @@ other-19 (the sample song)
       [other-19:036]
       [other-19:037]
   中のトラックを選択  [other-19:038]
-  フォルダーを複製  [other-19:001]
+  まとめを解く  [other-19:041]
   ステムを書き出す
     このフォルダーを 1 本に…  [other-19:039]  (dim)
     中のトラックごと…  [other-19:040]
-  まとめを解く  [other-19:041]
-  フォルダーを削除
+  削除
     フォルダーだけ  [other-19:002]
     中のトラックごと  [other-19:003]
 other-20 (the sample song)
@@ -921,7 +918,31 @@ other-41 (notes and a point)
   ノートを削除  [other-41:002]
 other-48 (the mixer)
   名前を変更…  [other-48:002]
+  複製
+    中身ごと  [other-48:003]
+    設定だけ  [other-48:004]
+  色
+    既定  [other-48:010]
+      [other-48:011]
+      [other-48:012]
+      [other-48:013]
+      [other-48:014]
+      [other-48:015]
+      [other-48:016]
+      [other-48:017]
+      [other-48:018]
+      [other-48:019]
+      [other-48:020]
+      [other-48:021]
+      [other-48:022]
+      [other-48:023]
+      [other-48:024]
+      [other-48:025]
+      [other-48:026]
+  フリーズ  [other-48:031]
   チャンネルエディターを開く  [other-48:009]
+  チャンネルの設定をコピー  [other-48:000]
+  チャンネルの設定を貼り付け  [other-48:001]  (dim)
   オートメーションを表示
     ボリューム  [other-48:033]
     パン  [other-48:033]
@@ -934,44 +955,42 @@ other-48 (the mixer)
     Macro 6  [other-48:033]
     Macro 7  [other-48:033]
     Macro 8  [other-48:033]
-  ステムを書き出す…  [other-48:034]
-  編集
-    チャンネルの設定をコピー  [other-48:000]
-    チャンネルの設定を貼り付け  [other-48:001]  (dim)
-    トラックを複製
-      中身ごと  [other-48:003]
-      設定だけ  [other-48:004]
-    トラックを削除  [other-48:005]
-  トラック
+  トラックプリセット
     トラックのプリセットとして保存…  [other-48:028]
     トラックのプリセットを適用  [other-48:029]  (dim)
-    トラックをフリーズ  [other-48:031]
   機器
     エフェクトを追加…  [other-48:007]
     スプリッターを追加  [other-48:008]
-  表示
-    色
-      既定  [other-48:010]
-        [other-48:011]
-        [other-48:012]
-        [other-48:013]
-        [other-48:014]
-        [other-48:015]
-        [other-48:016]
-        [other-48:017]
-        [other-48:018]
-        [other-48:019]
-        [other-48:020]
-        [other-48:021]
-        [other-48:022]
-        [other-48:023]
-        [other-48:024]
-        [other-48:025]
-        [other-48:026]
-    トラックの列で表示  [other-48:027]
+  トラックの列で表示  [other-48:027]
+  ステムを書き出す…  [other-48:034]
+  削除  [other-48:005]
 other-48 (an instrument track)
   名前を変更…  [other-48:002]
+  複製
+    中身ごと  [other-48:003]
+    設定だけ  [other-48:004]
+  色
+    既定  [other-48:010]
+      [other-48:011]
+      [other-48:012]
+      [other-48:013]
+      [other-48:014]
+      [other-48:015]
+      [other-48:016]
+      [other-48:017]
+      [other-48:018]
+      [other-48:019]
+      [other-48:020]
+      [other-48:021]
+      [other-48:022]
+      [other-48:023]
+      [other-48:024]
+      [other-48:025]
+      [other-48:026]
+  フリーズ  [other-48:031]
   チャンネルエディターを開く  [other-48:009]
+  チャンネルの設定をコピー  [other-48:000]
+  チャンネルの設定を貼り付け  [other-48:001]  (dim)
   オートメーションを表示
     ボリューム  [other-48:033]
     パン  [other-48:033]
@@ -984,45 +1003,43 @@ other-48 (an instrument track)
     Macro 6  [other-48:033]
     Macro 7  [other-48:033]
     Macro 8  [other-48:033]
-  ステムを書き出す…  [other-48:034]
-  編集
-    チャンネルの設定をコピー  [other-48:000]
-    チャンネルの設定を貼り付け  [other-48:001]  (dim)
-    トラックを複製
-      中身ごと  [other-48:003]
-      設定だけ  [other-48:004]
-    トラックを削除  [other-48:005]
-  トラック
+  トラックプリセット
     トラックのプリセットとして保存…  [other-48:028]
     トラックのプリセットを適用  [other-48:029]  (dim)
-    トラックをフリーズ  [other-48:031]
   機器
     レイヤーを追加…  [other-48:006]
     エフェクトを追加…  [other-48:007]
     スプリッターを追加  [other-48:008]
-  表示
-    色
-      既定  [other-48:010]
-        [other-48:011]
-        [other-48:012]
-        [other-48:013]
-        [other-48:014]
-        [other-48:015]
-        [other-48:016]
-        [other-48:017]
-        [other-48:018]
-        [other-48:019]
-        [other-48:020]
-        [other-48:021]
-        [other-48:022]
-        [other-48:023]
-        [other-48:024]
-        [other-48:025]
-        [other-48:026]
-    トラックの列で表示  [other-48:027]
+  トラックの列で表示  [other-48:027]
+  ステムを書き出す…  [other-48:034]
+  削除  [other-48:005]
 other-48 (a saved preset)
   名前を変更…  [other-48:002]
+  複製
+    中身ごと  [other-48:003]
+    設定だけ  [other-48:004]
+  色
+    既定  [other-48:010]
+      [other-48:011]
+      [other-48:012]
+      [other-48:013]
+      [other-48:014]
+      [other-48:015]
+      [other-48:016]
+      [other-48:017]
+      [other-48:018]
+      [other-48:019]
+      [other-48:020]
+      [other-48:021]
+      [other-48:022]
+      [other-48:023]
+      [other-48:024]
+      [other-48:025]
+      [other-48:026]
+  フリーズ  [other-48:031]
   チャンネルエディターを開く  [other-48:009]
+  チャンネルの設定をコピー  [other-48:000]
+  チャンネルの設定を貼り付け  [other-48:001]  (dim)
   オートメーションを表示
     ボリューム  [other-48:033]
     パン  [other-48:033]
@@ -1035,47 +1052,42 @@ other-48 (a saved preset)
     Macro 6  [other-48:033]
     Macro 7  [other-48:033]
     Macro 8  [other-48:033]
-  ステムを書き出す…  [other-48:034]
-  編集
-    チャンネルの設定をコピー  [other-48:000]
-    チャンネルの設定を貼り付け  [other-48:001]  (dim)
-    トラックを複製
-      中身ごと  [other-48:003]
-      設定だけ  [other-48:004]
-    トラックを削除  [other-48:005]
-  トラック
+  トラックプリセット
     トラックのプリセットとして保存…  [other-48:028]
     トラックのプリセットを適用
       Chain  [other-48:029]
     トラックのプリセットを更新  [other-48:030]
-    トラックをフリーズ  [other-48:031]
   機器
     エフェクトを追加…  [other-48:007]
     スプリッターを追加  [other-48:008]
-  表示
-    色
-      既定  [other-48:010]
-        [other-48:011]
-        [other-48:012]
-        [other-48:013]
-        [other-48:014]
-        [other-48:015]
-        [other-48:016]
-        [other-48:017]
-        [other-48:018]
-        [other-48:019]
-        [other-48:020]
-        [other-48:021]
-        [other-48:022]
-        [other-48:023]
-        [other-48:024]
-        [other-48:025]
-        [other-48:026]
-    トラックの列で表示  [other-48:027]
+  トラックの列で表示  [other-48:027]
+  ステムを書き出す…  [other-48:034]
+  削除  [other-48:005]
 other-49 (a bus)
   名前を変更…  [other-49:002]
-  チャンネルエディターを開く  [other-49:007]
+  複製（設定だけ）  [other-49:003]
+  色
+    既定  [other-49:008]
+      [other-49:009]
+      [other-49:010]
+      [other-49:011]
+      [other-49:012]
+      [other-49:013]
+      [other-49:014]
+      [other-49:015]
+      [other-49:016]
+      [other-49:017]
+      [other-49:018]
+      [other-49:019]
+      [other-49:020]
+      [other-49:021]
+      [other-49:022]
+      [other-49:023]
+      [other-49:024]
   送っているチャンネルを選択  [other-49:026]  (dim)
+  チャンネルエディターを開く  [other-49:007]
+  チャンネルの設定をコピー  [other-49:000]
+  チャンネルの設定を貼り付け  [other-49:001]  (dim)
   オートメーションを表示
     ボリューム  [other-49:027]
     パン  [other-49:027]
@@ -1088,55 +1100,32 @@ other-49 (a bus)
     Macro 6  [other-49:027]
     Macro 7  [other-49:027]
     Macro 8  [other-49:027]
-  このバスを書き出す…  [other-49:028]
-  編集
-    チャンネルの設定をコピー  [other-49:000]
-    チャンネルの設定を貼り付け  [other-49:001]  (dim)
-    トラックを複製  [other-49:003]
-    トラックを削除  [other-49:004]
   機器
     エフェクトを追加…  [other-49:005]
     スプリッターを追加  [other-49:006]
-  表示
-    色
-      既定  [other-49:008]
-        [other-49:009]
-        [other-49:010]
-        [other-49:011]
-        [other-49:012]
-        [other-49:013]
-        [other-49:014]
-        [other-49:015]
-        [other-49:016]
-        [other-49:017]
-        [other-49:018]
-        [other-49:019]
-        [other-49:020]
-        [other-49:021]
-        [other-49:022]
-        [other-49:023]
-        [other-49:024]
-    トラックの列で表示  [other-49:025]
+  トラックの列で表示  [other-49:025]
+  ステムを書き出す…  [other-49:028]
+  削除  [other-49:004]
 other-50 (the mixer)
+  チャンネルエディターを開く  [other-50:004]
   チャンネルの設定をコピー  [other-50:000]
   チャンネルの設定を貼り付け  [other-50:001]  (dim)
-  エフェクトを追加…  [other-50:002]
-  スプリッターを追加  [other-50:003]
-  チャンネルエディターを開く  [other-50:004]
-  ミックスダウンを書き出す…  [other-50:006]  (dim)
   オートメーションを表示
     ボリューム  [other-50:005]
     パン  [other-50:005]
     ミュート  [other-50:005]
-    マクロコントロール
-      Macro 1  [other-50:005]
-      Macro 2  [other-50:005]
-      Macro 3  [other-50:005]
-      Macro 4  [other-50:005]
-      Macro 5  [other-50:005]
-      Macro 6  [other-50:005]
-      Macro 7  [other-50:005]
-      Macro 8  [other-50:005]
+    Macro 1  [other-50:005]
+    Macro 2  [other-50:005]
+    Macro 3  [other-50:005]
+    Macro 4  [other-50:005]
+    Macro 5  [other-50:005]
+    Macro 6  [other-50:005]
+    Macro 7  [other-50:005]
+    Macro 8  [other-50:005]
+  機器
+    エフェクトを追加…  [other-50:002]
+    スプリッターを追加  [other-50:003]
+  ミックスダウンを書き出す…  [other-50:006]  (dim)
 other-52 (the mixer)
   既定に戻す  [other-52:000]  (dim)
   値を入力…  [other-52:001]

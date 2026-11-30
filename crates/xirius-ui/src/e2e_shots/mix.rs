@@ -219,8 +219,7 @@ pub(super) fn play(n: u8, s: &Studio1, w: &mut Window, cx: &mut App) -> Done {
                     .ok_or("the row is not on the screen")
             })?;
             right_click(p, w, cx);
-            cell(s, "トラック", w, cx)?;
-            cell(s, "トラックをフリーズ", w, cx)?;
+            cell(s, "フリーズ", w, cx)?;
             check(s.borrow().job.is_some(), "the freeze did not start")?;
             wait_job(s, w)?;
             let p = s.borrow().project();

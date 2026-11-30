@@ -375,6 +375,7 @@ pub struct State {
     pub cursors: Vec<Option<usize>>,
     pub search: Option<search::Search>,
     pub items: Vec<Item>,
+    pub heading: Option<String>,
     /// The menus above this one (a row opened it).
     pub trail: Vec<Vec<Item>>,
     /// The name box, while the menu asks for a name.
@@ -569,19 +570,7 @@ pub fn cells(rows: &[Row], w: f32) -> Vec<Cell> {
 
 impl Studio {
     pub(crate) fn open_classified(&mut self, target: &str, items: Vec<Item>, x: f32, y: f32) {
-        match placement::organize(target, items.clone()) {
-            Ok(rows) => self.open_context(rows, x, y),
-            Err(error) => {
-                #[cfg(test)]
-                panic!("unclassified menu row: {error:?}");
-                #[cfg(not(test))]
-                {
-                    // A future candidate must remain usable even if its routing data is missing.
-                    let _ = error;
-                    self.open_context(items, x, y);
-                }
-            }
-        }
+        self.open_context(placement::classified(target, items), x, y);
     }
     /// A row that runs `name` with `args`. Its name and key are the command's; it is dim
     /// when the command would change nothing now.
@@ -676,6 +665,16 @@ impl Studio {
     /// Opens a menu of `items` at a point of the body. The gap at the end of a group is
     /// dropped when nothing follows it.
     pub(crate) fn open_context(&mut self, items: Vec<Item>, x: f32, y: f32) {
+        self.open_context_with_heading(items, None, x, y);
+    }
+
+    fn open_context_with_heading(
+        &mut self,
+        items: Vec<Item>,
+        heading: Option<String>,
+        x: f32,
+        y: f32,
+    ) {
         self.cancel_browser_menu();
         // The menu has the keys now: a head fader lets them go, keeping what was typed in it.
         self.head_fader_blur();
@@ -710,6 +709,7 @@ impl Studio {
             cursors: Vec::new(),
             search,
             items,
+            heading,
             trail: Vec::new(),
             ask: None,
             field: first.map(|row| fields::Typing {

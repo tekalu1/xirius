@@ -86,8 +86,26 @@ fn renaming_asks_for_the_name_in_the_menu_and_one_undo_takes_it_back() {
     assert!(s.context_open());
     assert_eq!(s.ask_field().map(|f| f.text()), Some("Vocal".to_string()));
     type_name(&mut s, "Lead");
-    assert_eq!(s.popup.as_ref().unwrap().ask.as_deref(), Some("Lead"));
-    assert_eq!(s.ask_key("enter"), Some(true));
+    assert_eq!(s.ask_field().unwrap().text(), "Lead");
+    let layout = s.popup.as_ref().unwrap().layout(g.size);
+    let input = layout
+        .cells
+        .iter()
+        .find(|cell| cell.look == Look::Input)
+        .unwrap();
+    let confirm = layout
+        .cells
+        .iter()
+        .find(|cell| cell.look == Look::NameConfirm)
+        .unwrap();
+    assert_eq!(confirm.rect.right(), input.rect.right());
+    assert_eq!(confirm.icon, Some("check"));
+    let hit = s.hit(
+        &g,
+        confirm.rect.x + confirm.rect.w / 2.0,
+        confirm.rect.y + confirm.rect.h / 2.0,
+    );
+    assert!(s.press(&g, hit));
     assert!(!s.context_open());
     assert_eq!(name_of(&s, vocal), "Lead");
     assert_eq!(steps(&s), n + 1);
@@ -104,17 +122,16 @@ fn escape_and_an_empty_name_leave_the_name_alone() {
     assert!(choose(&mut s, &g, "名前を変更…"));
     type_name(&mut s, "Lead");
     assert_eq!(s.ask_key("escape"), Some(true));
-    assert!(!s.context_open());
-    assert!(s.ask_field().is_none());
-    assert!(press_track(&mut s, &g, "Vocal"));
+    assert!(s.context_open());
+    assert!(s.ctx.as_ref().unwrap().ask.is_none());
+    s.ask_text(None, "名前を変更", false);
     assert!(choose(&mut s, &g, "名前を変更…"));
     type_name(&mut s, "  ");
     s.ask_key("enter");
-    assert!(!s.context_open());
+    assert!(s.context_open());
+    assert!(s.ctx.as_ref().unwrap().ask.is_none());
     assert_eq!(name_of(&s, vocal), "Vocal");
     assert_eq!(steps(&s), n);
-    // Without a box the keys are the screen's own.
-    assert_eq!(s.ask_key("enter"), None);
 }
 
 #[test]
@@ -136,7 +153,7 @@ fn duplicating_a_track_copies_its_clips_or_only_its_settings() {
     let before = count(&s);
     assert!(press_track(&mut s, &g, "Vocal"));
     let n = steps(&s);
-    assert!(choose(&mut s, &g, "トラックを複製"));
+    assert!(choose(&mut s, &g, "複製"));
     assert!(choose(&mut s, &g, "設定だけ"));
     assert_eq!(count(&s), before + 1);
     assert_eq!(steps(&s), n + 1);
@@ -148,7 +165,7 @@ fn duplicating_a_track_copies_its_clips_or_only_its_settings() {
         .expect("the copy");
     assert!(empty.clips.is_empty());
     assert!(press_track(&mut s, &g, "Vocal"));
-    assert!(choose(&mut s, &g, "トラックを複製"));
+    assert!(choose(&mut s, &g, "複製"));
     assert!(choose(&mut s, &g, "中身ごと"));
     assert_eq!(count(&s), before + 2);
     assert_eq!(steps(&s), n + 2);
@@ -225,7 +242,7 @@ fn packing_and_deleting_a_track_are_one_step_each() {
     assert_eq!(steps(&s), n + 1);
     assert_eq!(s.project().folders.len(), folders + 1);
     assert!(press_track(&mut s, &g, "Vocal"));
-    assert!(choose(&mut s, &g, "トラックを削除"));
+    assert!(choose(&mut s, &g, "削除"));
     assert_eq!(steps(&s), n + 2);
     assert!(!s.project().tracks.contains_key(&vocal));
     assert!(s.song.undo());
@@ -239,7 +256,7 @@ fn the_stems_row_opens_the_export_with_the_track_picked() {
     assert!(press_track(&mut s, &g, "Vocal"));
     let n = steps(&s);
     assert!(choose(&mut s, &g, "書き出し"));
-    assert!(choose(&mut s, &g, "このトラックのステム…"));
+    assert!(choose(&mut s, &g, "ステム…"));
     assert_eq!(s.popup.as_ref().map(|p| p.kind), Some(PopupKind::Export));
     assert!(s.export.stems);
     assert_eq!(s.export.group, Group::Selected);
@@ -256,13 +273,13 @@ fn several_rows_have_the_rows_that_fit_all_of_them() {
     assert_eq!(
         labels(&s),
         [
-            "新しいバスへまとめる",
-            "出力先を設定",
-            "フォルダーにまとめる",
+            "複製",
             "色",
-            "トラックを複製",
+            "新しいバスへまとめる",
+            "フォルダーにまとめる",
+            "出力先を設定",
             "ステムを書き出す…",
-            "トラックを削除"
+            "削除"
         ]
     );
     // The press kept the selection.
@@ -385,7 +402,7 @@ fn a_folder_is_duplicated_unpacked_and_deleted() {
     let folders = s.project().folders.len();
     assert!(press_folder(&mut s, &g, "Latin"));
     let n = steps(&s);
-    assert!(choose(&mut s, &g, "フォルダーを複製"));
+    assert!(choose(&mut s, &g, "複製"));
     assert_eq!(steps(&s), n + 1);
     assert_eq!(s.project().folders.len(), folders + 1);
     assert_eq!(s.project().tracks.len(), tracks + 1);
@@ -397,7 +414,7 @@ fn a_folder_is_duplicated_unpacked_and_deleted() {
     assert_eq!(s.project().tracks.len(), tracks + 1);
 
     assert!(press_folder(&mut s, &g, "Percussion"));
-    assert!(choose(&mut s, &g, "フォルダーを削除"));
+    assert!(choose(&mut s, &g, "削除"));
     assert_eq!(labels(&s), ["戻る", "フォルダーだけ", "中のトラックごと"]);
     assert!(choose(&mut s, &g, "中のトラックごと"));
     assert_eq!(steps(&s), n + 3);
@@ -508,7 +525,7 @@ fn the_colour_row_shows_the_tracks_colour_and_its_squares_check_the_current_one(
     let now = crate::draw::track_color(&s.project().tracks[&vocal]);
     assert!(press_track(&mut s, &g, "Vocal"));
     assert_eq!(mark_of(&s, &g, "色"), Some(now));
-    assert_eq!(mark_of(&s, &g, "名前を変更…"), None);
+    assert_eq!(mark_of(&s, &g, "Vocal"), None);
     assert!(choose(&mut s, &g, "色"));
     let layout = s.popup.as_ref().unwrap().layout(g.size);
     let squares: Vec<_> = layout

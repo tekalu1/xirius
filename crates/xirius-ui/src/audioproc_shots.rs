@@ -109,7 +109,7 @@ pub const AUDIOPROC: &[Shot] = &[
         name: "ap14-track-menu",
         acts: &[Act::Reset, laid(0), windowed(5)],
     },
-    // 「トラックをフリーズ」 chosen: the head and the clips say how far.
+    // 「フリーズ」 chosen: the head and the clips say how far.
     Shot {
         name: "ap15-freeze-working",
         acts: &[Act::Reset, laid(0), laid(21), windowed(5), windowed(6)],
@@ -480,7 +480,7 @@ fn play(n: u8, studio: &Rc<RefCell<Studio>>, window: &mut Window, cx: &mut App) 
             assert!(job.progress.cancelled(), "the square stopped it");
         }
         6 => {
-            choose(studio, "トラックをフリーズ", window);
+            choose(studio, "フリーズ", window);
             assert!(studio.borrow().job.is_some(), "the freeze runs");
         }
         _ => {}

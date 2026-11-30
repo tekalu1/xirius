@@ -2,9 +2,7 @@
 //! S32 the ＋ of the inserts, S33 a send, S34 the ＋ of the sends, S35 a bus's head, S36 the
 //! master, S37 the room right of the last strip).
 //!
-//! Every row names the channel, the effect or the send it acts on, so the menu does the
-//! same wherever the selection is. A plugin that went down and the instrument keep the
-//! menus they had (the restart and the isolation; the instrument's own).
+//! Channel headings give operations on the selection before those on the clicked channel.
 
 use serde_json::{Value, json};
 use xirius_core::auto::AutoTarget;
@@ -16,7 +14,7 @@ use xirius_prefs::midimap::Target;
 
 use xirius_core::controls::{ControlId, KNOBS};
 
-use super::{Act, Item};
+use super::{Act, Item, Run};
 use crate::arrange::{lane_name, targets_of};
 use crate::branch_value::{Place, Which};
 use crate::instrument::window::is_built_in;
@@ -51,6 +49,32 @@ enum Spot {
     Value(TrackId, NodeId, Which),
     /// The room right of the last strip.
     Empty,
+}
+
+/// Paste and preset application already carry the selected IDs in their command arguments.
+fn selection_items(name: &str, rows: Vec<Item>) -> Vec<Item> {
+    let mut selection = Vec::new();
+    let mut channel = Vec::new();
+    for mut row in rows {
+        row.inline_name = false;
+        if matches!(row.run, Run::Cmd("channel.settings.paste", ..)) {
+            selection.push(row.labelled("選択したチャンネルに設定を貼り付け"));
+            continue;
+        }
+        if row.label == "トラックプリセット"
+            && let Run::Sub(presets) = &mut row.run
+        {
+            let apply = presets
+                .extract_if(.., |item| item.label == "トラックのプリセットを適用")
+                .next();
+            if let Some(apply) = apply {
+                selection.push(apply.labelled("選択したチャンネルにプリセットを適用"));
+            }
+        }
+        channel.push(row);
+    }
+    selection.push(Item::sub(&format!("{name} の操作"), channel));
+    selection
 }
 
 impl Studio {
@@ -119,7 +143,24 @@ impl Studio {
         if items.is_empty() {
             return false;
         }
-        self.open_classified(target, items, x, y);
+        let mut rows = super::placement::classified(target, items);
+        let heading = if let Spot::Head(t) = spot {
+            if t.is_master() {
+                Some("マスター".into())
+            } else {
+                let count = self.channels_of(t).len();
+                if count > 1 {
+                    let name = &self.project().tracks[&t].name;
+                    rows = selection_items(name, rows);
+                    Some(format!("{count} 項目を選択中"))
+                } else {
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        self.open_context_with_heading(rows, heading, x, y);
         true
     }
 
@@ -254,77 +295,77 @@ impl Studio {
         };
         let id = t.to_string();
         let ids = vec![id.clone()];
-        let lanes = self.lane_rows(&p, t);
-        let _ = g;
-        match track.kind {
-            TrackKind::Master => {
-                let mixdown = self.ctx_key(g, "export.mixdown");
-                let mut rows = self.channel_copy_items(t);
-                rows.extend(self.flow_add_items(t));
-                rows.extend([
-                    mixdown,
-                    Item::gap(),
-                    Item::sub("オートメーションを表示", lanes),
-                ]);
-                rows
-            }
-            TrackKind::Bus => {
-                let rename = self.rename_item("track.rename", id.clone(), &track.name);
-                let color = Item::colors("既定", "track.color.set", json!({ "ids": ids }), true)
-                    .current(crate::draw::track_color(track));
-                let sources = !self.sources_of(&p, t).is_empty();
-                let duplicate = self.ctx_as(
-                    &self.label_of("track.duplicate"),
-                    "track.duplicate",
-                    json!({ "ids": ids, "mode": "settings" }),
-                );
-                let delete = self.ctx_cmd("track.delete", json!({ "ids": ids }));
-                let mut rows = self.channel_copy_items(t);
-                rows.extend(self.flow_add_items(t));
-                rows.extend([
-                    rename,
-                    color,
-                    Item::act("送っているチャンネルを選択", "", Act::SelectSources(t))
-                        .enabled(sources),
-                    duplicate,
-                    Item::act("トラックの列で表示", "", Act::Reveal(t)),
-                    Item::gap(),
-                    Item::sub("オートメーションを表示", lanes),
-                    Item::gap(),
-                    Item::act("このバスを書き出す…", "", Act::Stems(vec![t])),
-                    Item::gap(),
-                    delete,
-                ]);
-                rows
-            }
-            TrackKind::Audio | TrackKind::Instrument => {
-                let rename = self.rename_item("track.rename", id.clone(), &track.name);
-                let color = Item::colors("既定", "track.color.set", json!({ "ids": ids }), true)
-                    .current(crate::draw::track_color(track));
-                let duplicate = self.duplicate_item(ids.clone());
-                let stems = self.stems_item(vec![t]);
-                let delete = self.ctx_cmd("track.delete", json!({ "ids": ids }));
-                let mut rows = self.channel_copy_items(t);
-                rows.extend(self.flow_add_items(t));
-                rows.extend([
-                    rename,
-                    color,
-                    duplicate,
-                    Item::act("トラックの列で表示", "", Act::Reveal(t)),
-                    Item::gap(),
-                ]);
-                rows.extend(self.preset_items(t));
-                let freeze = self.freeze_item(t);
-                rows.extend([
-                    Item::sub("オートメーションを表示", lanes),
-                    Item::gap(),
-                    freeze,
-                    stems,
-                    Item::gap(),
-                    delete,
-                ]);
-                rows
-            }
+        let lanes = Item::sub("オートメーションを表示", self.channel_lane_rows(&p, t));
+        let editor = Self::channel_editor_item(t);
+        let devices = Item::sub("機器", self.device_menu_items(t));
+        let mut settings = self.channel_copy_items(t);
+        settings.pop();
+        let mut rows = Vec::new();
+        if t.is_master() {
+            rows.push(editor);
+            rows.extend(settings);
+            rows.extend([
+                lanes,
+                Item::gap(),
+                devices,
+                self.ctx_key(g, "export.mixdown"),
+            ]);
+            return rows;
+        }
+
+        let rename = self
+            .rename_item("track.rename", id, &track.name)
+            .labelled("名前を変更…");
+        let color = Item::colors("既定", "track.color.set", json!({ "ids": ids }), true)
+            .current(crate::draw::track_color(track));
+        rows.push(rename);
+        if track.kind == TrackKind::Bus {
+            rows.push(self.ctx_as(
+                "複製（設定だけ）",
+                "track.duplicate",
+                json!({ "ids": ids, "mode": "settings" }),
+            ));
+            rows.push(color);
+            rows.push(
+                Item::act("送っているチャンネルを選択", "", Act::SelectSources(t))
+                    .enabled(!self.sources_of(&p, t).is_empty()),
+            );
+        } else {
+            rows.extend([
+                self.duplicate_item(ids.clone()),
+                color,
+                self.track_freeze_item(t),
+            ]);
+        }
+        rows.push(editor);
+        rows.extend(settings);
+        rows.extend([lanes, Item::gap()]);
+        if track.kind != TrackKind::Bus {
+            let mut presets = self.preset_items(t);
+            presets.pop();
+            rows.push(Item::sub("トラックプリセット", presets));
+        }
+        rows.extend([
+            devices,
+            Item::act("トラックの列で表示", "", Act::Reveal(t)),
+            if track.kind == TrackKind::Bus {
+                Item::act("ステムを書き出す…", "", Act::Stems(vec![t]))
+            } else {
+                self.stems_item(vec![t])
+            },
+            Item::gap(),
+            self.ctx_cmd("track.delete", json!({ "ids": ids }))
+                .labelled("削除"),
+        ]);
+        rows
+    }
+
+    pub(super) fn track_freeze_item(&mut self, t: TrackId) -> Item {
+        let item = self.freeze_item(t);
+        if matches!(item.run, Run::Cmd("track.freeze", ..)) {
+            item.labelled("フリーズ")
+        } else {
+            item
         }
     }
 
@@ -719,6 +760,18 @@ impl Studio {
     /// and a gap: what the track's head, its name, the headings and the rows of its flow add to
     /// it, with the same words everywhere (MIX-044).
     pub(crate) fn flow_add_items(&mut self, t: TrackId) -> Vec<Item> {
+        let mut rows = self.device_menu_items(t);
+        if !rows.is_empty() {
+            rows.extend([Self::channel_editor_item(t), Item::gap()]);
+        }
+        rows
+    }
+
+    pub(super) fn channel_editor_item(t: TrackId) -> Item {
+        Item::act("チャンネルエディターを開く", "", Act::OpenChannel(t))
+    }
+
+    pub(super) fn device_menu_items(&mut self, t: TrackId) -> Vec<Item> {
         let p = self.project();
         let Some(track) = p.tracks.get(&t) else {
             return Vec::new();
@@ -733,15 +786,7 @@ impl Studio {
             "rack.split.add",
             json!({ "track": t.to_string(), "at": "track" }),
         );
-        layer
-            .into_iter()
-            .chain([
-                fx,
-                split,
-                Item::act("チャンネルエディターを開く", "", Act::OpenChannel(t)),
-                Item::gap(),
-            ])
-            .collect()
+        layer.into_iter().chain([fx, split]).collect()
     }
 
     /// "エフェクトを後ろに追加…" and "スプリッターを後ろに追加" for a row of the flow.

@@ -4,6 +4,7 @@
 //! Run with `XIRIUS_TRACK_PRESETS` set to an empty folder, so the presets of the person
 //! running it are not touched.
 use crate::arrange::probe::track;
+use crate::ctx_shots::choose;
 use crate::notice::{button_rect, place};
 use crate::shot::{Act, Play, Shot};
 use crate::studio::{DrawerTab, Studio};
@@ -151,25 +152,6 @@ fn right_click(studio: &Rc<RefCell<Studio>>, t: TrackId, window: &mut Window, cx
         studio.borrow().context_open(),
         "the right press opens a menu"
     );
-}
-
-fn choose(studio: &Rc<RefCell<Studio>>, label: &str, window: &mut Window, cx: &mut App) {
-    let at = {
-        let s = studio.borrow();
-        let g = crate::screen::geometry(&s, window);
-        let layout = s.popup.as_ref().expect("menu").layout(g.size);
-        let cell = layout
-            .cells
-            .iter()
-            .find(|c| c.text == label && !matches!(c.look, crate::popup::Look::Input))
-            .unwrap_or_else(|| panic!("missing row {label}"));
-        assert!(cell.live(), "disabled row {label}");
-        (
-            cell.rect.x + cell.rect.w / 2.0,
-            cell.rect.y + cell.rect.h / 2.0,
-        )
-    };
-    press(at, MouseButton::Left, window, cx);
 }
 
 fn press_notice(studio: &Rc<RefCell<Studio>>, window: &mut Window, cx: &mut App) {

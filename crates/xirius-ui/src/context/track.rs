@@ -76,7 +76,7 @@ impl Studio {
                 };
                 self.fader_items(t)
             }
-            ([_], RowKind::Track(t)) => self.track_items(g, t),
+            ([_], RowKind::Track(t)) => self.track_items(t),
             ([_], RowKind::Folder(f)) => self.folder_items(f),
             _ => self.rows_items(&rows),
         };
@@ -89,7 +89,8 @@ impl Studio {
                 _ => "other-18",
             }
         };
-        self.open_classified(target, items, x, y);
+        let heading = (target == "other-18").then(|| format!("{} 項目を選択中", rows.len()));
+        self.open_context_with_heading(super::placement::classified(target, items), heading, x, y);
         true
     }
 
@@ -161,23 +162,6 @@ impl Studio {
         Item::act("ステムを書き出す…", &key, Act::Stems(tracks)).enabled(enabled)
     }
 
-    /// Row "書き出す" of one track: its stem, and the MIDI file of an instrument track (UI-281).
-    fn export_item(&self, t: TrackId, notes: bool) -> Item {
-        let stem = Item::act(
-            "このトラックのステム…",
-            &self.menu_key("export.stems"),
-            Act::Stems(vec![t]),
-        )
-        .enabled(true);
-        let midi = Item::act(
-            "MIDI ファイル…",
-            &self.menu_key("export.midi"),
-            Act::MidiExport(vec![t], None),
-        )
-        .enabled(notes);
-        Item::sub("書き出す", vec![stem, midi])
-    }
-
     /// Row "ステムを書き出す" of a folder: the folder as one file, which the bus it is connected
     /// to makes possible, or the tracks inside one by one (CTX-018).
     fn folder_stems_item(&self, f: FolderId, inner: Vec<TrackId>) -> Item {
@@ -200,11 +184,11 @@ impl Studio {
                 json!({ "ids": ids, "mode": "settings" }),
             ),
         ];
-        Item::sub(&self.label_of("track.duplicate"), rows)
+        Item::sub("複製", rows)
     }
 
     /// S06: one track.
-    fn track_items(&mut self, g: &Geometry, t: TrackId) -> Vec<Item> {
+    fn track_items(&mut self, t: TrackId) -> Vec<Item> {
         let p = self.project();
         let Some(track) = p.tracks.get(&t) else {
             return Vec::new();
@@ -212,14 +196,15 @@ impl Studio {
         let id = t.to_string();
         let ids = vec![id.clone()];
         let (into, index) = below(&p, Node::Track(t));
-        let rename = self.rename_item("track.rename", id.clone(), &track.name);
+        let rename = self
+            .rename_item("track.rename", id.clone(), &track.name)
+            .labelled("名前を変更…");
         let color = Item::colors("既定", "track.color.set", json!({ "ids": ids }), true)
             .current(crate::draw::track_color(track));
         let duplicate = self.duplicate_item(ids.clone());
         let add = self.add_rows(json!({ "into": into, "index": index }));
-        let lanes = self.lane_rows(&p, t);
+        let lanes = self.channel_lane_rows(&p, t);
         let pack = self.ctx_cmd("folder.pack", json!({ "ids": ids }));
-        let stems = self.export_item(t, track.kind == TrackKind::Instrument);
         let bounce = self.ctx_session(
             "新しいトラックにバウンス",
             "track.bounce",
@@ -228,48 +213,75 @@ impl Studio {
             true,
             "",
         );
-        let freeze = if track.frozen.is_some() {
-            self.ctx_cmd("track.unfreeze", json!({ "ids": ids }))
-        } else {
-            // What the session refuses: a track with no clips, and one that sends its MIDI out.
-            let can = track.has_clips()
-                && !(track.kind == TrackKind::Instrument && track.midi_out.is_some());
-            self.ctx_session(
-                "トラックをフリーズ",
-                "track.freeze",
-                "track.freeze",
-                json!({ "ids": ids }),
-                can,
-                "フリーズできません",
-            )
-        };
-        let delete = self.ctx_cmd("track.delete", json!({ "ids": ids }));
+        let freeze = self.track_freeze_item(t);
+        let delete = self
+            .ctx_cmd("track.delete", json!({ "ids": ids }))
+            .labelled("削除");
         let copy = self
             .ctx_as("コピー", "edit.copy", json!({"tracks": [id]}))
             .enabled(true);
-        let _ = g;
-        let mut rows = vec![
+        let mut tracks = vec![Item::sub("下にトラックを追加", add)];
+        tracks.extend(
+            self.preset_items(t)
+                .into_iter()
+                .filter(|i| !matches!(i.run, super::Run::Gap)),
+        );
+        tracks.push(pack);
+        let export = Item::sub(
+            "書き出し",
+            vec![
+                bounce,
+                Item::act(
+                    "ステム…",
+                    &self.menu_key("export.stems"),
+                    Act::Stems(vec![t]),
+                ),
+                Item::act(
+                    "MIDI ファイル…",
+                    &self.menu_key("export.midi"),
+                    Act::MidiExport(vec![t], None),
+                )
+                .enabled(track.kind == TrackKind::Instrument),
+            ],
+        );
+        vec![
             rename,
-            color,
             duplicate,
-            Item::sub("下にトラックを追加", add),
-            Item::gap(),
-        ];
-        rows.extend(self.flow_add_items(t));
-        rows.extend(self.preset_items(t));
-        rows.extend([
-            Item::sub("オートメーションを表示", lanes),
-            pack,
-            Item::gap(),
-            bounce,
+            color,
             freeze,
-            Item::gap(),
-            stems,
-            Item::gap(),
+            Self::channel_editor_item(t),
             copy,
+            Item::sub("オートメーションを表示", lanes),
+            Item::gap(),
+            Item::sub("トラック", tracks),
+            Item::sub("機器", self.device_menu_items(t)),
+            export,
             Item::gap(),
             delete,
-        ]);
+        ]
+    }
+
+    pub(super) fn channel_lane_rows(&self, p: &Project, t: TrackId) -> Vec<Item> {
+        fn flatten(rows: Vec<Item>, out: &mut Vec<Item>) {
+            for row in rows {
+                if let super::Run::Sub(children) = row.run {
+                    flatten(children, out);
+                } else {
+                    out.push(row);
+                }
+            }
+        }
+        let mut rows = Vec::new();
+        flatten(self.lane_rows(p, t), &mut rows);
+        if let Some(track) = p.tracks.get(&t) {
+            for row in &mut rows {
+                if let super::Run::Do(Act::Lane(_, target)) = &row.run
+                    && let Ok(target @ AutoTarget::Param(..)) = target.parse()
+                {
+                    row.label = lane_name(p, track, &target);
+                }
+            }
+        }
         rows
     }
 
@@ -368,7 +380,7 @@ impl Studio {
                 json!({ "ids": tracks, "to": b.id.to_string() }),
             ));
         }
-        let output = Item::sub(&self.label_of("track.output.set"), out).enabled(any_track);
+        let output = Item::sub("出力先を設定", out).enabled(any_track);
         let pack = self.ctx_cmd("folder.pack", json!({ "ids": picked.nodes }));
         let color = Item::colors(
             "既定",
@@ -380,13 +392,14 @@ impl Studio {
         let stems = self.stems_item(picked.tracks.clone());
         let delete = self
             .ctx_cmd("track.delete", json!({ "ids": tracks }))
+            .labelled("削除")
             .enabled(any_track);
         vec![
-            bus,
-            output,
-            pack,
-            color,
             duplicate,
+            color,
+            bus,
+            pack,
+            output,
             Item::gap(),
             stems,
             Item::gap(),
@@ -402,18 +415,24 @@ impl Studio {
         };
         let id = f.to_string();
         let inner = p.tracks_in(f);
-        let rename = self.rename_item("folder.rename", id.clone(), &folder.name);
-        let paint = Item::color_rows("既定", "track.color.set", json!({ "ids": [id] }));
+        let rename = self
+            .rename_item("folder.rename", id.clone(), &folder.name)
+            .labelled("名前を変更…");
+        let mut color = Item::colors("既定", "track.color.set", json!({ "ids": [id] }), true);
+        if let Some(index) = folder.color.as_deref().and_then(crate::song::palette_color) {
+            color = color.current(index.index());
+        }
         let mut all = vec![id.clone()];
         all.extend(inner.iter().map(ToString::to_string));
         let all_color = Item::sub(
             "中のトラックにも塗る",
             Item::color_rows("既定", "track.color.set", json!({ "ids": all })),
         );
-        let color = Item::sub("色", paint);
         let select =
             Item::act("中のトラックを選択", "", Act::SelectIn(f)).enabled(!inner.is_empty());
-        let duplicate = self.ctx_cmd("folder.duplicate", json!({ "id": id }));
+        let duplicate = self
+            .ctx_cmd("folder.duplicate", json!({ "id": id }))
+            .labelled("複製");
         let stems = self.folder_stems_item(f, inner);
         let unpack = self.ctx_cmd("folder.unpack", json!({ "id": id }));
         let delete = vec![
@@ -426,15 +445,14 @@ impl Studio {
         ];
         vec![
             rename,
+            duplicate,
             color,
             all_color,
             select,
-            duplicate,
-            Item::gap(),
+            unpack,
             stems,
             Item::gap(),
-            unpack,
-            Item::sub(&self.label_of("folder.delete"), delete),
+            Item::sub("削除", delete),
         ]
     }
 

@@ -109,7 +109,7 @@ fn deleting_from_a_head_is_one_step_and_one_undo_brings_the_channel_back() {
     let vocal = track(&s, "Vocal");
     let n = steps(&s);
     assert!(press_head(&mut s, &g, vocal));
-    assert!(choose(&mut s, &g, "トラックを削除"));
+    assert!(choose(&mut s, &g, "削除"));
     assert!(!s.project().tracks.contains_key(&vocal));
     assert_eq!(steps(&s), n + 1);
     assert!(s.song.undo());
@@ -639,7 +639,7 @@ fn a_bus_head_exports_the_bus_as_a_stem() {
     s.resized(&g);
     let g = s.geometry(W, H);
     assert!(press_head(&mut s, &g, bus));
-    assert!(choose(&mut s, &g, "このバスを書き出す…"));
+    assert!(choose(&mut s, &g, "ステムを書き出す…"));
     assert!(s.export.stems);
     assert_eq!(s.export.picked, vec![bus]);
 }
@@ -772,7 +772,6 @@ fn a_channel_head_shows_its_colour_on_the_colour_row() {
     let vocal = track(&s, "Vocal");
     let now = crate::draw::track_color(&s.project().tracks[&vocal]);
     assert!(press_head(&mut s, &g, vocal));
-    assert!(choose(&mut s, &g, "表示"));
     let layout = s.popup.as_ref().unwrap().layout(g.size);
     let row = layout
         .cells

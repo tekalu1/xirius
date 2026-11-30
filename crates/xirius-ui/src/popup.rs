@@ -8,6 +8,8 @@
 //! `Hit::Item(i)` names it by its index. `Studio` runs the action through
 //! [`crate::song::Song`], so every effect is a core command.
 
+pub(crate) mod name_field;
+
 use xirius_core::id::{FolderId, PluginId, TrackId};
 use xirius_core::model::PluginIsolation;
 use xirius_design::{FontSize, Layout, Pair, Radius, Space, TrackColor, Weight, ink, surface};
@@ -165,6 +167,7 @@ pub enum Action {
     SongSettings,
     Export,
     NameVersion,
+    ConfirmVersionName,
     SelectVersion(usize),
     Restore,
     OpenAsSong,
@@ -200,6 +203,7 @@ pub enum Action {
     /// The search box at the top of a long menu: it takes the keys (UI-313).
     CtxSearch,
     CtxName,
+    ConfirmContextName,
     /// A press in the meter's pop-over.
     Meter(crate::meter_popup::MAct),
     /// A press in the list of what a preset applied adjusted.
@@ -299,6 +303,7 @@ pub struct Popup {
     pub ctx_parents: Vec<(Vec<crate::context::Row>, usize, usize)>,
     /// What a right-click menu's name box shows, while it asks for a name.
     pub ask: Option<String>,
+    pub ask_number: bool,
     /// The field behind the menu's name box or its search box, for painting and the pointer.
     pub ctx_field: Option<crate::settings::field::Field>,
     pub preset_save: Option<crate::context::ask::PresetSave>,
@@ -352,6 +357,7 @@ impl Popup {
             ctx: Vec::new(),
             ctx_parents: Vec::new(),
             ask: None,
+            ask_number: false,
             ctx_field: None,
             preset_save: None,
             ctx_query: None,
@@ -516,6 +522,7 @@ pub enum Look {
     Detail(Vec<Option<usize>>),
     Counter,
     Input,
+    NameConfirm,
     Note,
     /// The field of a clip's value in its menu.
     Field,
@@ -571,6 +578,8 @@ pub struct Cell {
     pub spoken: String,
     /// The field the cell draws and edits, when it is one.
     pub field: Option<Box<crate::settings::field::Field>>,
+    name_field: bool,
+    name_confirm: bool,
     /// The words typed in the list's search: the part of the name they match is bold.
     pub query: String,
     /// The end of the text a row never cuts: a long name loses its own middle-to-end instead
@@ -598,6 +607,8 @@ impl Cell {
             tip: String::new(),
             spoken: String::new(),
             field: None,
+            name_field: false,
+            name_confirm: false,
             query: String::new(),
             tail: String::new(),
             tag: "",
@@ -633,6 +644,14 @@ impl Cell {
         let pad = Space::X2.px();
         match self.look {
             Look::Input if self.is_search() => crate::search_box::text_rect(r, pad),
+            Look::Input if self.name_field => {
+                let button = if self.name_confirm {
+                    Layout::ICON_SIZE + 2.0 * pad
+                } else {
+                    0.0
+                };
+                Rect::new(r.x + pad, r.y, (r.w - 2.0 * pad - button).max(0.0), r.h)
+            }
             Look::Xp(_) => Rect::new(r.x + 10.0, r.y, (r.w - 20.0).max(0.0), r.h),
             _ => {
                 let tx = r.x + pad + Layout::ICON_SIZE + pad;
@@ -846,11 +865,26 @@ impl Popup {
             ),
             PopupKind::Context => match &self.ask {
                 Some(text) => {
-                    let mut cells = crate::context::ask::cells(text, Layout::MENU_W);
-                    if let Some(f) = &self.ctx_field {
-                        cells[0] = cells[0].clone().field(f.clone());
+                    if self.ask_number {
+                        let mut cells = crate::context::ask::cells(text, Layout::MENU_W);
+                        if let Some(f) = &self.ctx_field {
+                            cells[0] = cells[0].clone().field(f.clone());
+                        }
+                        (Layout::MENU_W, cells)
+                    } else {
+                        let pad = Layout::POPUP_PAD;
+                        let rect = Rect::new(pad, pad, Layout::MENU_W - pad * 2.0, 32.0);
+                        (
+                            Layout::MENU_W,
+                            name_field::with_confirm(
+                                rect,
+                                text,
+                                self.ctx_field.as_ref(),
+                                Action::ConfirmContextName,
+                            )
+                            .into(),
+                        )
                     }
-                    (Layout::MENU_W, cells)
                 }
                 None => {
                     let w = crate::context::width(&self.ctx);
@@ -886,21 +920,18 @@ impl Popup {
                         }
                         let pad = Layout::POPUP_PAD;
                         let r = Rect::new(pad, pad, w - pad * 2.0, Layout::MENU_ROW_H);
-                        let cell = if self.ctx_name_editing {
-                            let mut cell = Cell::new(r, Look::Input).text(name).on(true);
-                            if let Some(field) = &self.ctx_field {
-                                cell = cell.field(field.clone());
-                            }
-                            cell
+                        if self.ctx_name_editing {
+                            let [input, confirm] = name_field::with_confirm(
+                                r,
+                                name,
+                                self.ctx_field.as_ref(),
+                                Action::ConfirmContextName,
+                            );
+                            cells.insert(0, input);
+                            cells.push(confirm);
                         } else {
-                            Cell::new(r, Look::Note).text(name).tip("名前を変更…")
-                        };
-                        let cell = if *enabled {
-                            cell.act(Action::CtxName)
-                        } else {
-                            cell
-                        };
-                        cells.insert(0, cell);
+                            cells.insert(0, name_field::heading(r, name, *enabled));
+                        }
                     }
                     (w, cells)
                 }
@@ -1257,12 +1288,12 @@ impl Popup {
         let head = Rect::new(pad, y, inner, 32.0);
         match &self.naming {
             Some(name) => {
-                cells.push(
-                    Cell::new(head, Look::Input)
-                        .field(name.clone())
-                        .icon("saved")
-                        .on(true),
-                );
+                cells.extend(name_field::with_confirm(
+                    head,
+                    "",
+                    Some(name),
+                    Action::ConfirmVersionName,
+                ));
             }
             None => {
                 let cell = Cell::new(head, Look::Primary)
@@ -2153,10 +2184,17 @@ pub(crate) fn paint_cell(pen: &mut Pen, cell: &Cell, hot: bool) {
             };
             crate::search_box::paint(pen, r, field, &crate::search_box::Spec::new(cell.on));
         }
+        Look::NameConfirm => {
+            if hot {
+                pen.round(r, c.hover, Radius::S);
+            }
+            pen.icon("check", icon_at(r, r.x + pad), strong);
+        }
         Look::Input => {
             pen.round(r, c.field, Radius::S);
-            pen.icon(cell.icon.unwrap_or("saved"), icon_at(r, r.x + pad), c.ink);
-            let tx = r.x + pad + Layout::ICON_SIZE + pad;
+            if !cell.name_field {
+                pen.icon(cell.icon.unwrap_or("saved"), icon_at(r, r.x + pad), c.ink);
+            }
             let (text, ink) = if cell.text.is_empty() {
                 (
                     if cell.icon == Some("search") {
@@ -2169,7 +2207,8 @@ pub(crate) fn paint_cell(pen: &mut Pen, cell: &Cell, hot: bool) {
             } else {
                 (cell.text.as_str(), c.ink_strong)
             };
-            let field = Rect::new(tx, r.y, (r.right() - pad - tx).max(0.0), r.h);
+            let field = cell.text_room();
+            let tx = field.x;
             if let Some(f) = &cell.field {
                 f.paint(
                     pen,

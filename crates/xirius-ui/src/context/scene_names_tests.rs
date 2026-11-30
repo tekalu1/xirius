@@ -80,6 +80,7 @@ const DIALOG_ACTS: &[&str] = &[
 /// values of a note's panel, the picker of the instrument's menu and the box for a preset's
 /// name (UI-332).
 const OTHER_DOTS: &[&str] = &[
+    "名前を変更…",
     "位置…",
     "長さ…",
     "ピッチ…",
@@ -222,7 +223,7 @@ const SAME: &[(&str, &[&str])] = &[
     ("トラックを追加", &["mixer.rs", "track.rs"]),
     ("ステムを書き出す…", &["track.rs"]),
     ("エフェクトを追加…", &["mixer.rs"]),
-    ("このバスを書き出す…", &["mixer.rs"]),
+    ("ステムを書き出す…", &["track.rs", "mixer.rs"]),
     ("同じ高さのノートを選択", &["roll.rs"]),
     ("中のトラックを選択", &["track.rs"]),
 ];

@@ -145,6 +145,16 @@ pub(crate) fn choose(s: &mut Studio, g: &Geometry, label: &str) -> bool {
         .iter()
         .rev()
         .find(|c| c.text == label && !matches!(c.look, crate::popup::Look::Input))
+        .or_else(|| {
+            (label == "名前を変更…")
+                .then(|| {
+                    layout
+                        .cells
+                        .iter()
+                        .find(|c| matches!(c.action, Some(crate::popup::Action::CtxName)))
+                })
+                .flatten()
+        })
     else {
         // Beside its parent a child panel shows no "戻る" (R6): the key goes back.
         assert_eq!(label, "戻る", "no cell {label}");

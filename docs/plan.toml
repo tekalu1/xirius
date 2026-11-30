@@ -9283,3 +9283,16 @@ tests = [
     "xirius-engine audition::bus::tests::a_cue_fed_after_the_callback_read_the_stopped_serial_loses_no_frame",
     "xirius-session audition::tests::a_stale_cached_cue_is_stopped_before_the_fresh_file_opens",
 ]
+
+[[item]]
+id = "CTX-081"
+title = "トラックとミキサーの右クリックメニューを整理する"
+area = "CTX"
+phase = "v1.1"
+source = "2026-11-30 の持ち主の承認（トラックとミキサーの ToBe A、名前欄の右端にチェック）"
+after = ["CTX-006", "CTX-007", "CTX-008", "CTX-027", "CTX-035", "CTX-036"]
+done_when = "名前と検索を先頭、複製・色・フリーズをその直下、削除を末尾に置く。色は横開き。ミキサーの複数選択では選択対象への操作を直下、右クリックしたチャンネルへの操作を名前付きの子に置く。既存の操作を保ち、クリップ・トラック・ミキサーの名前欄を共用し、編集中は右端の丸なしのチェックで確定できる"
+status = "done"
+tests = [
+    "xirius-ui context::placement::every_row::every_target_of_the_table_is_opened_here_or_says_why_and_its_menus_are_as_written",
+]

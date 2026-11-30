@@ -117,6 +117,43 @@ fn pasting_from_the_menu_is_one_step_the_notice_undoes_it() {
 }
 
 #[test]
+fn a_channel_head_with_a_selection_keeps_the_two_scopes() {
+    use crate::tree::RowKind;
+
+    let (mut s, g) = mix();
+    let (vocal, guitar, keys) = (track(&s, "Vocal"), track(&s, "Guitar"), track(&s, "Keys"));
+    add_effect(&mut s, vocal, "Compressor");
+    assert!(press_head(&mut s, &g, vocal));
+    assert!(choose(&mut s, &g, "チャンネルの設定をコピー"));
+
+    s.arrange.tracks = vec![RowKind::Track(guitar), RowKind::Track(keys)];
+    assert!(press_head(&mut s, &g, guitar));
+    assert_eq!(
+        s.ctx.as_ref().unwrap().heading.as_deref(),
+        Some("2 項目を選択中")
+    );
+    assert_eq!(
+        super::tests::labels(&s),
+        [
+            "選択したチャンネルに設定を貼り付け",
+            "選択したチャンネルにプリセットを適用",
+            "Guitar の操作",
+        ]
+    );
+    assert!(choose(&mut s, &g, "選択したチャンネルに設定を貼り付け"));
+    assert!(inserts(&s, guitar).iter().any(|name| name == "Compressor"));
+    assert!(inserts(&s, keys).iter().any(|name| name == "Compressor"));
+
+    assert!(press_head(&mut s, &g, guitar));
+    assert!(choose(&mut s, &g, "Guitar の操作"));
+    assert!(choose(&mut s, &g, "名前を変更…"));
+    type_name(&mut s, "Lead Guitar");
+    assert_eq!(s.ask_key("enter"), Some(true));
+    assert_eq!(s.project().tracks[&guitar].name, "Lead Guitar");
+    assert_eq!(s.project().tracks[&keys].name, "Keys");
+}
+
+#[test]
 fn the_master_copies_and_takes_settings_too() {
     let (mut s, g) = mix();
     assert!(press_head(&mut s, &g, TrackId::MASTER));
