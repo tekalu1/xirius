@@ -418,6 +418,7 @@ mod tests {
         // With A1 already available, a different note edited at the start is also heard
         // in the first block, with no sample worker at all.
         assert!(host.stop());
+        assert!(host.status().playing, "the audio block has not stopped yet");
         assert!(host.seek_frame(0));
         run(&mut song, "note.delete", json!({"ids": [first["id"]]}));
         run(

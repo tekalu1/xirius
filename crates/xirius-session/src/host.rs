@@ -236,6 +236,7 @@ pub struct SessionHost {
     sample_notices: Vec<(PluginId, String)>,
     sample_retries: BTreeMap<PluginId, (Vec<Option<usize>>, SampleLoad)>,
     play_pending: bool,
+    stop_requested: bool,
     #[cfg(test)]
     sample_test_hold: bool,
     pub(crate) mouse_inputs: Vec<crate::live::MouseInput>,
@@ -422,6 +423,7 @@ impl SessionHost {
             sample_notices: Vec::new(),
             sample_retries: BTreeMap::new(),
             play_pending: false,
+            stop_requested: false,
             #[cfg(test)]
             sample_test_hold: false,
             material: None,
@@ -1108,11 +1110,23 @@ impl SessionHost {
     }
 
     pub fn play(&mut self) -> bool {
-        if self.windowed && !self.status.playing && self.play_waiting_for_edits() {
+        if self.windowed
+            && (self.stop_requested || !self.status.playing)
+            && self.play_waiting_for_edits()
+        {
             self.play_pending = true;
             return true;
         }
-        self.send(Command::Play)
+        self.start_playback()
+    }
+
+    fn start_playback(&mut self) -> bool {
+        if !self.send(Command::Play) {
+            return false;
+        }
+        self.play_pending = false;
+        self.stop_requested = false;
+        true
     }
 
     pub fn play_pending(&self) -> bool {
@@ -1130,9 +1144,9 @@ impl SessionHost {
     pub fn stop(&mut self) -> bool {
         self.play_pending = false;
         let sent = self.send(Command::Stop);
-        if sent {
-            self.status.playing = false;
-        }
+        // A following Play may need to wait for edits before the callback handles this Stop.
+        // Keep the reported position and playing state together until the engine confirms both.
+        self.stop_requested |= sent;
         sent
     }
 
@@ -1942,8 +1956,8 @@ impl SessionHost {
                     None => None,
                 }
             };
-            if self.play_pending && !self.play_waiting_for_edits() && self.send(Command::Play) {
-                self.play_pending = false;
+            if self.play_pending && !self.play_waiting_for_edits() {
+                self.start_playback();
             }
             return report;
         }
