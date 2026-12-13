@@ -147,6 +147,7 @@ pub fn name(def: &BuiltinDef, spec: &ParamSpec) -> &'static str {
         "resonance" => "Res",
         "drive" => "Drive",
         "transpose" => "Transpose",
+        "bend_range" => "Bend Range",
         "fine" => "Tune",
         "pan" => "Pan",
         "velocity" => "Vel",

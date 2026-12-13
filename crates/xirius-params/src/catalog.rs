@@ -333,9 +333,9 @@ pub static PITCH_CORRECTION: BuiltinDef = BuiltinDef {
 
 /// The Sampler's and the Drum Kit's sound, the same knobs in both (PLG-067, PLG-068): the
 /// envelope, the filter and the amp. The Sampler has one set for the device, the Drum Kit one
-/// per pad.
+/// per pad. It takes the knobs only the Sampler has after the shared 13.
 macro_rules! voice {
-    () => {
+    ($($more:expr),* $(,)?) => {
         [
             ms("attack", "アタック", 1.0, 5000.0, 2.0),
             ms("decay", "ディケイ", 1.0, 10_000.0, 1000.0),
@@ -358,6 +358,7 @@ macro_rules! voice {
             db("volume", "ボリューム", -48.0, 12.0, 0.0),
             spec("pan", "パン", Unit::Pan, -100.0, 100.0, 0.0, Curve::Linear),
             pct("velocity", "ベロシティの効き", 100.0, 80.0),
+            $($more,)*
         ]
     };
 }
@@ -382,14 +383,23 @@ macro_rules! sample {
 /// The filter's types: low pass, band pass, high pass.
 pub const FILTER_TYPES: &[&str] = &["LP", "BP", "HP"];
 
-const VOICE: [ParamSpec; 13] = voice!();
 const SAMPLE: [ParamSpec; 8] = sample!();
+/// The Sampler's voice: the shared 13, then how far a full pitch bend moves it (PLG-079).
+const SAMPLER_VOICE: [ParamSpec; 14] = voice!(spec(
+    "bend_range",
+    "ピッチベンドの範囲",
+    Unit::Semitones,
+    0.0,
+    24.0,
+    2.0,
+    Curve::Int,
+),);
 
 pub static SAMPLER: BuiltinDef = BuiltinDef {
     uid: "sampler",
     name: "Sampler",
     kind: Kind::Instrument,
-    params: &VOICE,
+    params: &SAMPLER_VOICE,
     // The synthesized sounds and the pitch in semitones of before PLG-067: a song that kept
     // them opens without a word, its `tune` as `transpose` over the wider range
     // (`xirius_core::model::fix_keys`).

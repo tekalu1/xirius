@@ -445,7 +445,11 @@ impl Extension for PrefsExt {
     /// automation under the clips they move when `edit.automation.follows-clips` is on.
     /// EDT-137 / EDT-138: the note edits trim overlapping notes when `edit.note.overlap` is
     /// `trim`, the clip edits cut away the clips under theirs when `edit.clip.no-overlap` is on.
-    fn fill_args(&self, def: &CommandDef, raw: &mut serde_json::Map<String, Value>) {
+    fn fill_args(
+        &mut self,
+        def: &CommandDef,
+        raw: &mut serde_json::Map<String, Value>,
+    ) -> CmdResult<()> {
         let has = |name: &str| def.args.iter().any(|a| a.name == name);
         let missing = |raw: &serde_json::Map<String, Value>, name: &str| {
             has(name) && raw.get(name).is_none_or(Value::is_null)
@@ -454,7 +458,7 @@ impl Extension for PrefsExt {
             .iter()
             .any(|n| missing(raw, n))
         {
-            return;
+            return Ok(());
         }
         let snapshot = Settings::command_snapshot(&self.shared);
         let prefs = &snapshot.prefs;
@@ -468,7 +472,7 @@ impl Extension for PrefsExt {
             );
         }
         if !has("ripple") {
-            return;
+            return Ok(());
         }
         if raw.get("ripple").is_none_or(Value::is_null) {
             raw.insert("ripple".into(), json!(prefs.bool("edit.ripple")));
@@ -480,6 +484,7 @@ impl Extension for PrefsExt {
                 json!(if follow { "follow" } else { "stay" }),
             );
         }
+        Ok(())
     }
 
     fn run(

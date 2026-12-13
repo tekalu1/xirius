@@ -2048,6 +2048,63 @@ impl Extension for SessionExt {
         self.watch.take()
     }
 
+    // Resolve at insertion time so a saved song never chooses a different class on reopen.
+    fn fill_args(&mut self, def: &CommandDef, raw: &mut Map<String, Value>) -> CmdResult<()> {
+        let text = |key: &str| raw.get(key).and_then(Value::as_str);
+        let Some(format) = text("format") else {
+            return Ok(());
+        };
+        if raw.get("uid").is_some_and(|v| !v.is_null())
+            || !(format.eq_ignore_ascii_case("vst3") || format.eq_ignore_ascii_case("clap"))
+        {
+            return Ok(());
+        }
+        use PluginKind::{Effect, Instrument};
+        let (field, kind) = match def.name {
+            "track.add.with-instrument" => ("instrument", Some(Instrument)),
+            "track.add.with-effect" => ("effect", Some(Effect)),
+            "track.add.bus" => ("plugin", Some(Effect)),
+            "rack.layer.add" => ("name", Some(Instrument)),
+            "plugin.add" => (
+                "name",
+                Some(if text("kind") == Some("instrument") {
+                    Instrument
+                } else {
+                    Effect
+                }),
+            ),
+            "plugin.replace" => (
+                "name",
+                (text("slot") == Some("instrument")).then_some(Instrument),
+            ),
+            _ => return Ok(()),
+        };
+        let Some(name) = text(field).map(str::trim).filter(|s| !s.is_empty()) else {
+            return Ok(());
+        };
+        if crate::host::on_window_thread() && self.catalog.is_none() {
+            return Err(CmdError::invalid("外部プラグインの uid を指定してください"));
+        }
+        let catalog = self.catalog();
+        let mut candidates = catalog.entries.iter().filter(|e| {
+            e.format.eq_ignore_ascii_case(format)
+                && kind.is_none_or(|k| k == e.kind)
+                && e.name.eq_ignore_ascii_case(name)
+        });
+        let Some(entry) = candidates.next() else {
+            return Err(CmdError::not_found(format!(
+                "{name}（{format}）が見つかりません。browser.plugin.list で確認して uid を指定してください"
+            )));
+        };
+        if candidates.any(|e| e.uid != entry.uid) {
+            return Err(CmdError::conflict(format!(
+                "{name}（{format}）が複数あります。browser.plugin.list から uid を選んでください"
+            )));
+        }
+        raw.insert("uid".into(), json!(entry.uid));
+        Ok(())
+    }
+
     /// By the last scan; with none to go by, it cannot tell.
     fn has_plugin(&mut self, plugin: &Plugin) -> Option<bool> {
         if crate::host::on_window_thread() && self.catalog.is_none() {

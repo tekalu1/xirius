@@ -233,6 +233,65 @@ fn a_cancelled_export_writes_no_file() {
     assert!(missing.is_err());
 }
 
+#[test]
+fn external_instrument_names_resolve_once_or_require_a_uid() {
+    use xirius_core::model::PluginKind::{Effect, Instrument};
+    let dir = Dir::new("classes");
+    let entry = |uid: &str, name: &str, format: &str, kind| xirius_plugins::Entry {
+        uid: uid.into(),
+        name: name.into(),
+        vendor: "Example".into(),
+        kind,
+        format: format.into(),
+        category: String::new(),
+        version: "1".into(),
+        path: dir.path().join("keys.vst3"),
+        ara: false,
+        requires_process_main: false,
+    };
+    let catalog = Catalog {
+        entries: vec![
+            entry("fx", "Keys", "vst3", Effect),
+            entry("A", "Keys", "clap", Instrument),
+            entry("B", "Keys", "vst3", Instrument),
+            entry("C", "Bass", "vst3", Instrument),
+            entry("D", "Bass", "vst3", Instrument),
+        ],
+        failures: vec![],
+    };
+    let mut s = song(
+        "classes",
+        config(dir.path(), OutputMode::None, Some(Arc::new(catalog))),
+    );
+    let command = "track.add.with-instrument";
+    let add = |s: &mut Session, args| {
+        let id = id_of(&run(s, command, args)).parse().unwrap();
+        s.project().tracks[&id].inserts[0].uid.clone()
+    };
+    assert_eq!(
+        add(&mut s, json!({"instrument":"keys","format":"vst3"})),
+        "B"
+    );
+    assert_eq!(
+        add(&mut s, json!({"instrument":"Keys","format":"clap"})),
+        "A"
+    );
+    let before = s.project().content_hash();
+    for name in ["Bass", "Missing"] {
+        let args = map(json!({"instrument":name,"format":"vst3"}));
+        let err = s.run(command, &args, &RunOptions::human()).unwrap_err();
+        assert!(err.message.contains("browser.plugin.list"));
+        assert_eq!(s.project().content_hash(), before);
+    }
+    assert_eq!(
+        add(
+            &mut s,
+            json!({"instrument":"Bass","format":"vst3","uid":"D"})
+        ),
+        "D"
+    );
+}
+
 // ---- a background plugin scan (PLG-021) --------------------------------------------------
 
 #[test]
@@ -501,6 +560,23 @@ fn a_vst3_insert_sounds_in_the_export_and_keeps_its_state_through_save_and_open(
         json!({ "track": t, "name": "Test Gain", "format": "vst3", "uid": uid }),
     );
     let pid = id_of(&r);
+    let report = run(
+        &mut s,
+        "mix.listen",
+        json!({"range":"1.1.0..1.2.0","param-search":"GaIn"}),
+    );
+    let params = report.data["parameters"].as_array().unwrap();
+    assert!(
+        params
+            .iter()
+            .any(|v| v["plugin"] == pid && v["name"] == "Gain"),
+        "{params:?}"
+    );
+    assert!(
+        params
+            .iter()
+            .all(|v| v["name"].as_str().unwrap().to_lowercase().contains("gain"))
+    );
     let with = dir.path().join("with.wav");
     let r = export(&mut s, &with);
     assert!(warnings(&r).is_empty(), "{:?}", warnings(&r));

@@ -60,9 +60,31 @@ pub fn run(cx: &ExtContext<'_>, catalog: Option<Arc<Catalog>>, args: &Args) -> C
         }
     };
     let thirds = args.opt_str("bands") == Some("third");
-    let heard = listen(p, cx.dir, catalog, select, a, b, thirds)?;
+    let search = args.opt_str("param-search");
+    let (out, matches) = render_range(p, cx.dir, catalog, select, a, b, search)?;
+    let heard = analyse(p, &out, p.settings.sample_rate, a, b, thirds);
     let tm = p.time_map();
     let mut data = heard.to_json();
+    if search.is_some() {
+        data["parameters"] = Value::Array(matches);
+    }
+    if args.flag("bar-spectrum") {
+        let tmap = TempoMap::from_project(p);
+        let rate = f64::from(heard.rate);
+        let start = tmap.frame_at(a, rate);
+        let frame = |tick| ((tmap.frame_at(tick, rate) - start) as usize).min(out.left.len());
+        for (i, bar) in heard.bars.iter().enumerate() {
+            let span = frame(bar.from_tick)..frame(bar.to_tick);
+            let (_, summary) =
+                spectral_power(&out.left[span.clone()], &out.right[span], heard.rate);
+            data["bars"][i]["spectrum"] = json!({
+                "centroid_hz": summary.centroid,
+                "low_pct": summary.pct(0),
+                "mid_pct": summary.pct(1),
+                "high_pct": summary.pct(2),
+            });
+        }
+    }
     data["target"] = target;
     data["range"] = json!({
         "from": tm.format(a),
@@ -105,6 +127,10 @@ pub struct Levels {
 
 impl Levels {
     fn of(left: &[f32], right: &[f32], rate: u32) -> Levels {
+        Self::with_loudness(left, right, integrated(left, right, rate).0)
+    }
+
+    fn with_loudness(left: &[f32], right: &[f32], lufs: Option<f64>) -> Levels {
         let (mut peak, mut ll, mut rr, mut lr) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
         for (l, r) in left.iter().zip(right) {
             let (l, r) = (f64::from(*l), f64::from(*r));
@@ -119,7 +145,7 @@ impl Levels {
         Levels {
             peak_db: amp_db(peak),
             rms_db: power_db((ll + rr) / (2.0 * n)),
-            lufs: integrated(left, right, rate).0,
+            lufs,
             correlation: (ll > 0.0 && rr > 0.0).then(|| round(lr / (ll * rr).sqrt(), 1000.0)),
             width: (mid + side > 0.0).then(|| round(side / (mid + side), 1000.0)),
             mid_db: power_db(mid / n),
@@ -222,6 +248,19 @@ pub fn listen(
     b: i64,
     thirds: bool,
 ) -> CmdResult<Heard> {
+    let (out, _) = render_range(p, dir, catalog, select, a, b, None)?;
+    Ok(analyse(p, &out, p.settings.sample_rate, a, b, thirds))
+}
+
+fn render_range(
+    p: &Project,
+    dir: Option<&Path>,
+    catalog: Option<Arc<Catalog>>,
+    select: Select,
+    a: i64,
+    b: i64,
+    search: Option<&str>,
+) -> CmdResult<(export::Rendered, Vec<Value>)> {
     let rate = p.settings.sample_rate;
     let r = f64::from(rate);
     let tmap = TempoMap::from_project(p);
@@ -232,7 +271,24 @@ pub fn listen(
     let mut builder = Builder::new(rate, dir.map(Path::to_path_buf));
     builder.set_catalog(catalog);
     let out = render(&mut builder, p, select, from, to, 0).map_err(|e| CmdError::conflict(e.0))?;
-    Ok(analyse(p, &out, rate, a, b, thirds))
+    // Ask the instances that actually produced this render, including untouched controls.
+    let mut matches = Vec::new();
+    if let Some(search) = search {
+        let query = search.trim().to_lowercase();
+        for track in p.tracks.values() {
+            for insert in &track.inserts {
+                for (id, name) in builder.plugins().param_titles(insert.id) {
+                    if name.to_lowercase().contains(&query) {
+                        matches.push(json!({
+                            "track":track.id.to_string(), "plugin":insert.id.to_string(),
+                            "device":insert.name, "param":id.to_string(), "name":name,
+                        }));
+                    }
+                }
+            }
+        }
+    }
+    Ok((out, matches))
 }
 
 /// Measures a render of ticks `[a, b)` of `p`.
@@ -266,12 +322,12 @@ pub fn analyse(
         });
         bar += 1;
     }
-    let (_, true_peak_db, lra) = integrated(&out.left, &out.right, rate);
+    let (lufs, true_peak_db, lra) = integrated(&out.left, &out.right, rate);
     let (bands, centroid_hz) = spectrum(&out.left, &out.right, rate, thirds);
     Heard {
         rate,
         frames: len as u64,
-        whole: Levels::of(&out.left, &out.right, rate),
+        whole: Levels::with_loudness(&out.left, &out.right, lufs),
         true_peak_db,
         lra,
         bars,
@@ -315,9 +371,20 @@ fn integrated(left: &[f32], right: &[f32], rate: u32) -> (Option<f64>, Option<f6
     )
 }
 
-/// The power of both channels in each band (Welch: Hann windows overlapping by half, the
-/// powers averaged), and the centroid.
-fn spectrum(left: &[f32], right: &[f32], rate: u32, thirds: bool) -> (Vec<Band>, Option<f64>) {
+struct Summary {
+    centroid: Option<f64>,
+    power: [f64; 3],
+}
+
+impl Summary {
+    fn pct(&self, i: usize) -> Option<f64> {
+        let sum: f64 = self.power.iter().sum();
+        (sum > 0.0).then(|| round(100.0 * self.power[i] / sum, 100.0))
+    }
+}
+
+/// Welch estimate over both channels, using half-overlapping Hann windows.
+fn spectral_power(left: &[f32], right: &[f32], rate: u32) -> (Vec<f64>, Summary) {
     let r = f64::from(rate);
     // About 3 Hz a bin, so the lowest third-octave band has bins of its own.
     let n = ((rate / 3) as usize).next_power_of_two();
@@ -363,14 +430,30 @@ fn spectrum(left: &[f32], right: &[f32], rate: u32, thirds: bool) -> (Vec<Band>,
     let frames = starts.len().max(1) as f64;
     let bin_hz = r / n as f64;
     let (mut sum, mut moment) = (0.0, 0.0);
-    for (k, p) in power.iter().enumerate() {
+    let mut groups = [0.0; 3];
+    for (k, p) in power.iter_mut().enumerate() {
+        *p /= frames;
         let hz = k as f64 * bin_hz;
         if hz >= 20.0 {
-            sum += p;
-            moment += p * hz;
+            sum += *p;
+            moment += *p * hz;
+            groups[usize::from(hz >= 150.0) + usize::from(hz >= 2000.0)] += *p;
         }
     }
     let centroid = (sum > 0.0).then(|| round(moment / sum, 10.0));
+    (
+        power,
+        Summary {
+            centroid,
+            power: groups,
+        },
+    )
+}
+
+fn spectrum(left: &[f32], right: &[f32], rate: u32, thirds: bool) -> (Vec<Band>, Option<f64>) {
+    let (power, summary) = spectral_power(left, right, rate);
+    let r = f64::from(rate);
+    let bin_hz = r / (2 * power.len()) as f64;
     let half = if thirds { 1.0 / 6.0 } else { 0.5 };
     let bands = THIRDS
         .iter()
@@ -393,12 +476,12 @@ fn spectrum(left: &[f32], right: &[f32], rate: u32, thirds: bool) -> (Vec<Band>,
                     hz,
                     from_hz: round(lo, 10.0),
                     to_hz: round(hi, 10.0),
-                    db: power_db(in_band / frames),
+                    db: power_db(in_band),
                 }
             })
         })
         .collect();
-    (bands, centroid)
+    (bands, summary.centroid)
 }
 
 /// An in-place radix-2 FFT; `re.len()` is a power of two and `twiddles` holds e^(-2πik/n) for

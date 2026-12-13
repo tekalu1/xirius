@@ -147,6 +147,30 @@ fn each_bar_of_the_range_has_its_own_levels() {
 }
 
 #[test]
+fn bar_spectrum_separates_bass_mid_and_silence() {
+    let (_dir, mut s, _, _) = song("bar-spectrum");
+    let plain = listen(&mut s, json!({"range": "1.3.0..5.1.0"}));
+    let mut detailed = listen(
+        &mut s,
+        json!({"range": "1.3.0..5.1.0", "bar-spectrum":true}),
+    );
+    let bars = detailed["bars"].as_array_mut().unwrap();
+    for bar in &bars[..2] {
+        let spec = &bar["spectrum"];
+        assert_eq!(spec["mid_pct"], 100.0);
+        assert_eq!(spec["high_pct"], 0.0);
+        assert!((spec["centroid_hz"].as_f64().unwrap() - 600.0).abs() < 2.0);
+    }
+    assert!(bars[2]["spectrum"]["low_pct"].is_null());
+    assert!(bars[2]["spectrum"]["centroid_hz"].is_null());
+    assert_eq!(bars[3]["spectrum"]["low_pct"], 100.0);
+    for bar in bars {
+        bar.as_object_mut().unwrap().remove("spectrum");
+    }
+    assert_eq!(plain, detailed);
+}
+
+#[test]
 fn the_track_decides_what_is_heard() {
     let (_dir, mut s, tone_track, wide) = song("track");
     let range = "1.1.0..3.1.0";

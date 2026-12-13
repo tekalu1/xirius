@@ -1483,8 +1483,8 @@ impl Session {
         if self.uses_selection(def) {
             self.fill_from_selection(def, &mut raw);
         }
-        for ext in &self.extensions {
-            ext.fill_args(def, &mut raw);
+        for ext in &mut self.extensions {
+            ext.fill_args(def, &mut raw)?;
         }
         let args = registry.normalize(def, &raw)?;
 

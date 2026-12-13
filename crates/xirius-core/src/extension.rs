@@ -62,7 +62,13 @@ pub trait Extension: Send {
     /// Fills arguments the caller left out from what this extension keeps, before they are
     /// checked (EDT-135: `--ripple` of the clip edits follows the setting `edit.ripple`). What
     /// the caller gave is left as it is.
-    fn fill_args(&self, _def: &CommandDef, _raw: &mut serde_json::Map<String, serde_json::Value>) {}
+    fn fill_args(
+        &mut self,
+        _def: &CommandDef,
+        _raw: &mut serde_json::Map<String, serde_json::Value>,
+    ) -> CmdResult<()> {
+        Ok(())
+    }
 
     /// Commands of the table (name, arguments) the last successful `run` left to change the
     /// song with. The session runs them right after it, so one run is one step of the history

@@ -136,7 +136,10 @@ pub(super) fn defs() -> Vec<CommandDef> {
                 ArgDef::id("track", IdKind::Track, "インストゥルメントトラック").req(),
                 ArgDef::text("name", "インストゥルメントの名前").req(),
                 ArgDef::text("format", "vst3・clap・builtin など").default(json!("builtin")),
-                ArgDef::text("uid", "形式ごとの固有 ID（省略時は名前）"),
+                ArgDef::text(
+                    "uid",
+                    "固有 ID（VST3・CLAP で省略時は一覧から名前で特定。同名が複数あれば browser.plugin.list で選択）",
+                ),
                 ArgDef::text("keys", "鍵盤の範囲（C1-B2 か 36-59。省略時は全音域）"),
                 ArgDef::text("velocity", "ベロシティの範囲（1-127。省略時は全域）"),
                 ArgDef::int("transpose", "移調（半音）").range(-48.0, 48.0),

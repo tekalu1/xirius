@@ -4423,6 +4423,21 @@ done_when = "listen コマンドが指定範囲の解析値を JSON で返し、
 status = "done"
 
 [[item]]
+id = "AI-039"
+title = "編曲中に外部音源を名前で選び、小節ごとに帯域の偏りを確認する"
+area = "AI"
+phase = "v1.1"
+source = "外部音源の追加と mix.listen による試聴"
+after = ["AI-013", "PLG-001"]
+done_when = "形式・種類・名前が一致する外部プラグインの固有 ID が一意に決まれば曲に保存し、同名の候補が複数あれば選択を求める。試聴時に音源のパラメーターを検索でき、小節ごとに音の重心と帯域別のエネルギー比を確認できる"
+status = "done"
+tests = [
+    "xirius-session::it ext::external_instrument_names_resolve_once_or_require_a_uid",
+    "xirius-session::it ext::a_vst3_insert_sounds_in_the_export_and_keeps_its_state_through_save_and_open",
+    "xirius-session::it listen::bar_spectrum_separates_bass_mid_and_silence",
+]
+
+[[item]]
 id = "ENG-030"
 title = "オフラインの書き出しを決定的にする（時間で変わるプラグインを除く）。再生と書き出しは同じ経路で組む"
 area = "ENG"
@@ -8075,6 +8090,20 @@ phase = "v1.1"
 source = "devices-v2/report.md § 3 ; devices-v2/report.md § 4"
 after = ["PLG-067"]
 done_when = "バンク A〜H × 16 のパッドで、パッドごとに Sampler と同じ声を持つ。レイヤーは Velocity と Round Robin、Trigger は One Shot（既定）・Loop・Normal・Toggle、Choke は None・Self・1〜32、パッドごとに Mute・Solo。フォルダーを落とすとファイルをパッドに並べ、名前の _v<n> はベロシティのレイヤー、_rr<n> はラウンドロビンにする。古い曲の Drum Kit は PLG-016 の決まりで開く"
+
+[[item]]
+id = "PLG-079"
+title = "Sampler のピッチベンドの範囲をパラメーターにする"
+area = "PLG"
+phase = "v1.1"
+source = "Sampler のピッチベンドによる演奏表現"
+after = ["PLG-067"]
+done_when = "Sampler の bend_range でピッチベンドの幅を 0〜24 半音の整数で指定でき、鳴っている音にも変更が反映される。既定の 2 半音と既存のパラメーターの順、Drum Kit の動作を保つ"
+status = "done"
+tests = [
+    "xirius-engine stock::sampler::tests::bend_range_sets_how_far_a_held_note_bends",
+    "xirius-params tests::the_sampler_ends_with_its_pitch_bend_range",
+]
 
 [[item]]
 id = "PLG-069"

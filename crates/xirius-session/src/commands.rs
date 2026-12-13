@@ -505,6 +505,8 @@ fn extras() -> Vec<CommandDef> {
                     "スペクトルの帯域（octave = オクターブ 10 帯域、third = 1/3 オクターブ 30 帯域）",
                 )
                 .default(json!("octave")),
+                ArgDef::flag("bar-spectrum", "各小節の重心（Hz）と 20–150、150–2000、2000 Hz 以上のエネルギー比（%）も返します"),
+                ArgDef::text("param-search", "試聴に使った外部プラグインのパラメーターを名前の一部で検索します。例: cutoff。plugin.param.set で使える名前と番号を返します"),
             ],
             Risk::Read,
         ),
