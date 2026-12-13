@@ -773,6 +773,8 @@ pub fn argument(name: &str) -> &str {
         "spectrum" => "スペクトラム",
         "also" => "同じ手で設定する値",
         "bands" => "帯域",
+        "bar-spectrum" => "小節ごとの帯域分析",
+        "param-search" => "パラメーター名の検索",
         "way" => "向き",
         "disk" => "ディスクの名前の変更",
         "ripple" => "リップル編集",
