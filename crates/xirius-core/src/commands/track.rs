@@ -44,7 +44,7 @@ pub(super) fn defs() -> Vec<CommandDef> {
                 ArgDef::id("before", IdKind::Track, "このトラックの直前（into・index と併用不可）"),
                 ArgDef::text("effect", "エフェクトの名前").req(),
                 ArgDef::text("format", "vst3・clap・builtin など").default(json!("builtin")),
-                ArgDef::text("uid", "形式ごとの固有 ID（省略時は名前）"),
+                ArgDef::text("uid", "固有 ID（VST3・CLAP で省略時は一覧から名前で特定。同名が複数あれば browser.plugin.list で選択）"),
             ],
             add_with_effect,
         ),
@@ -71,7 +71,7 @@ pub(super) fn defs() -> Vec<CommandDef> {
                     ),
                     ArgDef::text("format", "--plugin の形式（vst3・clap・builtin など）")
                         .default(json!("builtin")),
-                    ArgDef::text("uid", "--plugin の固有 ID（省略時は名前）"),
+                    ArgDef::text("uid", "--plugin の固有 ID（VST3・CLAP で省略時は一覧から名前で特定）"),
                 ],
             ]
             .concat(),
@@ -442,7 +442,7 @@ pub(super) fn defs() -> Vec<CommandDef> {
                 )
                 .default(json!("effect")),
                 ArgDef::text("format", "vst3・clap・builtin など").default(json!("builtin")),
-                ArgDef::text("uid", "形式ごとの固有 ID（省略時は名前）"),
+                ArgDef::text("uid", "固有 ID（VST3・CLAP で省略時は一覧から名前で特定。同名が複数あれば browser.plugin.list で選択）"),
                 ArgDef::int("index", "インサート内の位置（省略時は末尾）"),
                 ArgDef::id(
                     "after",

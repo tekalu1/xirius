@@ -27,6 +27,7 @@ Sampler と Drum Kit は同じ声（`crates/xirius-engine/src/stock/voice.rs`）
 
 - 声の 13 個は楽器に 1 組（画面ではエンベロープ・フィルター・アンプを 1 回だけ出す）。キーは id のまま（`cutoff`）。
 - サンプルの鳴らし方の 8 個はゾーン（ファイル）ごと。キーは `file<n>.<id>`（`n` は `samples` の 1 から数えた位置。例: `file2.loop_start`）。
+- Sampler には、共通の 13 個の後にピッチベンドの幅を決める `bend_range` がある。0〜24 半音の整数で、既定は従来と同じ 2 半音。たとえば `plugin.param.set --id <Sampler の ID> --param bend_range --plain 12` で上下 1 オクターブに設定し、`cc.replace --lane bend` でクリップに音程の変化を描く。幅の変更は鳴っている音にも反映される。
 
 ## Drum Kit
 

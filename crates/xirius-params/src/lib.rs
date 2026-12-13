@@ -1033,6 +1033,21 @@ mod tests {
     }
 
     #[test]
+    fn the_sampler_ends_with_its_pitch_bend_range() {
+        assert_eq!(SAMPLER.params.len(), 14);
+        assert_eq!(&SAMPLER.params[..13], &DRUM_KIT.per_pad[..13]);
+        let bend = SAMPLER.params[13];
+        assert_eq!(bend.id, "bend_range");
+        assert_eq!(bend.unit, Unit::Semitones);
+        assert_eq!((bend.min, bend.max, bend.default), (0.0, 24.0, 2.0));
+        assert_eq!(bend.curve, Curve::Int);
+        assert!(
+            DRUM_KIT.param("bend_range").is_none(),
+            "the Drum Kit keeps 13"
+        );
+    }
+
+    #[test]
     fn a_view_puts_a_files_or_a_pads_values_after_the_devices() {
         let v = SAMPLER.view(Scope::File(2));
         assert_eq!(

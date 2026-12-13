@@ -7,9 +7,10 @@
 //! it is silent. When every voice sounds, the oldest is taken; a note played again fades its
 //! last voice in 5 ms instead of cutting it. No latency.
 //!
-//! Controllers (EDT-004): pitch bend moves every voice up to [`BEND_RANGE`] semitones, the
-//! sustain pedal (CC 64) keeps released notes sounding until it comes up, and the modulation
-//! wheel (CC 1) adds vibrato, up to [`VIBRATO_DEPTH`] semitones at [`VIBRATO_HZ`].
+//! Controllers (EDT-004): pitch bend moves every voice by up to `bend_range` semitones
+//! (2 at the start), the sustain pedal (CC 64) keeps released notes sounding until it comes
+//! up, and the modulation wheel (CC 1) adds vibrato, up to [`VIBRATO_DEPTH`] semitones at
+//! [`VIBRATO_HZ`].
 
 use std::f64::consts::TAU;
 use std::sync::Arc;
@@ -35,10 +36,9 @@ const FINE: usize = 9;
 const VOLUME: usize = 10;
 const PAN: usize = 11;
 const VELOCITY: usize = 12;
+const BEND_RANGE: usize = 13;
 
 const VOICES: usize = 32;
-/// How far a full pitch bend moves the pitch, in semitones either way.
-pub const BEND_RANGE: f64 = 2.0;
 /// The vibrato of the modulation wheel at its top: how far either way, in semitones, and how fast.
 pub const VIBRATO_DEPTH: f64 = 0.5;
 pub const VIBRATO_HZ: f64 = 5.5;
@@ -91,6 +91,11 @@ impl Sampler {
         self.controls.cc(SUSTAIN_PEDAL) >= 64
     }
 
+    /// What the pitch bend multiplies the speed of every voice by, at the range now set.
+    fn bend_speed(&self) -> f64 {
+        2f64.powf(self.glide.get(BEND_RANGE) * f64::from(self.controls.bend_unit()) / 12.0)
+    }
+
     fn control(&mut self, kind: NoteKind) {
         let was_down = self.pedal_down();
         self.controls.apply(kind);
@@ -98,7 +103,7 @@ impl Sampler {
             return;
         };
         if number == CTRL_PITCH_BEND {
-            self.bend = 2f64.powf(BEND_RANGE * f64::from(self.controls.bend_unit()) / 12.0);
+            self.bend = self.bend_speed();
         } else if number == SUSTAIN_PEDAL && was_down && !self.pedal_down() {
             for v in self.voices.iter_mut().filter(|v| v.held) {
                 v.held = false;
@@ -138,6 +143,7 @@ impl Sampler {
             velocity: g.get(VELOCITY) * 0.01,
         };
         self.shape = Shape::new(&voicing, self.rate, false);
+        self.bend = self.bend_speed();
     }
 
     fn note_on(&mut self, pitch: u8, velocity: f32) {
@@ -750,6 +756,25 @@ mod tests {
         assert!(cents(at(24_000), 440.0 * 2f64.powf(2.0 / 12.0)).abs() < 2.0);
         assert!(cents(at(48_000), 440.0 * 2f64.powf(-2.0 / 12.0)).abs() < 2.0);
         assert!(cents(at(72_000), 440.0).abs() < 2.0, "{}", at(72_000));
+    }
+
+    #[test]
+    fn bend_range_sets_how_far_a_held_note_bends() {
+        let (mut p, h) = tone();
+        p.prepare(&setup());
+        let silence = vec![0.0; 24_000];
+        let notes = [(10, on(69, 1.0)), (2_000, bend(8191))];
+        let (x, _) = render(p.as_mut(), &silence, &silence, &notes);
+        let two = pitch_of(&x, 4_800, 12_000);
+        assert!(
+            cents(two, 440.0 * 2f64.powf(2.0 / 12.0)).abs() < 2.0,
+            "{two}"
+        );
+        // The range changes while the note is held: the same voice follows it.
+        set_plain(&h, "bend_range", 12.0);
+        let (y, _) = render(p.as_mut(), &silence, &silence, &[]);
+        let twelve = pitch_of(&y, 4_800, 12_000);
+        assert!(cents(twelve, 880.0).abs() < 2.0, "{twelve}");
     }
 
     #[test]

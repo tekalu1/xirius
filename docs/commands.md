@@ -3845,6 +3845,8 @@ MIDI 学習
 | 引数 | 必須 | 型・範囲・既定値 | 内容 |
 |---|---|---|---|
 | `bands` | — | `{"default":"octave","enum":["octave","third"],"type":"string"}` | スペクトルの帯域（octave = オクターブ 10 帯域、third = 1/3 オクターブ 30 帯域） |
+| `bar-spectrum` | — | `{"type":"boolean"}` | 各小節の重心（Hz）と 20–150、150–2000、2000 Hz 以上のエネルギー比（%）も返します |
+| `param-search` | — | `{"type":"string"}` | 試聴に使った外部プラグインのパラメーターを名前の一部で検索します。例: cutoff。plugin.param.set で使える名前と番号を返します |
 | `range` | — | `{"default":"song","type":"string"}` | 解析する範囲（song = 曲の先頭から最後のクリップの終わりまで、loop = ループ範囲、section:名前または id（カンマ区切りで複数）、3.1.0..5.1.0 のような位置の範囲） |
 | `track` | — | `{"type":"string"}` | 解析するトラックまたはバス（省略時はマスター）（track の ID） |
 
@@ -4543,7 +4545,7 @@ MIDI 学習
 | `name` | 必須 | `{"type":"string"}` | プラグインの名前 |
 | `request_key` | — | `{"type":"string"}` | 再送時にも同じ操作キーを使います |
 | `track` | 必須 | `{"type":"string"}` | トラック（track の ID） |
-| `uid` | — | `{"type":"string"}` | 形式ごとの固有 ID（省略時は名前） |
+| `uid` | — | `{"type":"string"}` | 固有 ID（VST3・CLAP で省略時は一覧から名前で特定。同名が複数あれば browser.plugin.list で選択） |
 | `wait_ms` | — | `{"maximum":30000,"minimum":0,"type":"integer"}` | 結果を待つ時間。0 は受付後すぐに返します |
 
 ## `plugin.analyzer`
@@ -5108,7 +5110,7 @@ Key
 | `request_key` | — | `{"type":"string"}` | 再送時にも同じ操作キーを使います |
 | `slot` | — | `{"default":"insert","enum":["insert","instrument"],"type":"string"}` | 差し替える場所（insert は --id のプラグイン、instrument はトラックのインストゥルメント） |
 | `track` | — | `{"type":"string"}` | トラック（--slot instrument のとき）（track の ID） |
-| `uid` | — | `{"type":"string"}` | 形式ごとの固有 ID（省略時は名前） |
+| `uid` | — | `{"type":"string"}` | 固有 ID（VST3・CLAP で省略時は一覧から名前で特定。同名が複数あれば browser.plugin.list で選択） |
 | `wait_ms` | — | `{"maximum":30000,"minimum":0,"type":"integer"}` | 結果を待つ時間。0 は受付後すぐに返します |
 
 ## `plugin.rescan`
@@ -5912,7 +5914,7 @@ Key
 | `request_key` | — | `{"type":"string"}` | 再送時にも同じ操作キーを使います |
 | `track` | 必須 | `{"type":"string"}` | インストゥルメントトラック（track の ID） |
 | `transpose` | — | `{"maximum":48.0,"minimum":-48.0,"type":"integer"}` | 移調（半音） |
-| `uid` | — | `{"type":"string"}` | 形式ごとの固有 ID（省略時は名前） |
+| `uid` | — | `{"type":"string"}` | 固有 ID（VST3・CLAP で省略時は一覧から名前で特定。同名が複数あれば browser.plugin.list で選択） |
 | `velocity` | — | `{"type":"string"}` | ベロシティの範囲（1-127。省略時は全域） |
 | `wait_ms` | — | `{"maximum":30000,"minimum":0,"type":"integer"}` | 結果を待つ時間。0 は受付後すぐに返します |
 
@@ -7631,7 +7633,7 @@ Key
 | `plugin` | — | `{"type":"string"}` | 新しいバスに追加するエフェクトの名前（1 つの操作です） |
 | `request_key` | — | `{"type":"string"}` | 再送時にも同じ操作キーを使います |
 | `sources` | — | `{"items":{"type":"string"},"type":"array"}` | まとめるチャンネル（track の ID のリスト） |
-| `uid` | — | `{"type":"string"}` | --plugin の固有 ID（省略時は名前） |
+| `uid` | — | `{"type":"string"}` | --plugin の固有 ID（VST3・CLAP で省略時は一覧から名前で特定） |
 | `wait_ms` | — | `{"maximum":30000,"minimum":0,"type":"integer"}` | 結果を待つ時間。0 は受付後すぐに返します |
 
 ## `track.add.instrument`
@@ -7673,7 +7675,7 @@ Key
 | `into` | — | `{"type":"string"}` | 追加先のフォルダーの ID（root または省略時は最上位） |
 | `name` | — | `{"type":"string"}` | トラック名（省略時は通常のオーディオトラックと同じ） |
 | `request_key` | — | `{"type":"string"}` | 再送時にも同じ操作キーを使います |
-| `uid` | — | `{"type":"string"}` | 形式ごとの固有 ID（省略時は名前） |
+| `uid` | — | `{"type":"string"}` | 固有 ID（VST3・CLAP で省略時は一覧から名前で特定。同名が複数あれば browser.plugin.list で選択） |
 | `wait_ms` | — | `{"maximum":30000,"minimum":0,"type":"integer"}` | 結果を待つ時間。0 は受付後すぐに返します |
 
 ## `track.add.with-instrument`
@@ -7700,7 +7702,7 @@ Key
 | `name` | — | `{"type":"string"}` | トラック名（省略時はインストゥルメントの名前） |
 | `notes` | — | `{"items":{"type":"object"},"type":"array"}` | ノートの一覧（{at, pitch, length, velocity} の配列。at・length は「小節.拍.tick」または tick 数で、at はクリップの頭から） |
 | `request_key` | — | `{"type":"string"}` | 再送時にも同じ操作キーを使います |
-| `uid` | — | `{"type":"string"}` | 形式ごとの固有 ID（省略時は名前） |
+| `uid` | — | `{"type":"string"}` | 固有 ID（VST3・CLAP で省略時は一覧から名前で特定。同名が複数あれば browser.plugin.list で選択） |
 | `wait_ms` | — | `{"maximum":30000,"minimum":0,"type":"integer"}` | 結果を待つ時間。0 は受付後すぐに返します |
 
 ## `track.arm`
