@@ -622,6 +622,7 @@ impl IAudioProcessorTrait for Latency {
             // An out-of-range marker asks this fixture to echo the host clock.
             if data.numSamples >= 6 && **input == -777.0 && !data.processContext.is_null() {
                 use vst3::Steinberg::Vst::ProcessContext_::StatesAndFlags_::kPlaying;
+                let playing_flag: u32 = kPlaying as _;
                 let c = &*data.processContext;
                 let echo = [
                     c.tempo as f32,
@@ -629,7 +630,7 @@ impl IAudioProcessorTrait for Latency {
                     c.projectTimeMusic as f32,
                     c.timeSigNumerator as f32,
                     c.timeSigDenominator as f32,
-                    (c.state & kPlaying as u32 != 0) as u8 as f32,
+                    (c.state & playing_flag != 0) as u8 as f32,
                 ];
                 std::ptr::copy_nonoverlapping(echo.as_ptr(), *output, echo.len());
                 return kResultOk;
