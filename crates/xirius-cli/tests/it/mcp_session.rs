@@ -582,3 +582,32 @@ fn ai_013_listen_is_one_name_in_the_cli_and_mcp_and_gives_the_same_numbers() {
     // Another process reading the saved song hears the same.
     assert_eq!(cli(&c.dir, &["mix.listen", "--range", range]), heard);
 }
+
+#[test]
+fn compare_draft_through_mcp() {
+    let mut c = Client::start("compare");
+    assert!(!c.offers("mix.preview.base"));
+    assert!(!c.offers("ai.request.accept"));
+    let t = sounding_track(&mut c);
+    let clip = c.call("clip_add_midi", json!({"track":t,"at":0,"bars":1}))["id"].clone();
+    c.call(
+        "note_add",
+        json!({"clip":clip,"at":0,"pitch":60,"length":960}),
+    );
+    c.call("ai_request_begin", json!({"draft":true,"title":"Keys"}));
+    let targets = c.call("note_query", json!({"compact":true}));
+    assert_eq!(targets["count"], 1);
+    let edit = c.call(
+        "note_apply",
+        json!({"compact":true,"revision":targets["revision"],"length-by":-96}),
+    );
+    assert_eq!(edit["changed"], 1);
+    let pair = c.call(
+        "mix_listen",
+        json!({"range":"1.1.0..1.2.0","compare":true,"revision":edit["result_revision"]}),
+    );
+    assert_eq!(pair["renders"][0]["revision"], targets["revision"]);
+    assert_eq!(pair["renders"][1]["revision"], edit["result_revision"]);
+    assert_eq!(pair["renders"][1]["signal"], true);
+    c.call("ai_request_end", json!({}));
+}

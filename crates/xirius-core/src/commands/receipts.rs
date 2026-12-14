@@ -20,6 +20,8 @@ pub(super) fn defs() -> Vec<CommandDef> {
             "操作の結果をページごとに取得します",
             vec![
                 ArgDef::text("id", "結果 ID").req(),
+                ArgDef::int("page-chars", "1 ページの文字数（既定 4096、最大 4194304）")
+                    .range(4096., 4194304.),
                 ArgDef::int("page", "ページ（0 から）")
                     .default(json!(0))
                     .range(0.0, 1_000_000.0),

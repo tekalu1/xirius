@@ -1229,6 +1229,30 @@ fn every_history_command_undoes_and_redoes() {
     rig.step("folder.delete", json!({"id": f, "with-tracks": true}));
     rig.step("track.delete", json!({"ids": [bus, fx]}));
 
+    use base64::Engine;
+    use xirius_core::commands::audition::revision;
+    let singer=rig.step("track.add.with-instrument",json!({"instrument":"Synthesizer V Studio 2","format":"vst3","uid":"fixture","notes":[{"at":0,"pitch":60,"length":240}]}));
+    rig.step(
+        "note.apply",
+        json!({"tracks":[singer.data["id"]],"revision":revision(rig.s.project()),"length-by":-96}),
+    );
+    let score = json!({"tracks":[{"mainGroup":{"notes":[{"onset":0,"duration":100,"pitch":60,"lyrics":"la"}]}}]});
+    let mut component = json!({"projectContent":score.to_string()})
+        .to_string()
+        .into_bytes();
+    component.push(0);
+    let mut bytes = b"XV3S".to_vec();
+    bytes.extend((component.len() as u32).to_le_bytes());
+    bytes.extend(component);
+    bytes.extend(0u32.to_le_bytes());
+    let state = base64::engine::general_purpose::STANDARD.encode(bytes);
+    let plugin = &singer.data["plugin"];
+    rig.step("plugin.state.set", json!({"id":plugin,"state":state}));
+    rig.step(
+        "plugin.score.set",
+        json!({"id":plugin,"revision":revision(rig.s.project()),"index":0,"pitch":62}),
+    );
+
     // versions are history steps too
     rig.s.save_as(&saved).unwrap();
     let v = rig.s.save_version("before restore").unwrap();

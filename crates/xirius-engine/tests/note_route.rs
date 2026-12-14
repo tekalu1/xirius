@@ -191,6 +191,7 @@ fn overflowing_the_note_queue_releases_notes_without_restarting_them() {
     let (mut left, mut right) = ([0.0; 32], [0.0; 32]);
     inlet.process(
         &mut AudioIo {
+            transport: None,
             left: &mut left,
             right: &mut right,
             key: None,
@@ -213,6 +214,7 @@ fn overflowing_the_note_queue_releases_notes_without_restarting_them() {
     inlet.note_block(0, &events, 32, false);
     inlet.process(
         &mut AudioIo {
+            transport: None,
             left: &mut left,
             right: &mut right,
             key: None,

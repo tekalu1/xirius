@@ -875,6 +875,23 @@ impl AudioPart {
         }
     }
 
+    /// A normal host block, including seeks and the accumulated musical time before a tempo change.
+    pub fn set_song_time(
+        &mut self,
+        playing: bool,
+        frame: i64,
+        quarters: f64,
+        bpm: f64,
+        num: i32,
+        den: i32,
+    ) {
+        self.set_transport(playing, frame);
+        self.context.tempo = bpm;
+        self.context.projectTimeMusic = quarters;
+        self.context.timeSigNumerator = num;
+        self.context.timeSigDenominator = den;
+    }
+
     /// Moves the transport the plugin is told about, for a render that follows the song (an
     /// ARA playback renderer, PLG-036): whether it plays, and the song position in frames.
     /// Each block still moves the position on by its length.

@@ -44,6 +44,7 @@ impl NoteKind {
 ///
 /// Sources (instruments, oscillators) overwrite it; effects read and write it.
 pub struct AudioIo<'a> {
+    pub transport: Option<crate::sandbox::BlockTime>,
     pub left: &'a mut [f32],
     pub right: &'a mut [f32],
     /// The sidechain key summed for this block, aligned to the main signal at
@@ -116,6 +117,7 @@ impl<'a> AudioIo<'a> {
     /// A block over `left` and `right`, as a processor that runs others hands them one.
     pub fn new(left: &'a mut [f32], right: &'a mut [f32]) -> AudioIo<'a> {
         AudioIo {
+            transport: None,
             left,
             right,
             key: None,

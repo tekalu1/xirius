@@ -1718,6 +1718,9 @@ fn set_param(p: &mut Project, _: &EditCtx<'_>, a: &Args) -> CmdResult<Output> {
         None if !also.is_empty() => Err(CmdError::invalid(
             "--also は内蔵プラグインのパラメーターにだけ使えます",
         )),
+        None if x.format.eq_ignore_ascii_case("vst3") && !(0.0..=1.0).contains(&value) => {
+            Err(CmdError::range("VST3 の value は 0〜1 で指定してください"))
+        }
         None => {
             x.params.insert(name.clone(), value);
             Ok(Output::msg(format!(

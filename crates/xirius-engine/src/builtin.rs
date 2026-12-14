@@ -246,6 +246,7 @@ mod tests {
         let (mut l, mut r) = (vec![0.0; 64], vec![0.0; 64]);
         s.process(
             &mut AudioIo {
+                transport: None,
                 left: &mut l,
                 right: &mut r,
                 key: None,

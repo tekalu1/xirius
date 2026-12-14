@@ -883,6 +883,42 @@ mod tests {
     }
 
     #[test]
+    fn review_draft_from_the_command_palette() {
+        use xirius_core::session::{AiPermission, RunOptions};
+        let mut studio = Studio::sample();
+        let g = studio.geometry(1440., 820.);
+        for (action, title) in [
+            ("ai.request.revert", "Discard"),
+            ("ai.request.accept", "Keep"),
+        ] {
+            let old = studio.project().name.clone();
+            let s = studio.song.session_mut();
+            s.set_ai_permission(AiPermission::Edit).unwrap();
+            let ai = RunOptions::ai("editor");
+            s.run_value("ai.request.begin", json!({"draft":true,"title":title}), &ai)
+                .unwrap();
+            s.run_value("project.rename", json!({"name":title}), &ai)
+                .unwrap();
+            s.run_value("ai.request.end", json!({}), &ai).unwrap();
+            studio.press(&g, Hit::Bar(BarButton::Palette));
+            let row = studio
+                .palette_rows(&g)
+                .into_iter()
+                .find(|row| row.name == action)
+                .unwrap();
+            assert!(row.enabled);
+            studio.run_row(&g, &row);
+            assert!(studio.palette_form_enter(&g));
+            assert!(studio.palette.is_none(), "{:?}", studio.error);
+            assert!(studio.song.session().request_info().is_none());
+            assert_eq!(
+                studio.project().name,
+                if title == "Keep" { title } else { &old }
+            );
+        }
+    }
+
+    #[test]
     fn clicking_rename_enters_a_value_and_one_undo_restores_the_name() {
         let mut studio = Studio::sample();
         let g = studio.geometry(1440.0, 820.0);

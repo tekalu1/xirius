@@ -17,6 +17,7 @@ test-io = ["xirius-core/test-io", "xirius-prefs/test-io"]
 [dependencies]
 xirius-prefs = { path = "../xirius-prefs" }
 xirius-core = { path = "../xirius-core" }
+xirius-design = { path = "../xirius-design" }
 xirius-engine = { path = "../xirius-engine" }
 xirius-params = { path = "../xirius-params" }
 xirius-plugins = { path = "../xirius-plugins" }
@@ -25,6 +26,8 @@ xirius-clap = { path = "../xirius-clap" }
 xirius-stretch = { path = "../xirius-stretch" }
 # ARA plugins (PLG-015 to PLG-058): the clips edited in them play their renders.
 xirius-ara = { path = "../xirius-ara" }
+tempfile = "3"
+base64 = "0.22"
 hound = "3.5"
 serde_json = "1"
 serde = { version = "1", features = ["derive"] }
@@ -71,7 +74,7 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 
 [dev-dependencies]
 # A test's folder under the temp folder, removed when dropped even if the test fails (ARC-028).
-tempfile = "3"
+
 claxon = "0.4"
 xirius-test-vst3 = { path = "../xirius-test-vst3" }
 xirius-test-clap = { path = "../xirius-test-clap" }

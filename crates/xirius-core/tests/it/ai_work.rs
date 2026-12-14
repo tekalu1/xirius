@@ -635,3 +635,53 @@ fn a_batch_says_in_its_data_what_a_macro_kept() {
     assert!(held[0].as_str().unwrap().contains("Vocal"), "{held:?}");
     assert!(r.message.contains("変えませんでした"), "{}", r.message);
 }
+
+#[test]
+fn vst3_batch_rejects_out_of_range_without_partial_edits() {
+    let mut s = session();
+    let track = id_of(&human(&mut s, "track.add.audio", json!({"name":"Input"})));
+    let plugin = |s: &mut Session, format: &str| {
+        id_of(&human(
+            s,
+            "plugin.add",
+            json!({"track":track,"name":"Gain","format":format,"uid":"0123"}),
+        ))
+    };
+    let id = plugin(&mut s, "vst3");
+    let batch = |value: f64| {
+        json!({"title":"Gain","commands":[
+            {"command":"plugin.param.set","args":{"id":id,"param":"1","value":0.0}},
+            {"command":"plugin.param.set","args":{"id":id,"param":"2","value":value}}
+        ]})
+    };
+    let before = s.cursor();
+    for value in [1.3, -0.01] {
+        assert!(ai(&mut s, "ai.batch", batch(value)).is_err());
+        assert_eq!(s.cursor(), before);
+        assert!(
+            s.project()
+                .tracks
+                .values()
+                .flat_map(|t| &t.inserts)
+                .all(|i| i.params.is_empty())
+        );
+    }
+    ai_ok(&mut s, "ai.batch", batch(1.0));
+    let params = &s
+        .project()
+        .tracks
+        .values()
+        .flat_map(|t| &t.inserts)
+        .next()
+        .unwrap()
+        .params;
+    assert_eq!((params["1"], params["2"]), (0.0, 1.0));
+    s.undo(1).unwrap();
+    assert_eq!(s.cursor(), before);
+    let clap = plugin(&mut s, "clap");
+    ai_ok(
+        &mut s,
+        "plugin.param.set",
+        json!({"id":clap,"param":"1","value":1.3}),
+    );
+}

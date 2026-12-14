@@ -482,6 +482,22 @@ impl Studio {
         name: &str,
         raw: serde_json::Map<String, serde_json::Value>,
     ) {
+        let mut raw = raw;
+        if matches!(name, "mix.preview.base" | "mix.preview.draft") {
+            if self.transport.recording || self.transport.take.is_some() {
+                self.error = Some("録音中は試聴できません".into());
+                return;
+            }
+            self.browser.playing = None;
+            crate::audition::stop();
+            self.transport.suspend_for_export();
+            let output = match self.transport.mode {
+                xirius_session::output::OutputMode::Device => "device",
+                xirius_session::output::OutputMode::Silent { .. } => "silent",
+                xirius_session::output::OutputMode::None => "none",
+            };
+            raw.insert("output".into(), output.into());
+        }
         if name == "browser.preset.list" {
             self.background_io_on_worker(name, raw);
             return;

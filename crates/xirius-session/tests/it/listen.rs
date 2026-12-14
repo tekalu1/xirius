@@ -242,3 +242,203 @@ fn listening_leaves_the_song_as_it_was() {
     assert!(r.step.is_none());
     assert_eq!(s.project().content_hash(), before);
 }
+
+fn ai(s: &mut Session, cmd: &str, args: Value) -> Value {
+    s.run_value(cmd, args, &RunOptions::ai("editor"))
+        .unwrap_or_else(|e| panic!("{cmd}: {e:?}"))
+        .data
+}
+#[test]
+fn audition_revise_review_and_save() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use xirius_session::output::OutputMode;
+    let dir = Dir::new("compare");
+    let mut s = Session::with_registry(Project::new("compare"), shared_registry());
+    commands::attach(
+        &mut s,
+        ExtConfig {
+            output: OutputMode::Silent { paced: true },
+            ..Default::default()
+        },
+    );
+    s.set_ai_permission(xirius_core::session::AiPermission::Edit)
+        .unwrap();
+    let wave = dir.path().join("tone_C3.wav");
+    tone(&wave, 261.6, 3., 1.);
+    for pitch in [60, 65] {
+        let made = run(
+            &mut s,
+            "track.add.with-instrument",
+            json!({"instrument":"Sampler","notes":[{"at":0,"pitch":pitch,"length":2880}]}),
+        );
+        run(
+            &mut s,
+            "plugin.samples.add",
+            json!({"id":made.data["plugin"],"file":wave}),
+        );
+    }
+    let original = run(&mut s, "note.query", json!({})).data;
+    ai(
+        &mut s,
+        "ai.request.begin",
+        json!({"title":"edit","draft":true}),
+    );
+    let mut rev = original["revision"].clone();
+    for length in [1800, 900] {
+        let change = ai(
+            &mut s,
+            "note.apply",
+            json!({"revision":rev,"pitch-min":65,"length":length}),
+        );
+        assert_eq!(change["count"], 1);
+        rev = ai(&mut s, "note.query", json!({}))["revision"].clone();
+        assert_eq!(rev, change["result_revision"]);
+        if length == 900 {
+            assert!(try_run(&mut s, "ai.request.accept", json!({})).is_err());
+        }
+        let heard = ai(
+            &mut s,
+            "mix.listen",
+            json!({"revision":rev,"compare":true,"audio":true,"svg":true,"range":"1.1.0..3.1.0","expect":true}),
+        );
+        let rows = &heard["renders"];
+        assert_eq!(rows[0]["revision"], original["revision"]);
+        assert_eq!(rows[1]["revision"], rev);
+        assert_ne!(rows[0]["wav_base64"], rows[1]["wav_base64"]);
+        for row in rows.as_array().unwrap() {
+            assert_eq!(row["signal"], true);
+            let wav = STANDARD
+                .decode(row["wav_base64"].as_str().unwrap())
+                .unwrap();
+            let reader = hound::WavReader::new(std::io::Cursor::new(wav)).unwrap();
+            assert_eq!(row["frames"], reader.duration());
+            let svg = row["svg"].as_str().unwrap();
+            for label in [
+                "Master",
+                "小節.拍",
+                "1.2",
+                "2.1",
+                "白枠",
+                "stroke=\"white\"",
+                "MIDI 65",
+                "波形",
+                if row["source"] == "base" {
+                    "A 原曲"
+                } else {
+                    "B 案"
+                },
+            ] {
+                assert!(svg.contains(label), "{label}");
+            }
+        }
+    }
+    ai(&mut s, "ai.request.end", json!({}));
+    for name in ["mix.preview.base", "mix.preview.draft", "mix.preview.stop"] {
+        assert!(
+            s.run_value(name, json!({}), &RunOptions::ai("editor"))
+                .is_err()
+        );
+        run(&mut s, name, json!({}));
+    }
+    assert!(
+        s.run_value("ai.request.accept", json!({}), &RunOptions::ai("editor"))
+            .is_err()
+    );
+    run(&mut s, "ai.request.accept", json!({"revision":rev}));
+    s.undo(1).unwrap();
+    assert_eq!(
+        run(&mut s, "note.query", json!({})).data["notes"],
+        original["notes"]
+    );
+    s.redo(1).unwrap();
+    let note = run(&mut s, "note.query", json!({"pitch-min":65})).data["notes"][0].clone();
+    assert_eq!(note["length"], 900);
+    run(
+        &mut s,
+        "note.set",
+        json!({"notes":[{"id":note["id"],"pitch":67}]}),
+    );
+    let expected = run(&mut s, "note.query", json!({})).data["notes"].clone();
+    let saved = dir.path().join("saved");
+    s.save_as(&saved).unwrap();
+    drop(s);
+    let mut reopened = Session::open(&saved).unwrap();
+    assert_eq!(
+        run(&mut reopened, "note.query", json!({})).data["notes"],
+        expected
+    );
+}
+
+#[test]
+fn across_tracks_reject_stale_and_discard() {
+    let mut s = Session::with_registry(Project::new("range"), shared_registry());
+    commands::attach(&mut s, ExtConfig::default());
+    s.set_ai_permission(xirius_core::session::AiPermission::Edit)
+        .unwrap();
+    let mut tracks = vec![];
+    for pitch in [60, 70] {
+        let mut notes: Vec<_> = (0..27)
+            .map(|i| json!({"at":3840+i*240,"pitch":pitch,"length":200}))
+            .collect();
+        notes.push(json!({"at":3800,"pitch":80,"length":180}));
+        notes.push(json!({"at":4000,"pitch":55,"length":180}));
+        tracks.push(
+            run(
+                &mut s,
+                "track.add.with-instrument",
+                json!({"instrument":"Sampler","at":"32.1.0","notes":notes}),
+            )
+            .data["id"]
+                .clone(),
+        );
+    }
+    ai(
+        &mut s,
+        "ai.request.begin",
+        json!({"title":"phrase","draft":true}),
+    );
+    let mut a = json!({"tracks":tracks,"range":"33.1.0..35.1.0","pitch-min":60,"length-min":100});
+    let before = ai(&mut s, "note.query", a.clone());
+    assert_eq!(before["count"], 54);
+    a["overlap"] = json!(true);
+    assert_eq!(ai(&mut s, "note.query", a.clone())["count"], 56);
+    a.as_object_mut().unwrap().remove("overlap");
+    assert_eq!(before["excluded"], json!({"range":2,"pitch":2}));
+    assert!(before.get("excluded_notes").is_none());
+    a["revision"] = before["revision"].clone();
+    a["length-by"] = json!(-96);
+    let result = ai(&mut s, "note.apply", a.clone());
+    assert_eq!(result["changes"].as_array().unwrap().len(), 54);
+    assert!(result.get("notes").is_none());
+    assert!(
+        result["changes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|c| c["after"]["length"] == 104)
+    );
+    assert!(
+        s.run_value("note.apply", a, &RunOptions::ai("editor"))
+            .is_err()
+    );
+    let renders = ai(
+        &mut s,
+        "mix.listen",
+        json!({"tracks":tracks,"range":"33.1.0..35.1.0","compare":true,"expect":true}),
+    );
+    assert_eq!(renders["renders"].as_array().unwrap().len(), 4);
+    assert_eq!(renders["renders"][0]["signal"], false);
+    assert!(
+        renders["renders"][0]["warnings"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("expected_signal_missing"))
+    );
+    run(&mut s, "tempo.set", json!({"bpm":111}));
+    assert!(try_run(&mut s, "ai.request.accept", json!({})).is_err());
+    run(&mut s, "ai.request.revert", json!({}));
+    assert_eq!(
+        run(&mut s, "note.query", json!({"length-min":200})).data["count"],
+        54
+    );
+}

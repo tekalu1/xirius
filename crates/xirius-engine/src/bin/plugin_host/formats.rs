@@ -124,6 +124,18 @@ impl Loaded {
         }
     }
 
+    pub fn param_units(&self) -> Vec<(u32, String)> {
+        match self {
+            Loaded::Vst3(p) => p
+                .params()
+                .into_iter()
+                .filter(|p| !p.units.trim().is_empty())
+                .map(|p| (p.id, p.units))
+                .collect(),
+            Loaded::Clap(_) => Vec::new(),
+        }
+    }
+
     /// The values each switch or list of choices takes, by parameter id (AUT-016).
     pub fn param_steps(&self) -> Vec<(u32, u32)> {
         match self {

@@ -462,6 +462,7 @@ struct PressedBindings {
 /// does not load the DLL again; a plugin in a host process keeps its link across builds.
 #[derive(Default)]
 pub struct PluginLoader {
+    pub(crate) offline_prime: Option<(PluginId, xirius_engine::sandbox::BlockTime)>,
     pressed: PressedBindings,
     building_pressed: Option<PressedBindings>,
     editor_contexts: Arc<Mutex<HashMap<PluginId, EditorContext>>>,
@@ -1206,6 +1207,13 @@ impl PluginLoader {
             server.open_editor_later(&link, &title, caption);
         }
         let mut processor = RemotePlugin::new(server, link, spec);
+        if let Some((id, time)) = self.offline_prime
+            && id == x.id
+            && is_vst3(x)
+            && !x.bypass
+        {
+            processor.offline_prime = Some(time);
+        }
         if let Some((revision, protected, basis)) = transfer {
             if let Some(basis) = basis {
                 processor.preserve_updates_from(basis, revision, protected);
@@ -1229,6 +1237,13 @@ impl PluginLoader {
             Some(Leaving::Remote(r)) => Some(r),
             None => self.remotes.get(&id),
         }
+    }
+
+    pub(crate) fn export_vst_present(&self, id: PluginId) -> bool {
+        self.fresh.contains(&id)
+            && self.remotes.get(&id).is_some_and(|r| {
+                is_vst3(&r.applied) && !r.applied.bypass && r.link.opening_error().is_none()
+            })
     }
 
     /// Warnings reported while host instances are opening.
@@ -1994,6 +2009,13 @@ impl PluginLoader {
         self.playing_remote(id)
             .and_then(|r| r.link.opened())
             .map(|o| o.params)
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn param_units(&self, id: PluginId) -> std::collections::HashMap<u32, String> {
+        self.playing_remote(id)
+            .and_then(|r| r.link.opened())
+            .map(|o| o.units.into_iter().collect())
             .unwrap_or_default()
     }
 
@@ -3004,6 +3026,7 @@ mod tests {
         let mut left = [0.0f32; 512];
         let mut right = [0.0f32; 512];
         let mut io = AudioIo {
+            transport: None,
             left: &mut left,
             right: &mut right,
             key: None,
@@ -3086,6 +3109,7 @@ mod tests {
         let mut right = [0.0f32; 16];
         p.process(
             &mut AudioIo {
+                transport: None,
                 left: &mut left,
                 right: &mut right,
                 key: None,
@@ -3158,6 +3182,7 @@ mod tests {
         let (mut left, mut right) = ([0.0f32; 16], [0.0f32; 16]);
         p.process(
             &mut AudioIo {
+                transport: None,
                 left: &mut left,
                 right: &mut right,
                 key: None,
@@ -3240,6 +3265,7 @@ mod tests {
             let (mut left, mut right) = ([0.0f32; 512], [0.0f32; 512]);
             p.process(
                 &mut AudioIo {
+                    transport: None,
                     left: &mut left,
                     right: &mut right,
                     key: None,
@@ -3372,6 +3398,7 @@ mod tests {
             let (mut left, mut right) = ([0.0f32; 16], [0.0f32; 16]);
             p.process(
                 &mut AudioIo {
+                    transport: None,
                     left: &mut left,
                     right: &mut right,
                     key: None,

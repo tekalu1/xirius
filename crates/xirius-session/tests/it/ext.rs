@@ -567,9 +567,10 @@ fn a_vst3_insert_sounds_in_the_export_and_keeps_its_state_through_save_and_open(
     );
     let params = report.data["parameters"].as_array().unwrap();
     assert!(
-        params
-            .iter()
-            .any(|v| v["plugin"] == pid && v["name"] == "Gain"),
+        params.iter().any(|v| v["plugin"] == pid
+            && v["name"] == "Gain"
+            && v["unit"] == "x"
+            && v["value_range"] == json!([0, 1])),
         "{params:?}"
     );
     assert!(

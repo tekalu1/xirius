@@ -147,6 +147,7 @@ fn demo_mix(gain: f32) -> MixSpec {
         master_inserts: Vec::new(),
         master_gain: gain,
         master_keys: Vec::new(),
+        clock: None,
     }
 }
 
@@ -218,6 +219,7 @@ fn sandbox_mix(a: &Args) -> Result<(MixSpec, Sandbox), BoxError> {
         master_inserts: Vec::new(),
         master_gain: a.gain,
         master_keys: Vec::new(),
+        clock: None,
     };
     Ok((mix, Sandbox { servers, links }))
 }
@@ -291,6 +293,7 @@ fn plugin_mix(a: &Args) -> Result<(MixSpec, Vec<Plugin>), BoxError> {
         master_inserts: Vec::new(),
         master_gain: a.gain,
         master_keys: Vec::new(),
+        clock: None,
     };
     Ok((mix, plugins))
 }

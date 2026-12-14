@@ -445,7 +445,10 @@ impl Processor for SplitProc {
             r.copy_from_slice(&io.right[..n]);
             let mut keys = b.keys.iter().peekable();
             for (at, p) in b.inserts.iter_mut().enumerate() {
-                let mut io = AudioIo::new(l, r);
+                let mut io = AudioIo {
+                    transport: io.transport,
+                    ..AudioIo::new(l, r)
+                };
                 if let Some(k) = keys.next_if(|k| k.insert == at) {
                     io.key = k.on.then(|| (&k.l[..n], &k.r[..n]));
                 }

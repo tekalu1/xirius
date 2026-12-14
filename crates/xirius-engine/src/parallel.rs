@@ -18,6 +18,7 @@ struct Work {
     len: usize,
     frames: usize,
     position: Option<u64>,
+    transport: Option<crate::sandbox::BlockTime>,
 }
 
 struct Worker {
@@ -96,7 +97,7 @@ impl TrackPool {
             let t = unsafe { &mut *work.tracks.add(i) };
             if let Some(t) = t {
                 assert_no_alloc::assert_no_alloc(|| {
-                    Plan::render_track(t, work.frames, work.position)
+                    Plan::render_track(t, work.frames, work.position, work.transport)
                 });
             }
         }
@@ -111,6 +112,7 @@ impl TrackPool {
         indices: &[usize],
         frames: usize,
         position: Option<u64>,
+        transport: Option<crate::sandbox::BlockTime>,
     ) {
         assert!(!self.failed, "a failed track pool cannot be reused");
         let width = indices.len().div_ceil(self.workers.len() + 1);
@@ -133,6 +135,7 @@ impl TrackPool {
                     len: width.min(indices.len() - begin),
                     frames,
                     position,
+                    transport,
                 });
             }
             worker.state.store(1, Ordering::Release);
@@ -149,6 +152,7 @@ impl TrackPool {
                 len: indices.len() - begin,
                 frames,
                 position,
+                transport,
             });
         }));
         let mut failed = false;

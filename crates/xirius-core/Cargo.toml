@@ -23,7 +23,7 @@ roxmltree = "0.21"
 serde = { version = "1", features = ["derive", "rc"] }
 # Numbers read back to the last bit, so a song opened again holds the values it saved
 # (ARC-050): the default parse can land one step off.
-serde_json = { version = "1", features = ["float_roundtrip"] }
+serde_json = { version = "1", features = ["float_roundtrip","raw_value"] }
 # The hash the AI's write over the song is checked by (AI-018).
 sha2 = "0.10"
 toml = "0.9"

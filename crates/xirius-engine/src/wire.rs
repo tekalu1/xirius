@@ -12,7 +12,7 @@ use xirius_vst3::{Caption, PluginState};
 
 /// The version of these messages and of the shared memory's layout together. Bump it with
 /// any change to either.
-pub const PROTOCOL: u32 = 18;
+pub const PROTOCOL: u32 = 19;
 /// Starts the encoded [`FromHost::Hello`], so a stray first message is not taken for one.
 const HELLO_MAGIC: u32 = u32::from_le_bytes(*b"XPHH");
 
@@ -208,6 +208,8 @@ pub struct Opened {
     pub latency: u32,
     /// Every parameter's id and title.
     pub params: Vec<(u32, String)>,
+    /// Display units supplied by the controller. Values sent to VST3 stay normalized.
+    pub units: Vec<(u32, String)>,
     /// The values each switch or list of choices takes, by parameter id (AUT-016); a
     /// parameter that glides is not in it.
     pub steps: Vec<(u32, u32)>,
@@ -650,6 +652,10 @@ impl FromHost {
                         for (id, title) in &r.params {
                             o.u32(*id).str(title);
                         }
+                        o.u32(r.units.len() as u32);
+                        for (id, unit) in &r.units {
+                            o.u32(*id).str(unit);
+                        }
                         o.u32(r.steps.len() as u32);
                         for (id, n) in &r.steps {
                             o.u32(*id).u32(*n);
@@ -810,6 +816,7 @@ impl FromHost {
                         name: i.str()?,
                         latency: i.u32()?,
                         params: i.list(|i| Ok((i.u32()?, i.str()?)))?,
+                        units: i.list(|i| Ok((i.u32()?, i.str()?)))?,
                         steps: i.list(|i| Ok((i.u32()?, i.u32()?)))?,
                         warnings: i.list(In::str)?,
                         note_names: i.list(|i| Ok((i.u8()?, i.str()?)))?,
@@ -1096,6 +1103,7 @@ mod tests {
                     name: "Gain".into(),
                     latency: 64,
                     params: vec![(1, "Gain".into()), (2, "Mode".into())],
+                    units: vec![(1, "dB".into())],
                     steps: vec![(2, 3)],
                     warnings: vec!["w".into()],
                     note_names: vec![(36, "Kick".into())],

@@ -1012,11 +1012,14 @@ fn session_commands() -> Vec<CommandDef> {
         session(
             "ai.request.accept",
             "AI の作業コピーを曲に取り込みます（1 つの操作になり、取り消せます）",
-            vec![ArgDef::choice(
-                "on_conflict",
-                &["reject", "replace"],
-                "作業コピーの作成後に曲が変更されていた場合の扱い（reject で中止、replace で置き換え）",
-            )],
+            vec![
+                ArgDef::text("revision", "試聴した作業コピーの版"),
+                ArgDef::choice(
+                    "on_conflict",
+                    &["reject", "replace"],
+                    "作業コピーの作成後に曲が変更されていた場合の扱い（reject で中止、replace で置き換え）",
+                ),
+            ],
             Risk::HumanOnly,
             true,
         ),
@@ -1032,6 +1035,7 @@ fn session_commands() -> Vec<CommandDef> {
             "複数のコマンドを 1 つの操作としてまとめて実行します（途中で失敗した場合はすべて取り消します）",
             vec![
                 ArgDef::objects("commands", "[{command, args}] の配列").req(),
+                ArgDef::text("revision", "一括実行前の曲の版"),
                 ArgDef::text("title", "履歴に表示するタイトル"),
             ],
             Risk::Write,

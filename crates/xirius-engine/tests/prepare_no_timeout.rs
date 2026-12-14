@@ -80,6 +80,7 @@ fn a_thirty_second_setup_can_be_cancelled_and_does_not_block_another_host() {
     let mut right = left;
     other.process(
         &mut AudioIo {
+            transport: None,
             left: &mut left,
             right: &mut right,
             key: None,

@@ -15,6 +15,8 @@ pub(crate) fn handles(name: &str) -> bool {
             "plugin.rescan" | "plugin.scan.status" | "browser.plugin.list" | "project.cleanup"
         ) || xirius_session::places::NAMES.contains(&name)
             || name.starts_with("ai.")
+            || name.starts_with("mix.preview.")
+            || name == "mix.listen"
             || xirius_session::track_preset::NAMES.contains(&name)
             || xirius_session::preset::NAMES.contains(&name)
             || xirius_session::xpreset::NAMES.contains(&name)
@@ -591,7 +593,6 @@ mod tests {
         "edit.nudge.left",
         "edit.nudge.right",
         "engine.stats",
-        "mix.listen",
         "plugin.collect",
         "plugin.reload",
         "plugin.stats",

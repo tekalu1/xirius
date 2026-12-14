@@ -105,6 +105,54 @@ fn local(bundle: &Path, params: &[(u32, f64)]) -> Vst3Processor {
 }
 
 #[test]
+fn vst_clock_reaches_the_plugin_across_stop_and_seek() {
+    let _records = CrashRecords::new();
+    let server = server();
+    let (mut remote, link) = remote(&server, fixture(), &[]);
+    remote.offline_prime = Some(xirius_engine::sandbox::BlockTime {
+        bpm: 176.,
+        numerator: 4,
+        denominator: 4,
+        ..Default::default()
+    });
+    remote.prepare(&setup(RenderMode::Offline));
+    assert_eq!(remote.error(), None);
+    assert_eq!(server.status(&link).wet_blocks, 1);
+    for (frame, quarters, bpm, playing) in [
+        (48000, 176. / 60., 176., 1),
+        (120000, 4.25, 150., 1),
+        (24000, 0.75, 90., 0),
+        (24000, 0.75, 90., 1),
+    ] {
+        let mut l = [-777.; 37];
+        let mut r = [0.; 37];
+        let mut io = xirius_engine::AudioIo::new(&mut l, &mut r);
+        io.transport = Some(xirius_engine::sandbox::BlockTime {
+            frame,
+            quarters,
+            bpm,
+            playing,
+            numerator: 3,
+            denominator: 4,
+            frames: 0,
+        });
+        remote.process(&mut io, &[]);
+        assert_eq!(
+            l[..6],
+            [
+                bpm as f32,
+                frame as f32,
+                quarters as f32,
+                3.,
+                4.,
+                playing as f32
+            ]
+        );
+    }
+    assert_eq!(server.status(&link).dry_blocks, 0);
+}
+
+#[test]
 fn automation_sent_before_a_block_matches_the_same_process() {
     let _records = CrashRecords::new();
     let bundle = fixture();
@@ -138,6 +186,7 @@ fn automation_sent_before_a_block_matches_the_same_process() {
         let mut r = l;
         remote.process(
             &mut xirius_engine::AudioIo {
+                transport: None,
                 left: &mut l,
                 right: &mut r,
                 key: None,
@@ -203,6 +252,7 @@ fn automation_keeps_its_offsets_inside_the_input_block() {
         let mut r = l;
         remote.process(
             &mut xirius_engine::AudioIo {
+                transport: None,
                 left: &mut l,
                 right: &mut r,
                 key: None,

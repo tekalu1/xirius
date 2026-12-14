@@ -69,7 +69,7 @@ impl Studio {
             // design-lint: allow(ui-blocking-io) PRJ-031: worker-only helper; UI callers submit/poll and never call this boundary directly.
             let name = if is_dir { (1..).map(|i| if i == 1 { base.into() } else { format!("{base} ({i})") }).find(|s| std::fs::symlink_metadata(file.join(s)).is_err()).unwrap_or_else(|| base.into()) } else { base.into() };
             let author = xirius_core::command::Author::Human;
-            let cx = ExtContext { project: &work, dir: dir.as_deref(), author: &author, registry: &registry, work_copy:false, lane:None, uses:0 };
+            let cx = ExtContext { project: &work, dir: dir.as_deref(), author: &author, registry: &registry, audition:None,work_copy:false, lane:None, uses:0 };
             let trash: xirius_session::cleanup::Trash = Arc::new(|_| Err("読み取り専用です".into()));
             let args = Args(serde_json::json!({"path":file, "name":file.file_name().unwrap_or_default().to_string_lossy()}).as_object().unwrap().clone());
             let rename = xirius_session::file_ops::run(&cx,"file.rename",&args,true,&trash).err().filter(|e| e.code != xirius_core::ErrorCode::NothingToDo);

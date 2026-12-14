@@ -31,6 +31,7 @@ fn a_timed_block_allocates_nothing_even_after_the_ring_wraps() {
         for _ in 0..2000 {
             p.process(
                 &mut AudioIo {
+                    transport: None,
                     left: &mut l,
                     right: &mut r,
                     key: None,
