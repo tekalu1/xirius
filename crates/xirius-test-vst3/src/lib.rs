@@ -619,6 +619,21 @@ impl IAudioProcessorTrait for Latency {
             if input.is_null() || output.is_null() {
                 return kResultOk;
             }
+            // An out-of-range marker asks this fixture to echo the host clock.
+            if data.numSamples >= 6 && **input == -777.0 && !data.processContext.is_null() {
+                use vst3::Steinberg::Vst::ProcessContext_::StatesAndFlags_::kPlaying;
+                let c = &*data.processContext;
+                let echo = [
+                    c.tempo as f32,
+                    c.projectTimeSamples as f32,
+                    c.projectTimeMusic as f32,
+                    c.timeSigNumerator as f32,
+                    c.timeSigDenominator as f32,
+                    (c.state & kPlaying as u32 != 0) as u8 as f32,
+                ];
+                std::ptr::copy_nonoverlapping(echo.as_ptr(), *output, echo.len());
+                return kResultOk;
+            }
             let delay = self.delay.load(Ordering::Relaxed) as usize;
             let buffers = &mut *self.buffers.get();
             let position = &mut *self.position.get();
@@ -671,6 +686,7 @@ impl IEditControllerTrait for Latency {
             };
             if index == 3 {
                 (*info).defaultNormalizedValue = 1.0;
+                (*info).units[0] = u16::from(b'x');
             }
             (*info).flags = 1;
             let title = match index {

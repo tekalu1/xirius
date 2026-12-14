@@ -42,6 +42,49 @@ use crate::synth::{Flavor, PlaceholderSynth, Silence};
 use crate::tempo::TempoMap;
 use crate::wav::WavCache;
 
+pub(crate) fn song_clock(
+    p: &Project,
+    tempo: TempoMap,
+    rate: u32,
+) -> xirius_engine::mixer::SongClock {
+    let meters = p.time_map();
+    Arc::new(move |frame, playing| {
+        let tick = tempo.tick_at_f(frame as f64 / f64::from(rate));
+        let whole = tick.floor() as i64;
+        let meter = meters.meter_at(meters.to_bbt(whole).0);
+        xirius_engine::sandbox::BlockTime {
+            frame,
+            playing: playing.into(),
+            quarters: tick / f64::from(tempo.ppq()),
+            bpm: tempo.bpm_at(whole),
+            numerator: meter.num as i32,
+            denominator: meter.den as i32,
+            frames: 0,
+        }
+    })
+}
+
+#[test]
+fn vst_song_clock_follows_seeks_and_tempo_changes() {
+    let mut p = Project::new("clock");
+    p.tempo[0].bpm = 90.;
+    let mut next = p.tempo[0].clone();
+    next.tick = 3 * i64::from(p.ppq);
+    next.bpm = 150.;
+    p.tempo.push(next);
+    p.timesig[0].num = 3;
+    let clock = song_clock(&p, TempoMap::from_project(&p), 48000);
+    let t = clock(120000, true);
+    assert_eq!(
+        (t.frame, t.playing, t.bpm, t.numerator),
+        (120000, 1, 150., 3)
+    );
+    assert!((t.quarters - 4.25).abs() < 1e-8);
+    let t = clock(24000, false);
+    assert_eq!((t.frame, t.playing, t.bpm), (24000, 0, 90.));
+    assert!((t.quarters - 0.75).abs() < 1e-8);
+}
+
 /// The controller number the engine and VST3 use for a lane.
 fn control_number(kind: CtrlKind) -> u8 {
     match kind {
@@ -623,6 +666,7 @@ impl Builder {
         }
         Built {
             spec: MixSpec {
+                clock: Some(song_clock(p, tmap.clone(), self.rate)),
                 tracks,
                 buses,
                 master_inserts,

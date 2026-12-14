@@ -9325,3 +9325,21 @@ status = "done"
 tests = [
     "xirius-ui context::placement::every_row::every_target_of_the_table_is_opened_here_or_says_why_and_its_menus_are_as_written",
 ]
+
+[[item]]
+id = "AI-040"
+title = "作業コピーで編曲を試し、原曲と同じ区間で聴き比べる"
+area = "AI"
+phase = "v1.1"
+source = "作業コピーでの試聴と楽器をまたぐ編集"
+after = ["AI-039"]
+done_when = "版を照合して複数トラックの音符を選択・変更し、原曲と案の音声・計測・譜面を比較できる。外部音源の対応と無音を確認し、対応する内部譜面の一音を編集して保存できる"
+status = "done"
+tests = [
+    "xirius-core::it ai_work::vst3_batch_rejects_out_of_range_without_partial_edits",
+    "xirius-core commands::synthv::tests::score_batch_preserves_streams_and_resets_pronunciation",
+    "xirius-session::it listen::audition_revise_review_and_save",
+    "xirius-session::it listen::across_tracks_reject_stale_and_discard",
+    "xirius-cli::it mcp_session::compare_draft_through_mcp",
+    "xirius-ui palette_args::tests::review_draft_from_the_command_palette",
+]

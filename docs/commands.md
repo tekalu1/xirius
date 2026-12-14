@@ -35,6 +35,7 @@ AI が編集中のものと、AI が編集してユーザーが未確認のも�
 | `commands` | 必須 | `{"items":{"type":"object"},"type":"array"}` | [{command, args}] の配列 |
 | `dry_run` | — | `{"type":"boolean"}` | 曲は変更せず、変更内容だけを返します |
 | `request_key` | — | `{"type":"string"}` | 再送時にも同じ操作キーを使います |
+| `revision` | — | `{"type":"string"}` | 一括実行前の曲の版 |
 | `title` | — | `{"type":"string"}` | 履歴に表示するタイトル |
 | `wait_ms` | — | `{"maximum":30000,"minimum":0,"type":"integer"}` | 結果を待つ時間。0 は受付後すぐに返します |
 
@@ -128,6 +129,7 @@ AI の作業コピーを曲に取り込みます（1 つの操作になり、取
 | `dry_run` | — | `{"type":"boolean"}` | 曲は変更せず、変更内容だけを返します |
 | `on_conflict` | — | `{"enum":["reject","replace"],"type":"string"}` | 作業コピーの作成後に曲が変更されていた場合の扱い（reject で中止、replace で置き換え） |
 | `request_key` | — | `{"type":"string"}` | 再送時にも同じ操作キーを使います |
+| `revision` | — | `{"type":"string"}` | 試聴した作業コピーの版 |
 | `wait_ms` | — | `{"maximum":30000,"minimum":0,"type":"integer"}` | 結果を待つ時間。0 は受付後すぐに返します |
 
 ## `ai.request.begin`
@@ -3844,11 +3846,69 @@ MIDI 学習
 
 | 引数 | 必須 | 型・範囲・既定値 | 内容 |
 |---|---|---|---|
+| `audio` | — | `{"type":"boolean"}` | WAV を base64 で返す |
 | `bands` | — | `{"default":"octave","enum":["octave","third"],"type":"string"}` | スペクトルの帯域（octave = オクターブ 10 帯域、third = 1/3 オクターブ 30 帯域） |
 | `bar-spectrum` | — | `{"type":"boolean"}` | 各小節の重心（Hz）と 20–150、150–2000、2000 Hz 以上のエネルギー比（%）も返します |
+| `base` | — | `{"type":"string"}` | 比較する原曲の版 |
+| `compare` | — | `{"type":"boolean"}` | 作業開始時の原曲と作業コピーを同じ範囲で比較 |
+| `expect` | — | `{"type":"boolean"}` | 無音なら警告 |
 | `param-search` | — | `{"type":"string"}` | 試聴に使った外部プラグインのパラメーターを名前の一部で検索します。例: cutoff。plugin.param.set で使える名前と番号を返します |
 | `range` | — | `{"default":"song","type":"string"}` | 解析する範囲（song = 曲の先頭から最後のクリップの終わりまで、loop = ループ範囲、section:名前または id（カンマ区切りで複数）、3.1.0..5.1.0 のような位置の範囲） |
+| `revision` | — | `{"type":"string"}` | 測定対象の版（比較時は案） |
+| `svg` | — | `{"type":"boolean"}` | 譜面と波形を SVG で返す |
+| `timeout` | — | `{"maximum":600.0,"minimum":1.0,"type":"integer"}` | 試聴の制限時間（秒） |
 | `track` | — | `{"type":"string"}` | 解析するトラックまたはバス（省略時はマスター）（track の ID） |
+| `tracks` | — | `{"items":{"type":"string"},"type":"array"}` | 個別に測るトラックの ID（track の ID のリスト） |
+
+## `mix.preview.base`
+
+AI 比較：原曲を試聴
+
+比較した原曲を再生
+
+事前条件: ユーザーのみ。指定した ID が存在し、引数が次の型・範囲に一致すること。
+
+履歴: 実行結果の step で確認。アイコン: `prompt`。
+
+| 引数 | 必須 | 型・範囲・既定値 | 内容 |
+|---|---|---|---|
+| `dry_run` | — | `{"type":"boolean"}` | 曲は変更せず、変更内容だけを返します |
+| `output` | — | `{"type":"string"}` | 出力 device / silent / none |
+| `request_key` | — | `{"type":"string"}` | 再送時にも同じ操作キーを使います |
+| `wait_ms` | — | `{"maximum":30000,"minimum":0,"type":"integer"}` | 結果を待つ時間。0 は受付後すぐに返します |
+
+## `mix.preview.draft`
+
+AI 比較：作業コピーを試聴
+
+比較した作業コピーを再生
+
+事前条件: ユーザーのみ。指定した ID が存在し、引数が次の型・範囲に一致すること。
+
+履歴: 実行結果の step で確認。アイコン: `prompt`。
+
+| 引数 | 必須 | 型・範囲・既定値 | 内容 |
+|---|---|---|---|
+| `dry_run` | — | `{"type":"boolean"}` | 曲は変更せず、変更内容だけを返します |
+| `output` | — | `{"type":"string"}` | 出力 device / silent / none |
+| `request_key` | — | `{"type":"string"}` | 再送時にも同じ操作キーを使います |
+| `wait_ms` | — | `{"maximum":30000,"minimum":0,"type":"integer"}` | 結果を待つ時間。0 は受付後すぐに返します |
+
+## `mix.preview.stop`
+
+AI 比較：試聴を停止
+
+比較試聴を停止
+
+事前条件: ユーザーのみ。指定した ID が存在し、引数が次の型・範囲に一致すること。
+
+履歴: 実行結果の step で確認。アイコン: `prompt`。
+
+| 引数 | 必須 | 型・範囲・既定値 | 内容 |
+|---|---|---|---|
+| `dry_run` | — | `{"type":"boolean"}` | 曲は変更せず、変更内容だけを返します |
+| `request_key` | — | `{"type":"string"}` | 再送時にも同じ操作キーを使います |
+| `wait_ms` | — | `{"maximum":30000,"minimum":0,"type":"integer"}` | 結果を待つ時間。0 は受付後すぐに返します |
 
 ## `mixer.bank`
 
@@ -4030,6 +4090,36 @@ MIDI 学習
 | `pitch` | 必須 | `{"maximum":127.0,"minimum":0.0,"oneOf":[{"type":"integer"},{"type":"string"}]}` | ピッチ（音名か MIDI ノート番号。C3 = 60）（ノート番号 0〜127 または音名（C3 = 60、例: F#2）） |
 | `request_key` | — | `{"type":"string"}` | 再送時にも同じ操作キーを使います |
 | `velocity` | — | `{"default":100,"maximum":127.0,"minimum":1.0,"type":"integer"}` | ベロシティ 1〜127 |
+| `wait_ms` | — | `{"maximum":30000,"minimum":0,"type":"integer"}` | 結果を待つ時間。0 は受付後すぐに返します |
+
+## `note.apply`
+
+条件でノートを変更
+
+条件に合う音をまとめて変更
+
+事前条件: AI の権限が編集以上（読み取りではプレビューのみ）。指定した ID が存在し、引数が次の型・範囲に一致すること。
+
+履歴: 1 操作で取り消し可能。アイコン: `roll`。
+
+| 引数 | 必須 | 型・範囲・既定値 | 内容 |
+|---|---|---|---|
+| `compact` | — | `{"type":"boolean"}` | 対象 ID と除外理由別の件数を返す |
+| `details` | — | `{"type":"boolean"}` | 除外した各音の ID と理由も返す |
+| `dry_run` | — | `{"type":"boolean"}` | 曲は変更せず、変更内容だけを返します |
+| `length` | — | `{"maximum":2147483647.0,"minimum":1.0,"type":"integer"}` | 新しい長さ（tick） |
+| `length-by` | — | `{"maximum":1000000000.0,"minimum":-1000000000.0,"type":"integer"}` | 長さの加減（tick） |
+| `length-max` | — | `{"maximum":2147483647.0,"minimum":1.0,"type":"integer"}` | 最長 tick |
+| `length-min` | — | `{"maximum":2147483647.0,"minimum":1.0,"type":"integer"}` | 最短 tick |
+| `overlap` | — | `{"type":"boolean"}` | 区間内で始まる音に加えて前から続く音も対象 |
+| `pitch-max` | — | `{"maximum":127.0,"minimum":0.0,"type":"integer"}` | 最高音 |
+| `pitch-min` | — | `{"maximum":127.0,"minimum":0.0,"type":"integer"}` | 最低音 |
+| `range` | — | `{"type":"string"}` | 開始..終了、loop または section:名前 |
+| `request_key` | — | `{"type":"string"}` | 再送時にも同じ操作キーを使います |
+| `revision` | 必須 | `{"type":"string"}` | 取得した曲の版 |
+| `tracks` | — | `{"items":{"type":"string"},"type":"array"}` | 対象トラックの ID（track の ID のリスト） |
+| `transpose` | — | `{"maximum":127.0,"minimum":-127.0,"type":"integer"}` | 半音数 |
+| `velocity` | — | `{"maximum":127.0,"minimum":1.0,"type":"integer"}` | 新しい強さ |
 | `wait_ms` | — | `{"maximum":30000,"minimum":0,"type":"integer"}` | 結果を待つ時間。0 は受付後すぐに返します |
 
 ## `note.delete`
@@ -4220,6 +4310,29 @@ MIDI 学習
 | `tuplet` | — | `{"maximum":7.0,"minimum":1.0,"type":"integer"}` | 連符（3・5・7。グリッドの 2 つ・4 つ分に n 個） |
 | `velocity` | — | `{"maximum":100.0,"minimum":0.0,"type":"integer"}` | グルーヴのベロシティに揃える強さ % |
 | `wait_ms` | — | `{"maximum":30000,"minimum":0,"type":"integer"}` | 結果を待つ時間。0 は受付後すぐに返します |
+
+## `note.query`
+
+条件でノートを確認
+
+条件で音符と除外理由を取得
+
+事前条件: AI の権限が読み取り以上。指定した ID が存在し、引数が次の型・範囲に一致すること。
+
+履歴: 記録なし。アイコン: `roll`。
+
+| 引数 | 必須 | 型・範囲・既定値 | 内容 |
+|---|---|---|---|
+| `compact` | — | `{"type":"boolean"}` | 対象 ID と除外理由別の件数を返す |
+| `details` | — | `{"type":"boolean"}` | 除外した各音の ID と理由も返す |
+| `length-max` | — | `{"maximum":2147483647.0,"minimum":1.0,"type":"integer"}` | 最長 tick |
+| `length-min` | — | `{"maximum":2147483647.0,"minimum":1.0,"type":"integer"}` | 最短 tick |
+| `overlap` | — | `{"type":"boolean"}` | 区間内で始まる音に加えて前から続く音も対象 |
+| `pitch-max` | — | `{"maximum":127.0,"minimum":0.0,"type":"integer"}` | 最高音 |
+| `pitch-min` | — | `{"maximum":127.0,"minimum":0.0,"type":"integer"}` | 最低音 |
+| `range` | — | `{"type":"string"}` | 開始..終了、loop または section:名前 |
+| `revision` | — | `{"type":"string"}` | 取得した曲の版 |
+| `tracks` | — | `{"items":{"type":"string"},"type":"array"}` | 対象トラックの ID（track の ID のリスト） |
 
 ## `note.resize`
 
@@ -4449,6 +4562,7 @@ MIDI 学習
 |---|---|---|---|
 | `id` | 必須 | `{"type":"string"}` | 結果 ID |
 | `page` | — | `{"default":0,"maximum":1000000.0,"minimum":0.0,"type":"integer"}` | ページ（0 から） |
+| `page-chars` | — | `{"maximum":4194304.0,"minimum":4096.0,"type":"integer"}` | 1 ページの文字数（既定 4096、最大 4194304） |
 
 ## `ops.hello`
 
@@ -4594,6 +4708,20 @@ EQ の窓のアナライザーに出すものを選びます（off・input・out
 | `on` | — | `{"type":"boolean"}` | オン（省略時は現在の状態を切り替え） |
 | `request_key` | — | `{"type":"string"}` | 再送時にも同じ操作キーを使います |
 | `wait_ms` | — | `{"maximum":30000,"minimum":0,"type":"integer"}` | 結果を待つ時間。0 は受付後すぐに返します |
+
+## `plugin.capabilities`
+
+音源の対応機能
+
+音源の設定と内部譜面の対応
+
+事前条件: AI の権限が読み取り以上。指定した ID が存在し、引数が次の型・範囲に一致すること。
+
+履歴: 記録なし。アイコン: `prompt`。
+
+| 引数 | 必須 | 型・範囲・既定値 | 内容 |
+|---|---|---|---|
+| `revision` | — | `{"type":"string"}` | 取得した曲の版 |
 
 ## `plugin.collect`
 
@@ -5301,6 +5429,46 @@ Key
 
 | 引数 | 必須 | 型・範囲・既定値 | 内容 |
 |---|---|---|---|
+
+## `plugin.score.list`
+
+音源の内部譜面
+
+内部譜面を取得
+
+事前条件: AI の権限が読み取り以上。指定した ID が存在し、引数が次の型・範囲に一致すること。
+
+履歴: 記録なし。アイコン: `prompt`。
+
+| 引数 | 必須 | 型・範囲・既定値 | 内容 |
+|---|---|---|---|
+| `id` | 必須 | `{"type":"string"}` | 音源（plugin の ID） |
+| `revision` | — | `{"type":"string"}` | 取得した曲の版 |
+
+## `plugin.score.set`
+
+音源の内部譜面を編集
+
+内部譜面の一音を変更
+
+事前条件: AI の権限が編集以上（読み取りではプレビューのみ）。指定した ID が存在し、引数が次の型・範囲に一致すること。
+
+履歴: 1 操作で取り消し可能。アイコン: `prompt`。
+
+| 引数 | 必須 | 型・範囲・既定値 | 内容 |
+|---|---|---|---|
+| `dry_run` | — | `{"type":"boolean"}` | 曲は変更せず、変更内容だけを返します |
+| `duration` | — | `{"maximum":9000000000000000.0,"minimum":1.0,"type":"integer"}` | 長さ（四分音符 = 705600000） |
+| `follow` | — | `{"type":"boolean"}` | 音符の時刻に合わせて曲線を移動 |
+| `id` | 必須 | `{"type":"string"}` | 音源（plugin の ID） |
+| `index` | — | `{"maximum":2147483647.0,"minimum":0.0,"type":"integer"}` | 0 からの番号 |
+| `lyrics` | — | `{"type":"string"}` | 歌詞 |
+| `notes` | — | `{"items":{"type":"object"},"type":"array"}` | [{index,onset?,duration?,lyrics?,pitch?}] の一括変更 |
+| `onset` | — | `{"maximum":9000000000000000.0,"minimum":0.0,"type":"integer"}` | 位置（四分音符 = 705600000） |
+| `pitch` | — | `{"maximum":127.0,"minimum":0.0,"type":"integer"}` | 音高 |
+| `request_key` | — | `{"type":"string"}` | 再送時にも同じ操作キーを使います |
+| `revision` | 必須 | `{"type":"string"}` | 取得した曲の版 |
+| `wait_ms` | — | `{"maximum":30000,"minimum":0,"type":"integer"}` | 結果を待つ時間。0 は受付後すぐに返します |
 
 ## `plugin.sidechain.add`
 

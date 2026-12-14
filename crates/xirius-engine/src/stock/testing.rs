@@ -67,6 +67,7 @@ pub fn render_keyed(
                 }),
         );
         let mut io = AudioIo {
+            transport: None,
             left: &mut l[at..at + n],
             right: &mut r[at..at + n],
             key: key.map(|(kl, kr)| (&kl[at..at + n], &kr[at..at + n])),

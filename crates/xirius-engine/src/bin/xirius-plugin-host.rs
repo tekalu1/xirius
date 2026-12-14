@@ -73,6 +73,33 @@ mod relay_tests {
     use super::*;
     use xirius_engine::plugin_updates::{Stamp, UpdateGate};
 
+    #[cfg(windows)]
+    #[test]
+    fn headless_owner_dispatches_timer_callbacks() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{KillTimer, SetTimer};
+        static FIRED: AtomicBool = AtomicBool::new(false);
+        unsafe extern "system" fn tick(
+            _: windows_sys::Win32::Foundation::HWND,
+            _: u32,
+            _: usize,
+            _: u32,
+        ) {
+            FIRED.store(true, Ordering::Release);
+        }
+        // SAFETY: a thread timer with a static callback; removed on this thread.
+        let id = unsafe { SetTimer(std::ptr::null_mut(), 0, 10, Some(tick)) };
+        assert_ne!(id, 0);
+        let start = Instant::now();
+        while !FIRED.load(Ordering::Acquire) && start.elapsed() < Duration::from_secs(2) {
+            std::thread::sleep(Duration::from_millis(5));
+            xirius_vst3::owner::pump_plugin_messages();
+        }
+        unsafe {
+            KillTimer(std::ptr::null_mut(), id);
+        }
+        assert!(FIRED.load(Ordering::Acquire));
+    }
+
     #[test]
     fn consecutive_relays_leave_an_unreported_real_sdk_edit_intact() {
         xirius_test_clap::fixture_marker();
@@ -879,6 +906,11 @@ impl Host {
                 .set_state(state)
                 .map_err(|e| format!("状態を復元できません: {e}"))?;
         }
+        // Some plugins post work to a hidden window while restoring state.
+        #[cfg(windows)]
+        if rings.header().offline != 0 && matches!(plugin, Loaded::Vst3(_)) {
+            xirius_vst3::owner::pump_plugin_messages();
+        }
         if trace {
             eprintln!("plugin setup: state end in {:?}", started.elapsed());
         }
@@ -903,6 +935,10 @@ impl Host {
         )?;
         if trace {
             eprintln!("plugin setup: audio end in {:?}", started.elapsed());
+        }
+        #[cfg(windows)]
+        if offline && matches!(plugin, Loaded::Vst3(_)) {
+            xirius_vst3::owner::pump_plugin_messages();
         }
         // Setting up is not the user's editing.
         plugin.take_gestures();
@@ -952,6 +988,7 @@ impl Host {
             name,
             latency,
             params: plugin.params(),
+            units: plugin.param_units(),
             steps: plugin.param_steps(),
             warnings,
             note_names: note_names.clone(),
@@ -1095,9 +1132,26 @@ impl Host {
             .values()
             .filter(|i| i.editor.is_some())
             .count();
-        let Some(inst) = self.instances.values_mut().find(|i| i.editor.is_some()) else {
+        if open == 0 {
+            // No visible editor during export. Keep the owner thread responsive
+            // while the audio thread is in process() or the engine is waiting.
+            #[cfg(windows)]
+            if self
+                .instances
+                .values()
+                .any(|i| matches!(i.plugin, Loaded::Vst3(_)))
+            {
+                let _in = (self.instances.len() == 1)
+                    .then(|| self.instances.values().next().unwrap().enter());
+                xirius_vst3::owner::pump_plugin_messages();
+            }
             return false;
-        };
+        }
+        let inst = self
+            .instances
+            .values_mut()
+            .find(|i| i.editor.is_some())
+            .unwrap();
         // Pumping runs every editor's window; a crash in it is one plugin's only when one is open.
         let _in = (open == 1).then(|| inst.enter());
         if let Some(e) = inst.editor.as_mut() {
@@ -1159,6 +1213,25 @@ fn run_audio(
             let n = (h.in_write.load(Ordering::Acquire) - read).min(max_block as u64) as usize;
             if n == 0 || stop.load(Ordering::Acquire) {
                 break;
+            }
+            // SAFETY: in_write published the metadata with the input samples.
+            let time = unsafe { rings.read_time(read) };
+            // A buffered host may see several short blocks, including a seek.
+            let n = n.min(time.frames as usize);
+            if n == 0 {
+                return audio;
+            }
+            if let Audio::Vst3(a) = &mut audio
+                && time.bpm > 0.0
+            {
+                a.set_song_time(
+                    time.playing != 0,
+                    time.frame as i64,
+                    time.quarters,
+                    time.bpm,
+                    time.numerator,
+                    time.denominator,
+                );
             }
             // SAFETY: we are the only reader of the in ring; the engine published the frames.
             unsafe { rings.read(Ring::In, read, &mut l[..n], &mut r[..n]) };

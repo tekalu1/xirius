@@ -1231,6 +1231,7 @@ impl Session {
             dir: self.store.as_ref().map(|s| s.dir.as_path()),
             author,
             registry: &self.registry,
+            audition: None,
             work_copy: self.draft_project().is_some(),
             lane: self.lane.as_ref().map(|l| l.k),
             uses: self.uses.id(),
@@ -1260,6 +1261,7 @@ impl Session {
             dir: self.store.as_ref().map(|s| s.dir.as_path()),
             author: &opts.author,
             registry: &self.registry,
+            audition: self.audition_pair(),
             work_copy: self.draft_project().is_some(),
             lane: self.lane.as_ref().map(|l| l.k),
             uses: self.uses.id(),
@@ -1279,6 +1281,9 @@ impl Session {
             self.group = Some(0);
         }
         let mut result = RunResult::new(def.name, out?, ChangeSet::default());
+        if !dry && def.name == "mix.listen" && args.flag("compare") {
+            self.mark_audition();
+        }
         // What the run left for the song (the takes of a recording) goes in as edits of the
         // table, each a step of the history, reported under this command's name.
         for (name, raw) in edits {

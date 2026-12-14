@@ -577,8 +577,11 @@ impl Gateway {
                 if command == "ops.receipt" {
                     self.receipts.get(id)
                 } else {
-                    self.results
-                        .get_result(id, args.opt_i64("page").unwrap_or(0) as usize)
+                    self.results.chunk(
+                        id,
+                        args.opt_i64("page").unwrap_or(0) as usize,
+                        args.opt_i64("page-chars").unwrap_or(4096) as usize,
+                    )
                 }
             });
             return Ok(match result {

@@ -397,6 +397,7 @@ mod tests {
         for _ in 0..5 {
             p.process(
                 &mut AudioIo {
+                    transport: None,
                     left: &mut l,
                     right: &mut r,
                     key: None,
@@ -433,6 +434,7 @@ mod tests {
         for _ in 0..4 {
             p.process(
                 &mut AudioIo {
+                    transport: None,
                     left: &mut l,
                     right: &mut r,
                     key: None,

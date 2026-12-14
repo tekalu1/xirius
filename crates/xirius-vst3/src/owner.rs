@@ -416,7 +416,7 @@ impl Controller {
                             }
                         }
                     }
-                    pump();
+                    pump_plugin_messages();
                     if disconnected && returning.ready() {
                         break;
                     }
@@ -648,7 +648,9 @@ impl Drop for Apartment {
     }
 }
 
-fn pump() {
+/// Dispatch a bounded batch of hidden-window and timer messages on a dedicated
+/// plugin owner thread. Never call this from an audio callback or the DAW UI.
+pub fn pump_plugin_messages() {
     #[cfg(windows)]
     // SAFETY: drains only the calling owner thread's messages, including hidden
     // windows and thread timers; no GPUI windows are dispatched here.

@@ -151,6 +151,7 @@ mod tests {
         };
         p.process(
             &mut AudioIo {
+                transport: None,
                 left: &mut l,
                 right: &mut r,
                 key: None,

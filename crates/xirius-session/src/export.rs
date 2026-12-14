@@ -170,6 +170,7 @@ pub struct Options {
 /// stems of four tracks have four times the frames of the song.
 #[derive(Debug, Default)]
 pub struct Progress {
+    audition: Option<(xirius_core::running::Ticket, std::time::Instant)>,
     done: AtomicU64,
     total: AtomicU64,
     cancel: AtomicBool,
@@ -244,7 +245,29 @@ impl Progress {
         self.cancel.store(true, Ordering::Relaxed);
     }
 
+    pub(crate) fn audition(seconds: u64) -> Self {
+        Self {
+            audition: Some((
+                xirius_core::running::start("mix.listen", None),
+                std::time::Instant::now() + std::time::Duration::from_secs(seconds),
+            )),
+            ..Self::default()
+        }
+    }
+    pub(crate) fn timed_out(&self) -> bool {
+        self.audition
+            .as_ref()
+            .is_some_and(|(_, end)| std::time::Instant::now() >= *end)
+    }
     pub fn cancelled(&self) -> bool {
+        if self.timed_out()
+            || self
+                .audition
+                .as_ref()
+                .is_some_and(|(job, _)| job.cancelled())
+        {
+            return true;
+        }
         self.cancel.load(Ordering::Relaxed)
     }
 
@@ -508,6 +531,37 @@ pub fn render(
     render_with(builder, p, select, from, to, tail, None)
 }
 
+// Local opt-in for asynchronous instruments. One grace period per render, after
+// state restoration and activation. No sleep in a device callback or in the host.
+fn vst_wait(setting: &str) -> Option<(xirius_core::id::PluginId, std::time::Duration)> {
+    let (id, seconds) = setting.split_once('=')?;
+    let seconds = seconds.parse::<u64>().ok()?;
+    if !(1..=120).contains(&seconds) {
+        return None;
+    }
+    Some((id.parse().ok()?, std::time::Duration::from_secs(seconds)))
+}
+
+#[test]
+fn audition_timeout_and_user_cancel_are_distinct() {
+    let expired = Progress::audition(0);
+    assert!(expired.cancelled() && expired.timed_out());
+    let live = Progress::audition(60);
+    let id = live.audition.as_ref().unwrap().0.id();
+    assert!(!live.cancelled());
+    assert_eq!(xirius_core::running::cancel(Some(id)).len(), 1);
+    assert!(live.cancelled() && !live.timed_out());
+}
+
+#[test]
+fn vst_wait_is_bounded_and_requires_an_instance() {
+    for setting in ["", "trk_6=2", "plg_7=0", "plg_7=121", "plg_7=bad"] {
+        assert_eq!(vst_wait(setting), None);
+    }
+    let (id, wait) = vst_wait("plg_7=15").unwrap();
+    assert_eq!((id.0, wait.as_secs()), (7, 15));
+}
+
 /// [`render`], counting into `progress` and stopping when it is cancelled.
 pub fn render_with(
     builder: &mut Builder,
@@ -524,13 +578,33 @@ pub fn render_with(
     let rate = f64::from(builder.rate());
     let automated = automation::has_lanes(p);
     let heard_at = |frame: u64| automation::song_at(p, tmap.tick_of_frame(frame, rate) as f64);
+    let selected = std::env::var("XIRIUS_VST3_WAIT")
+        .ok()
+        .and_then(|s| vst_wait(&s));
+    builder.plugins_mut().offline_prime = selected.map(|(id, _)| {
+        (
+            id,
+            crate::build::song_clock(p, tmap.clone(), builder.rate())(from, false),
+        )
+    });
     let mut built = builder.build(&heard_at(from), select);
+    builder.plugins_mut().offline_prime = None;
     builder.plugins_mut().built_offline();
     let (graph, mut mix) = (built.graph, built.mix);
     let block = if automated { AUTOMATION_BLOCK } else { BLOCK };
     let plan = Plan::build(built.spec, setup(builder.rate(), RenderMode::Offline), None)
         .map_err(|e| ExportError(e.to_string()))?;
     built.warnings.extend(builder.plugins().opening_warnings());
+    let active = selected.filter(|(id, _)| builder.plugins().export_vst_present(*id));
+    if let Some((_, wait)) = active {
+        let start = std::time::Instant::now();
+        while let Some(left) = wait.checked_sub(start.elapsed()) {
+            if progress.is_some_and(Progress::cancelled) {
+                return err(CANCELLED);
+            }
+            std::thread::sleep(left.min(std::time::Duration::from_millis(25)));
+        }
+    }
     let timing = crate::automation_timing::Timing::new(p, &graph, &plan.shape(), builder.plugins())
         .with_start(from);
     // The plan's output is late by its delay compensation: those first frames are dropped.
@@ -557,7 +631,18 @@ pub fn render_with(
     let mut buf = vec![0.0f32; block * 2];
     let mut skipped = 0;
     let mut params = automation::ParamFollow::default();
+    let pace = active.is_some() && std::env::var("XIRIUS_VST3_PACE").as_deref() == Ok("1");
+    let started = std::time::Instant::now();
     while left.len() < total {
+        if pace {
+            let target = std::time::Duration::from_secs_f64((left.len() + skipped) as f64 / rate);
+            while let Some(left) = target.checked_sub(started.elapsed()) {
+                if progress.is_some_and(Progress::cancelled) {
+                    return err(CANCELLED);
+                }
+                std::thread::sleep(left.min(std::time::Duration::from_millis(10)));
+            }
+        }
         if progress.is_some_and(Progress::cancelled) {
             return err(CANCELLED);
         }
@@ -591,6 +676,18 @@ pub fn render_with(
         control.poll(|_| {});
         if let Some(pr) = progress {
             pr.add((n - drop) as u64);
+        }
+    }
+    for (id, name, status) in builder.plugins().statuses() {
+        if status.misses > 0 || status.timeouts > 0 || status.crashed {
+            built.warnings.push(format!(
+                "{id} {name}: host misses={}, timeouts={}, crashed={}, wet={}, dry={}",
+                status.misses,
+                status.timeouts,
+                status.crashed,
+                status.wet_blocks,
+                status.dry_blocks
+            ));
         }
     }
     Ok(Rendered {

@@ -14,6 +14,14 @@ fn gateway_pages_can_be_fetched_through_the_generated_tool() {
         .unwrap();
     assert!(!error);
     let id = summary["result_id"].as_str().unwrap();
+    let (large, error) = gateway
+        .call(
+            "ops_get-result",
+            json!({"id":id,"page-chars":4194304}).as_object().unwrap(),
+        )
+        .unwrap();
+    assert!(!error);
+    assert_eq!(large["pages"], 1);
     let mut text = String::new();
     for page in 0..summary["pages"].as_u64().unwrap() {
         let (result, error) = gateway
@@ -25,6 +33,7 @@ fn gateway_pages_can_be_fetched_through_the_generated_tool() {
         assert!(!error);
         text.push_str(result["text"].as_str().unwrap());
     }
+    assert_eq!(large["text"], text);
     assert_eq!(
         serde_json::from_str::<serde_json::Value>(&text).unwrap()["ok"],
         true
@@ -67,4 +76,22 @@ fn summary_keeps_decision_error_and_preview_flags() {
     assert_eq!(summary["dry_run"], true);
     assert_eq!(summary["error"]["code"], "denied");
     assert_eq!(summary["data"]["state"], "pending");
+}
+
+#[test]
+fn selection_summary_is_enough_to_apply() {
+    let store = Results::default();
+    let data = json!({"revision":"before","result_revision":"after","count":54,"changed":54,"excluded":{"range":10000},"changes":"a".repeat(12000)});
+    let result = store.store("notes", json!({"data":data}));
+    for k in [
+        "revision",
+        "result_revision",
+        "count",
+        "changed",
+        "excluded",
+    ] {
+        assert_eq!(result["summary"][k], data[k]);
+        assert_eq!(result["data"][k], data[k]);
+    }
+    assert!(result["data"].get("changes").is_none());
 }

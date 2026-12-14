@@ -29,6 +29,7 @@ pub struct ExtContext<'a> {
     pub registry: &'a Arc<Registry>,
     /// An AI's work copy is open; its states live only in memory (`project.cleanup` waits).
     pub work_copy: bool,
+    pub audition: Option<(&'a Arc<Project>, &'a Arc<Project>)>,
     /// The history lane the session holds in its song folder (PRJ-023): with
     /// [`others_open`](crate::session::others_open), whether another process has the song open.
     pub lane: Option<u32>,

@@ -669,10 +669,11 @@ impl AudioEngine {
                 if let Some(c) = &mut self.capture {
                     c.segment(done, seg, at);
                 }
-                self.plan.process_at(
+                self.plan.process_segment(
                     &mut self.left[done..done + seg],
                     &mut self.right[done..done + seg],
                     at,
+                    self.transport.pos,
                 );
                 // Messages are timed from the start of the device block.
                 let at_frame = chunk_index * max_block + done;

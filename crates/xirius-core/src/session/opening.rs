@@ -701,6 +701,7 @@ impl OpenJob {
                             dir: candidate.store.as_ref().map(|s| s.dir.as_path()),
                             author: &crate::command::Author::Human,
                             registry: &candidate.registry,
+                            audition: None,
                             work_copy: false,
                             lane: candidate.lane.as_ref().map(|l| l.k),
                             uses: candidate.uses.id(),

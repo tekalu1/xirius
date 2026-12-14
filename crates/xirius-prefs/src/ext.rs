@@ -462,7 +462,13 @@ impl Extension for PrefsExt {
         }
         let snapshot = Settings::command_snapshot(&self.shared);
         let prefs = &snapshot.prefs;
-        if missing(raw, "overlap") {
+        // Range selection uses a boolean, not the note collision policy.
+        if missing(raw, "overlap")
+            && def
+                .args
+                .iter()
+                .any(|a| a.name == "overlap" && a.ty != xirius_core::command::ArgType::Bool)
+        {
             raw.insert("overlap".into(), json!(prefs.text("edit.note.overlap")));
         }
         if missing(raw, "no-overlap") {

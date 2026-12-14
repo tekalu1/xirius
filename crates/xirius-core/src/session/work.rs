@@ -179,6 +179,7 @@ struct Request {
     commands: Vec<Value>,
     touched: Vec<Target>,
     /// The work copy, for a draft.
+    auditioned: Option<String>,
     scratch: Option<Box<Session>>,
 }
 
@@ -268,6 +269,17 @@ impl Session {
     }
 
     /// The work copy, to draw next to (or instead of) the song.
+    pub(super) fn audition_pair(&self) -> Option<(&Arc<Project>, &Arc<Project>)> {
+        let req = self.ai_work.req.as_ref()?;
+        Some((&req.base, &req.scratch.as_ref()?.current))
+    }
+    pub(super) fn mark_audition(&mut self) {
+        if let Some(req) = &mut self.ai_work.req
+            && let Some(s) = &req.scratch
+        {
+            req.auditioned = Some(crate::commands::audition::revision(&s.current));
+        }
+    }
     pub fn draft_project(&self) -> Option<Arc<Project>> {
         self.ai_work
             .req
@@ -323,6 +335,7 @@ impl Session {
             base: self.current.clone(),
             commands: Vec::new(),
             touched: Vec::new(),
+            auditioned: None,
             scratch,
         };
         let info = self.info_of(&req, false);
@@ -388,11 +401,20 @@ impl Session {
         let Some(scratch) = req.scratch.as_ref() else {
             return Err(CmdError::new(ErrorCode::Corrupt, "作業コピーがありません"));
         };
+        if req
+            .auditioned
+            .as_ref()
+            .is_some_and(|v| *v != crate::commands::audition::revision(&scratch.current))
+        {
+            self.ai_work.req = Some(req);
+            return Err(CmdError::conflict(
+                "試聴した後に案が変わりました。もう一度比較してください",
+            ));
+        }
         let moved = !(Arc::ptr_eq(&req.base, &self.current) || *req.base == *self.current);
-        if moved && on_conflict == OnConflict::Reject {
+        if moved && (on_conflict == OnConflict::Reject || req.auditioned.is_some()) {
             let msg = format!(
-                "作業コピーの作成後に曲が変更されています。作業コピーで置き換える（on_conflict=replace。\
-                 取り消せます）か、破棄して依頼し直してください（「{}」）",
+                "作業コピーの作成後に曲が変更されています。差分を確認してから破棄して依頼し直してください（「{}」）",
                 req.title
             );
             self.ai_work.req = Some(req);
@@ -564,7 +586,7 @@ impl Session {
         }
         let registry = self.registry.clone();
         let def = registry.get(name)?;
-        if def.name.starts_with("ai.") && def.name != "ai.batch" {
+        if def.name == "mix.listen" || (def.name.starts_with("ai.") && def.name != "ai.batch") {
             return None;
         }
         Some(self.draft_run(def, raw, opts))
@@ -1058,6 +1080,14 @@ impl Session {
                         Ok(outcome(name, msg, o))
                     }
                     "ai.request.accept" => {
+                        if args.has("revision") {
+                            crate::commands::audition::check(
+                                self.draft_project()
+                                    .as_deref()
+                                    .ok_or_else(|| CmdError::conflict("作業コピーがありません"))?,
+                                args,
+                            )?;
+                        }
                         let c = OnConflict::parse(args.opt_str("on_conflict").unwrap_or("reject"))?;
                         Ok(outcome(name, "取り込みました", self.accept_request(c)?))
                     }
@@ -1072,7 +1102,12 @@ impl Session {
                 };
                 Ok(RunResult::new(
                     name,
-                    Output::with(msg, json!({ "request": info })),
+                    Output::with(
+                        msg,
+                        json!({ "request": info,"dirty":self.is_dirty(),"revision":crate::commands::audition::revision(&self.current),
+ "comparison":self.audition_pair().map(|(base,draft)|json!({"base":crate::commands::audition::revision(base),"draft":crate::commands::audition::revision(draft),"conflict":**base!=*self.current,"auditioned":self.ai_work.req.as_ref().and_then(|r|r.auditioned.as_ref())})),
+ "recovery":"ops.receipt; read state before retrying unknown operations" }),
+                    ),
                     ChangeSet::default(),
                 ))
             }
@@ -1163,6 +1198,7 @@ impl Session {
 
     /// Runs several commands as one request: all of them, or none (one step).
     fn run_batch(&mut self, args: &Args, opts: &RunOptions, dry: bool) -> CmdResult<RunResult> {
+        crate::commands::audition::check(&self.current, args)?;
         let title = args
             .opt_str("title")
             .unwrap_or("まとめて実行します")

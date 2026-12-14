@@ -26,7 +26,20 @@ use windows_sys::Win32::System::Threading::{
 use crate::processor::{ProcessSetup, RenderMode};
 
 pub const MAGIC: u32 = u32::from_le_bytes(*b"XSBX");
-pub const VERSION: u32 = 6;
+pub const VERSION: u32 = 7;
+
+/// Metadata at the first frame of each input block, published with in_write.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct BlockTime {
+    pub frame: u64,
+    pub quarters: f64,
+    pub bpm: f64,
+    pub numerator: i32,
+    pub denominator: i32,
+    pub playing: u32,
+    pub frames: u32,
+}
 /// The rings start here; the header fits well below.
 const RING_OFFSET: usize = 4096;
 /// Notes the engine can be ahead of the host.
@@ -186,7 +199,10 @@ unsafe impl Sync for SharedRings {}
 
 impl SharedRings {
     fn size(capacity: usize) -> usize {
-        RING_OFFSET + 2 * capacity * 2 * size_of::<f32>() + NOTE_CAPACITY * size_of::<NoteRecord>()
+        RING_OFFSET
+            + 2 * capacity * 2 * size_of::<f32>()
+            + NOTE_CAPACITY * size_of::<NoteRecord>()
+            + capacity * size_of::<BlockTime>()
     }
 
     /// Creates the memory (zeroed) and writes the header.
@@ -313,6 +329,28 @@ impl SharedRings {
 
     pub fn capacity(&self) -> usize {
         self.mask + 1
+    }
+
+    fn block_time(&self, pos: u64) -> *mut BlockTime {
+        // SAFETY: one slot per possible block start, following the note ring.
+        unsafe {
+            self.notes()
+                .add(NOTE_CAPACITY)
+                .cast::<BlockTime>()
+                .add(pos as usize & self.mask)
+        }
+    }
+
+    /// # Safety
+    /// Same ownership and publication rules as writing the input audio at pos.
+    pub unsafe fn write_time(&self, pos: u64, time: BlockTime) {
+        unsafe { self.block_time(pos).write(time) }
+    }
+
+    /// # Safety
+    /// The input block at pos must be published and still owned by the reader.
+    pub unsafe fn read_time(&self, pos: u64) -> BlockTime {
+        unsafe { self.block_time(pos).read() }
     }
 
     fn ring(&self, ring: Ring) -> *mut f32 {
@@ -539,6 +577,25 @@ mod tests {
         let rings = SharedRings::create(&name, 1024, &setup, 64, true).unwrap();
         let other = SharedRings::open(&name).unwrap();
         assert_eq!(other.header().instrument, 1);
+        let a = BlockTime {
+            frame: 48000,
+            frames: 32,
+            bpm: 95.,
+            ..Default::default()
+        };
+        let b = BlockTime {
+            frame: 12,
+            frames: 17,
+            bpm: 140.,
+            ..Default::default()
+        };
+        // SAFETY: single-threaded producer and consumer across the wrap.
+        unsafe {
+            rings.write_time(1020, a);
+            rings.write_time(1052, b);
+            assert_eq!(other.read_time(1020), a);
+            assert_eq!(other.read_time(1052), b);
+        }
         let note = |frame| NoteRecord {
             frame,
             pitch: 60,

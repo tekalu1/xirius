@@ -26,6 +26,7 @@ pub struct Running {
 }
 
 /// A job's place in the table while it runs; dropping it takes the job out.
+#[derive(Debug)]
 pub struct Ticket {
     job: Running,
     flag: Arc<AtomicBool>,

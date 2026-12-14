@@ -13,6 +13,7 @@ use crate::model::{Clip, ClipBody, Note, Parent, Project};
 use crate::time::{Tick, parse_grid};
 
 mod arrange;
+pub mod audition;
 mod auto;
 mod auto_nudge;
 mod bounce;
@@ -61,6 +62,7 @@ mod note_value;
 pub(crate) mod overlap;
 mod pad_output;
 mod prefs;
+mod synthv;
 pub use prefs::{ALT_TOOLS, ROLL_ALT_TOOLS};
 mod draw_shape;
 mod preset;
@@ -106,6 +108,7 @@ pub fn all() -> Vec<CommandDef> {
     v.extend(clip::defs());
     v.extend(clipfx::defs());
     v.extend(note::defs());
+    v.extend(audition::defs());
     v.extend(note_value::defs());
     v.extend(cc::defs());
     v.extend(edit::defs());

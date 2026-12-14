@@ -247,6 +247,7 @@ impl Studio {
                     dir: folder.as_deref(),
                     author: &author,
                     registry: &registry,
+                    audition: None,
                     work_copy: false,
                     lane: None,
                     uses: 0,

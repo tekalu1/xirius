@@ -349,6 +349,8 @@ pub struct SessionExt {
     device_preset_cache: disk_cache::DevicePresets,
     io_settings: Option<xirius_prefs::Shared>,
     output: OutputMode,
+    comparison: Option<crate::listen::Pair>,
+    preview_file: Option<tempfile::NamedTempFile>,
     preview: Option<crate::export_preview::Preview>,
     scan: ScanOptions,
     catalog: Option<Arc<Catalog>>,
@@ -538,6 +540,8 @@ impl SessionExt {
             device_preset_cache: Default::default(),
             io_settings: extras.io_settings,
             output: config.output,
+            comparison: None,
+            preview_file: None,
             preview: None,
             scan: config.scan,
             catalog: config.catalog,
@@ -2016,8 +2020,40 @@ impl Extension for SessionExt {
                 self.pending.extend(plan.edits);
                 Ok(plan.output)
             }
+            "mix.listen" => {
+                crate::listen::run(cx, Some(self.catalog()), args, &mut self.comparison)
+            }
             n if crate::listen::NAMES.contains(&n) => {
-                crate::listen::run(cx, Some(self.catalog()), args)
+                if dry {
+                    return Ok(Output::msg("比較試聴"));
+                }
+                self.preview = None;
+                self.preview_file = None;
+                if n == "mix.preview.stop" {
+                    return Ok(Output::msg("比較試聴を停止しました"));
+                }
+                let file = self
+                    .comparison
+                    .as_ref()
+                    .ok_or_else(|| CmdError::conflict("先に mix.listen で比較してください"))?
+                    .file(cx, n == "mix.preview.draft")?;
+                self.preview = Some(
+                    crate::export_preview::Preview::start(
+                        n,
+                        &[file.path().to_path_buf()],
+                        match args.opt_str("output") {
+                            Some("device") => OutputMode::Device,
+                            Some("silent") => OutputMode::Silent { paced: true },
+                            Some("none") => OutputMode::None,
+                            None => self.output,
+                            _ => return Err(CmdError::invalid("出力を確認してください")),
+                        },
+                        self.io_settings.clone(),
+                    )
+                    .map_err(CmdError::conflict)?,
+                );
+                self.preview_file = Some(file);
+                Ok(Output::msg("比較試聴を開始しました"))
             }
             n if crate::pool::NAMES.contains(&n) => {
                 let plan = crate::pool::run(cx, n, args, dry)?;

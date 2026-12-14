@@ -20,12 +20,17 @@ use xirius_core::{Args, CmdError, CmdResult, ExtContext, Output};
 use xirius_plugins::Catalog;
 
 use crate::build::Builder;
-use crate::export::{self, render, resolve_range};
+use crate::export::{self, resolve_range};
 use crate::graph::Select;
 use crate::tempo::TempoMap;
 
 /// Commands answered here (through [`crate::ext::SessionExt`]).
-pub const NAMES: [&str; 1] = ["mix.listen"];
+pub const NAMES: [&str; 4] = [
+    "mix.listen",
+    "mix.preview.base",
+    "mix.preview.draft",
+    "mix.preview.stop",
+];
 
 /// The nominal centres of the third-octave bands (IEC 61260); every third one is an octave's.
 const THIRDS: [f64; 30] = [
@@ -37,8 +42,14 @@ const THIRDS: [f64; 30] = [
 /// The index of 1 kHz in [`THIRDS`]: the exact centres are 1 kHz times powers of 2^(1/3).
 const KHZ: i32 = 16;
 
-pub fn run(cx: &ExtContext<'_>, catalog: Option<Arc<Catalog>>, args: &Args) -> CmdResult<Output> {
-    let p = cx.project;
+fn measure(
+    cx: &ExtContext<'_>,
+    p: &Project,
+    catalog: Option<Arc<Catalog>>,
+    args: &Args,
+    progress: Option<&export::Progress>,
+    cache: bool,
+) -> CmdResult<(Output, Vec<u8>)> {
     let range = crate::commands::options(p, cx.dir, args)?.range;
     let (a, b) = resolve_range(p, &range).map_err(|e| CmdError::invalid(e.0))?;
     let (select, target) = match args.opt_id::<TrackId>("track")? {
@@ -61,7 +72,7 @@ pub fn run(cx: &ExtContext<'_>, catalog: Option<Arc<Catalog>>, args: &Args) -> C
     };
     let thirds = args.opt_str("bands") == Some("third");
     let search = args.opt_str("param-search");
-    let (out, matches) = render_range(p, cx.dir, catalog, select, a, b, search)?;
+    let (out, matches) = render_range(p, cx.dir, catalog, select, (a, b), search, progress)?;
     let heard = analyse(p, &out, p.settings.sample_rate, a, b, thirds);
     let tm = p.time_map();
     let mut data = heard.to_json();
@@ -105,7 +116,366 @@ pub fn run(cx: &ExtContext<'_>, catalog: Option<Arc<Catalog>>, args: &Args) -> C
         db(heard.true_peak_db, "dBTP"),
         s.correlation.map_or("—".to_string(), |c| format!("{c:.2}")),
     );
-    Ok(Output::with(message, data))
+    let mut wav = vec![];
+    if progress.is_some() {
+        data["revision"] = json!(revision(p));
+        data["signal"] = json!(s.peak_db.is_some());
+        data["rendered"] = json!(true);
+        data["readiness"] = json!("unknown");
+        data["devices"]=json!(p.tracks.values().filter(|t|args.opt_str("track").is_none_or(|id|id==t.id.to_string())).flat_map(|t|t.inserts.iter().map(move |i|json!({"track":t.id,"plugin":i.id,"uid":i.uid,"params":i.params,"bypass":i.bypass,"deactivated":i.deactivated}))).collect::<Vec<_>>());
+        if args.flag("expect") && s.peak_db.is_none() {
+            data["warnings"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!("expected_signal_missing"));
+        }
+        if args.flag("svg") {
+            data["svg"] = json!(plot(
+                p,
+                args,
+                (a, b),
+                &out,
+                cx.audition
+                    .map(|(base, draft)| (base.as_ref(), draft.as_ref()))
+            ));
+        }
+        if args.flag("audio") || cache {
+            wav = encode(&out, heard.rate).map_err(|e| CmdError::conflict(e.to_string()))?;
+            if args.flag("audio") {
+                use base64::Engine;
+                data["wav_base64"] = json!(base64::engine::general_purpose::STANDARD.encode(&wav));
+            }
+        }
+    }
+    Ok((Output::with(message, data), wav))
+}
+
+use xirius_core::commands::audition::{check, revision};
+
+pub(crate) struct Pair {
+    created: std::time::Instant,
+    versions: [String; 2],
+    audio: [Vec<u8>; 2],
+}
+impl Pair {
+    pub fn file(&self, cx: &ExtContext<'_>, draft: bool) -> CmdResult<tempfile::NamedTempFile> {
+        use std::io::Write;
+        if self.created.elapsed().as_secs() >= 900
+            || !cx
+                .audition
+                .is_some_and(|(b, d)| self.versions == [revision(b), revision(d)])
+        {
+            return Err(CmdError::conflict(
+                "比較結果が古くなりました。再試聴してください",
+            ));
+        }
+        let mut f = tempfile::Builder::new()
+            .suffix(".wav")
+            .tempfile()
+            .map_err(|e| CmdError::conflict(e.to_string()))?;
+        f.write_all(&self.audio[usize::from(draft)])
+            .map_err(|e| CmdError::conflict(e.to_string()))?;
+        Ok(f)
+    }
+}
+
+pub(crate) fn run(
+    cx: &ExtContext<'_>,
+    catalog: Option<Arc<Catalog>>,
+    args: &Args,
+    pair: &mut Option<Pair>,
+) -> CmdResult<Output> {
+    let compare = args.flag("compare");
+    let mut projects = vec![];
+    let mut versions = Default::default();
+    if compare {
+        let (b, d) = cx
+            .audition
+            .ok_or_else(|| CmdError::conflict("比較には作業コピーが必要です"))?;
+        versions = [revision(b), revision(d)];
+        if args.opt_str("base").is_some_and(|v| v != versions[0]) {
+            return Err(CmdError::conflict("原曲の版が違います"));
+        }
+        check(d, args)?;
+        projects.extend([("base", b), ("draft", d)]);
+    } else {
+        if args.has("base") {
+            return Err(CmdError::invalid("base には compare が必要です"));
+        }
+        let p = if cx.author.is_ai() {
+            cx.audition.map_or(cx.project, |(_, d)| d)
+        } else {
+            cx.project
+        };
+        check(p, args)?;
+        projects.push(("current", p));
+    }
+    let tracks = args.ids::<TrackId>("tracks")?;
+    if args.has("tracks") && (tracks.is_empty() || args.has("track") || tracks.len() > 32) {
+        return Err(CmdError::invalid(
+            "tracks には 1〜32 トラックを指定してください（track と併用不可）",
+        ));
+    }
+    let extended = compare
+        || cx.audition.is_some()
+        || !tracks.is_empty()
+        || ["audio", "svg", "timeout", "expect", "revision"]
+            .iter()
+            .any(|k| args.has(k));
+    let progress =
+        extended.then(|| export::Progress::audition(args.opt_i64("timeout").unwrap_or(180) as u64));
+    let mut targets = vec![];
+    if tracks.is_empty() {
+        targets.push(args.clone())
+    }
+    for id in tracks {
+        let mut a = args.clone();
+        a.0.insert("track".into(), json!(id));
+        targets.push(a);
+    }
+    let mut rows = vec![];
+    let mut audio = [vec![], vec![]];
+    let mut bytes = 0;
+    let mut span = None;
+    for (i, (source, p)) in projects.into_iter().enumerate() {
+        for (j, target) in targets.iter().enumerate() {
+            let (mut out, wav) = measure(
+                cx,
+                p,
+                catalog.clone(),
+                target,
+                progress.as_ref(),
+                compare && j == 0,
+            )?;
+            if progress.as_ref().is_some_and(export::Progress::timed_out) {
+                return Err(CmdError::conflict("試聴が時間切れになりました"));
+            }
+            if !compare && targets.len() == 1 {
+                return Ok(out);
+            }
+            let key = json!([
+                out.data["range"],
+                out.data["sample_rate"],
+                out.data["frames"]
+            ]);
+            if span.replace(key.clone()).is_some_and(|v| v != key) {
+                return Err(CmdError::conflict("同じ時間範囲を指定してください"));
+            }
+            bytes += wav.len();
+            if bytes > 40 * 1024 * 1024 {
+                return Err(CmdError::range("試聴範囲を短くしてください"));
+            }
+            if compare && j == 0 {
+                audio[i] = wav
+            }
+            out.data["source"] = json!(source);
+            rows.push(out.data);
+        }
+    }
+    if compare {
+        *pair = Some(Pair {
+            created: std::time::Instant::now(),
+            versions,
+            audio,
+        });
+    }
+    Ok(Output::with(
+        "試聴結果",
+        json!({"renders":rows,"preview_first_target":compare}),
+    ))
+}
+fn encode(out: &export::Rendered, rate: u32) -> Result<Vec<u8>, hound::Error> {
+    let mut bytes = vec![];
+    let mut writer = hound::WavWriter::new(
+        std::io::Cursor::new(&mut bytes),
+        hound::WavSpec {
+            channels: 2,
+            sample_rate: rate,
+            bits_per_sample: 32,
+            sample_format: hound::SampleFormat::Float,
+        },
+    )?;
+    for (&l, &r) in out.left.iter().zip(&out.right) {
+        writer.write_sample(l)?;
+        writer.write_sample(r)?
+    }
+    writer.finalize()?;
+    Ok(bytes)
+}
+
+fn plot(
+    p: &Project,
+    args: &Args,
+    (a, b): (i64, i64),
+    out: &export::Rendered,
+    pair: Option<(&Project, &Project)>,
+) -> String {
+    use std::fmt::Write;
+    let target = args.opt_id::<TrackId>("track").ok().flatten();
+    let label = target
+        .and_then(|id| p.tracks.get(&id))
+        .map_or_else(
+            || "Master".to_owned(),
+            |t| {
+                format!(
+                    "{}  {}",
+                    t.id,
+                    t.name
+                        .chars()
+                        .filter(|c| !c.is_control())
+                        .take(24)
+                        .collect::<String>()
+                )
+            },
+        )
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;");
+    let (source, other) = match pair {
+        Some((base, draft)) if args.flag("compare") && std::ptr::eq(p, base) => {
+            ("A 原曲", Some(draft))
+        }
+        Some((base, _)) if args.flag("compare") => ("B 案", Some(base)),
+        _ => ("Current", None),
+    };
+    let tm = TempoMap::from_project(p);
+    let meter = p.time_map();
+    let rate = f64::from(p.settings.sample_rate);
+    let x = |t: i64| {
+        84. + 1080. * (tm.frame_at(t.clamp(a, b), rate) - tm.frame_at(a, rate)) as f64
+            / out.left.len() as f64
+    };
+    let mut reference = std::collections::HashMap::new();
+    let mut notes = vec![];
+    let mut low = 127;
+    let mut high = 0;
+    for song in other.into_iter().chain([p]) {
+        for t in song
+            .tracks
+            .values()
+            .filter(|t| target.is_none_or(|id| t.id == id))
+        {
+            for c in &t.clips {
+                for n in c.notes() {
+                    let start = c.start + n.start;
+                    let end = start + n.length;
+                    if start >= b || end <= a {
+                        continue;
+                    }
+                    low = low.min(n.pitch);
+                    high = high.max(n.pitch);
+                    let row = (t.id, start, end, n.pitch, n.velocity);
+                    if std::ptr::eq(p, song) {
+                        notes.push((row, other.is_some() && reference.get(&n.id) != Some(&row)));
+                    } else {
+                        reference.insert(n.id, row);
+                    }
+                }
+            }
+        }
+    }
+    if high < low {
+        (low, high) = (48, 72);
+    }
+    low = low.saturating_sub(4);
+    high = (high + 4).min(127);
+    let step = 276. / f64::from(high - low + 1);
+    let y = |pitch| 88. + f64::from(high - pitch) * step;
+    use xirius_design::{Color, GridLine, GridTier, Surface, Theme, TrackColor};
+    let theme = Theme::Dark;
+    let face = Surface::Paper.strong_text().resolve(theme);
+    let css = |color: Color| format!("#{:06x}", color.to_rgb_u32());
+    let grid = |tier| css(GridLine::color(tier, theme).over(face.surface));
+    let background = css(face.surface);
+    let text = css(face.ink);
+    let row_line = grid(GridTier::Sub);
+    let bar_line = grid(GridTier::Bar);
+    let beat_line = grid(GridTier::Beat);
+    let palette = (0..TrackColor::COUNT)
+        .map(|i| css(TrackColor::new(i).content(theme)))
+        .collect::<Vec<_>>();
+    let [accent, wave, key] = [&palette[10], &palette[3], &palette[13]];
+    let mut s = format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 560" font-family="sans-serif" font-size="14" fill="{text}"><rect width="1200" height="560" fill="{background}"/><text x="24" y="34" font-size="20">{source}  ·  {label}</text><text x="1170" y="34" text-anchor="end">{} – {}   ·   {}</text><text x="15" y="75">小節.拍</text><text x="15" y="396">Peak</text><text x="15" y="462">0</text><text x="15" y="522">秒</text>"##,
+        meter.format(a),
+        meter.format(b),
+        &revision(p)[..10]
+    );
+    for pitch in low..=high {
+        let py = y(pitch) + step * 0.5;
+        if pitch % 12 == 0 || (step >= 15. || (step >= 6. && pitch % 3 == 0)) {
+            let _ = write!(
+                s,
+                r##"<path d="M84 {py:.1}h1080" stroke="{row_line}"/><text x="75" y="{:.1}" text-anchor="end">{pitch}</text>"##,
+                py + 5.
+            );
+        }
+    }
+    let mut last = -100.;
+    for bar in meter.to_bbt(a).0..=meter.to_bbt(b).0 {
+        for beat in 1..=meter.meter_at(bar).num {
+            let tick = meter.from_bbt(bar, beat, 0);
+            if !(a..=b).contains(&tick) {
+                continue;
+            }
+            let px = x(tick);
+            let (tier, color) = if beat == 1 {
+                (GridTier::Bar, &bar_line)
+            } else {
+                (GridTier::Beat, &beat_line)
+            };
+            let width = GridLine::width(tier);
+            let _ = write!(
+                s,
+                r#"<path stroke="{color}" stroke-width="{width}" d="M{px:.1} 82V505"/>"#
+            );
+            if px - last >= 56. {
+                let sec = (px - 84.) / 1080. * out.left.len() as f64 / rate;
+                let _ = write!(
+                    s,
+                    r#"<text x="{px:.1}" y="75" text-anchor="middle">{bar}.{beat}</text><text x="{px:.1}" y="522" text-anchor="middle">{sec:.2}</text>"#
+                );
+                last = px;
+            }
+        }
+    }
+    for ((track, start, end, pitch, velocity), changed) in notes {
+        let color = if changed {
+            accent
+        } else {
+            &palette[[13, 14, 12, 9, 6, 2, 15, 1][track.0 as usize % 8]]
+        };
+        let border = if changed { "white" } else { "none" };
+        let _ = write!(
+            s,
+            r#"<rect x="{:.2}" y="{:.2}" width="{:.2}" height="{:.2}" rx="1" fill="{color}" stroke="{border}"><title>{track} · MIDI {pitch} · v{velocity} · {} – {}</title></rect>"#,
+            x(start),
+            y(pitch),
+            (x(end) - x(start)).max(0.5),
+            (step - 1.).max(1.),
+            meter.format(start),
+            meter.format(end)
+        );
+    }
+    let _ = write!(
+        s,
+        r#"<path d="M84 452h1080" stroke="{bar_line}"/><path stroke="{wave}" d=""#
+    );
+    for i in 0..1080 {
+        let span = i * out.left.len() / 1080..(i + 1) * out.left.len() / 1080;
+        let peak = out.left[span.clone()]
+            .iter()
+            .chain(&out.right[span])
+            .fold(0f32, |m, v| m.max(v.abs()))
+            .min(1.)
+            * 50.;
+        let _ = write!(s, "M{} {:.1}v{:.1}", 84 + i, 452. - peak, 2. * peak);
+    }
+    let _ = write!(
+        s,
+        r#""/><text x="84" y="548" fill="{key}">MIDI · 楽器別</text><text x="275" y="548" fill="{accent}">白枠 · 変更音</text><text x="465" y="548" fill="{wave}">波形 · 左右の絶対ピーク (0–1)</text></svg>"#
+    );
+    s
 }
 
 /// The levels of a stretch of sound.
@@ -248,7 +618,7 @@ pub fn listen(
     b: i64,
     thirds: bool,
 ) -> CmdResult<Heard> {
-    let (out, _) = render_range(p, dir, catalog, select, a, b, None)?;
+    let (out, _) = render_range(p, dir, catalog, select, (a, b), None, None)?;
     Ok(analyse(p, &out, p.settings.sample_rate, a, b, thirds))
 }
 
@@ -257,9 +627,9 @@ fn render_range(
     dir: Option<&Path>,
     catalog: Option<Arc<Catalog>>,
     select: Select,
-    a: i64,
-    b: i64,
+    (a, b): (i64, i64),
     search: Option<&str>,
+    progress: Option<&export::Progress>,
 ) -> CmdResult<(export::Rendered, Vec<Value>)> {
     let rate = p.settings.sample_rate;
     let r = f64::from(rate);
@@ -270,18 +640,30 @@ fn render_range(
     }
     let mut builder = Builder::new(rate, dir.map(Path::to_path_buf));
     builder.set_catalog(catalog);
-    let out = render(&mut builder, p, select, from, to, 0).map_err(|e| CmdError::conflict(e.0))?;
+    if progress.is_some() && to - from > u64::from(rate) * 300 {
+        return Err(CmdError::range("試聴は 300 秒以内にしてください"));
+    }
+    let out = export::render_with(&mut builder, p, select, from, to, 0, progress).map_err(|e| {
+        if progress.is_some_and(export::Progress::timed_out) {
+            CmdError::conflict("試聴が時間切れになりました")
+        } else {
+            CmdError::conflict(e.0)
+        }
+    })?;
     // Ask the instances that actually produced this render, including untouched controls.
     let mut matches = Vec::new();
     if let Some(search) = search {
         let query = search.trim().to_lowercase();
         for track in p.tracks.values() {
             for insert in &track.inserts {
+                let units = builder.plugins().param_units(insert.id);
+                let vst3 = insert.format.eq_ignore_ascii_case("vst3");
                 for (id, name) in builder.plugins().param_titles(insert.id) {
                     if name.to_lowercase().contains(&query) {
                         matches.push(json!({
                             "track":track.id.to_string(), "plugin":insert.id.to_string(),
                             "device":insert.name, "param":id.to_string(), "name":name,
+                            "unit":units.get(&id), "value_range":vst3.then_some([0,1]),
                         }));
                     }
                 }

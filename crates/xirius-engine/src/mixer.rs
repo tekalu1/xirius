@@ -234,7 +234,11 @@ pub enum TrackSlot {
     Keep(usize),
 }
 
+pub type SongClock = std::sync::Arc<dyn Fn(u64, bool) -> crate::sandbox::BlockTime + Send + Sync>;
+type Transport = Option<crate::sandbox::BlockTime>;
+
 pub struct MixSpec {
+    pub clock: Option<SongClock>,
     pub tracks: Vec<TrackSlot>,
     pub buses: Vec<BusSpec>,
     pub master_inserts: Vec<Box<dyn Processor>>,
@@ -251,6 +255,7 @@ impl Default for MixSpec {
             master_inserts: Vec::new(),
             master_gain: 1.0,
             master_keys: Vec::new(),
+            clock: None,
         }
     }
 }
@@ -547,6 +552,7 @@ impl Stereo {
 
     fn io(&mut self, n: usize) -> AudioIo<'_> {
         AudioIo {
+            transport: None,
             left: &mut self.l[..n],
             right: &mut self.r[..n],
             key: None,
@@ -746,6 +752,7 @@ struct Level {
 /// The part of a track that keeps state between blocks: the instrument, the inserts, and what
 /// the timeline has started. It is what a prefetch worker renders ahead (ENG-015).
 struct Chain {
+    clock: Option<SongClock>,
     ahead: Option<Box<crate::anticipation::Ahead>>,
     source: Box<dyn Processor>,
     inserts: Vec<Box<dyn Processor>>,
@@ -769,7 +776,8 @@ struct Chain {
 
 impl Chained for Chain {
     fn render_ahead(&mut self, pos: u64, left: &mut [f32], right: &mut [f32]) {
-        Plan::render_chain(self, false, left, right, Some(pos), None);
+        let transport = self.clock.as_ref().map(|clock| clock(pos, true));
+        Plan::render_chain(self, false, left, right, Some(pos), None, transport);
     }
 }
 
@@ -803,6 +811,7 @@ struct MasterNode {
 }
 
 pub struct Plan {
+    clock: Option<SongClock>,
     pool: Option<crate::parallel::TrackPool>,
     setup: ProcessSetup,
     tracks: Vec<Option<Box<TrackNode>>>,
@@ -1147,6 +1156,7 @@ impl Plan {
                             })
                             .collect(),
                         chain: Some(Box::new(Chain {
+                            clock: spec.clock.clone(),
                             ahead: pure.then(|| Box::new(crate::anticipation::Ahead::new(n))),
                             source: t.source,
                             inserts: t.inserts,
@@ -1438,6 +1448,7 @@ impl Plan {
             },
         };
         let mut plan = Plan {
+            clock: spec.clock,
             pool: None,
             levels,
             key_acc,
@@ -1968,6 +1979,20 @@ impl Plan {
     /// Renders one block. With `Some(pos)` the transport runs and the block starts `pos` frames
     /// into the song, so the timelines play; with `None` they stay silent.
     pub fn process_at(&mut self, out_l: &mut [f32], out_r: &mut [f32], pos: Option<u64>) {
+        self.process_segment(out_l, out_r, pos, 0);
+    }
+
+    pub(crate) fn process_segment(
+        &mut self,
+        out_l: &mut [f32],
+        out_r: &mut [f32],
+        pos: Option<u64>,
+        stopped: u64,
+    ) {
+        let transport = self
+            .clock
+            .as_ref()
+            .map(|clock| clock(pos.unwrap_or(stopped), pos.is_some()));
         let n = out_l.len().min(out_r.len()).min(self.setup.max_block);
         if !self.note_sources.is_empty() {
             self.prepare_note_block(n, pos);
@@ -2001,11 +2026,17 @@ impl Plan {
             }
 
             if let Some(pool) = &mut self.pool {
-                pool.render(&mut self.tracks, &self.levels[level].tracks, n, pos);
+                pool.render(
+                    &mut self.tracks,
+                    &self.levels[level].tracks,
+                    n,
+                    pos,
+                    transport,
+                );
             } else {
                 for &i in &self.levels[level].tracks {
                     if let Some(t) = &mut self.tracks[i] {
-                        Self::render_track(t, n, pos);
+                        Self::render_track(t, n, pos, transport);
                     }
                 }
             }
@@ -2068,6 +2099,7 @@ impl Plan {
                 let mut key = 0;
                 for (i, p) in b.inserts.iter_mut().enumerate() {
                     let mut io = b.buf.io(n);
+                    io.transport = transport;
                     io.key = keys_at(&mut b.keys, &mut key, i, &mut **p, io.left, io.right, n);
                     p.process(&mut io, &[]);
                 }
@@ -2114,6 +2146,7 @@ impl Plan {
         let mut key = 0;
         for (i, p) in m.inserts.iter_mut().enumerate() {
             let mut io = m.buf.io(n);
+            io.transport = transport;
             io.key = keys_at(&mut m.keys, &mut key, i, &mut **p, io.left, io.right, n);
             p.process(&mut io, &[]);
         }
@@ -2193,7 +2226,12 @@ impl Plan {
     /// Renders a track's block into `t.buf`. A track with a prefetch takes the block from its
     /// worker's ring while the transport runs and nothing is live; otherwise the audio thread
     /// renders the chain itself and, when the transport runs, lends it out for the next blocks.
-    pub(crate) fn render_track(t: &mut TrackNode, n: usize, pos: Option<u64>) {
+    pub(crate) fn render_track(
+        t: &mut TrackNode,
+        n: usize,
+        pos: Option<u64>,
+        transport: Transport,
+    ) {
         if t.unavailable {
             t.buf.clear(n);
             if let Some(chain) = &mut t.chain {
@@ -2215,7 +2253,7 @@ impl Plan {
         let (left, right) = (&mut buf.l[..n], &mut buf.r[..n]);
         let Some(p) = prefetch.as_deref_mut() else {
             if let Some(c) = chain.as_mut() {
-                Self::render_chain(c, *live, left, right, pos, Some(pad_routes));
+                Self::render_chain(c, *live, left, right, pos, Some(pad_routes), transport);
             }
             return;
         };
@@ -2232,7 +2270,15 @@ impl Plan {
                     }
                 }
                 let Some(c) = chain.as_mut() else { return };
-                Self::render_chain(c, false, left, right, Some(pos), Some(pad_routes));
+                Self::render_chain(
+                    c,
+                    false,
+                    left,
+                    right,
+                    Some(pos),
+                    Some(pad_routes),
+                    transport,
+                );
                 // The disk streams of a clip fill between callbacks: they stay on this thread.
                 if c.timeline.streams().is_empty()
                     && let Some(c) = chain.take()
@@ -2246,7 +2292,7 @@ impl Plan {
                     *chain = Some(c);
                 }
                 if let Some(c) = chain.as_mut() {
-                    Self::render_chain(c, *live, left, right, pos, Some(pad_routes));
+                    Self::render_chain(c, *live, left, right, pos, Some(pad_routes), transport);
                 }
             }
         }
@@ -2261,6 +2307,7 @@ impl Plan {
         right: &mut [f32],
         pos: Option<u64>,
         pad_routes: Option<&mut [crate::processor::PadRoute]>,
+        transport: Transport,
     ) {
         left.fill(0.0);
         right.fill(0.0);
@@ -2277,6 +2324,7 @@ impl Plan {
         }
         c.source.process(
             &mut AudioIo {
+                transport,
                 left: &mut left[..n],
                 right: &mut right[..n],
                 key: None,
@@ -2298,6 +2346,7 @@ impl Plan {
             let io_key = keys_at(&mut c.keys, &mut key, i, &mut **p, left, right, n);
             p.process(
                 &mut AudioIo {
+                    transport,
                     left: &mut left[..n],
                     right: &mut right[..n],
                     key: io_key,

@@ -10,7 +10,7 @@
 //! without a word.
 
 mod read;
-mod vstpreset;
+pub(crate) mod vstpreset;
 mod write;
 mod xml;
 pub mod zip;

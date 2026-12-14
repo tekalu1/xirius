@@ -13,7 +13,7 @@ pub struct Results(Arc<Mutex<Pages>>);
 
 #[derive(Default)]
 struct Pages {
-    values: BTreeMap<String, String>,
+    values: BTreeMap<String, (std::time::Instant, String)>,
     order: VecDeque<String>,
     bytes: usize,
 }
@@ -41,14 +41,16 @@ impl Results {
             if let Some(old) = pages.order.pop_front()
                 && let Some(value) = pages.values.remove(&old)
             {
-                pages.bytes -= value.len();
+                pages.bytes -= value.1.len();
             }
         }
         pages.bytes += text.len();
-        pages.values.insert(id.clone(), text);
+        pages
+            .values
+            .insert(id.clone(), (std::time::Instant::now(), text));
         pages.order.push_back(id.clone());
         let mut output = json!({"result_id": id, "chars": chars,
-            "pages": chars.div_ceil(PAGE_CHARS), "page_chars": PAGE_CHARS,
+            "expires_in":900,"max_page_chars":4194304,"pages": chars.div_ceil(PAGE_CHARS), "page_chars": PAGE_CHARS,
             "summary": summary(&value)});
         for key in [
             "ok",
@@ -69,7 +71,17 @@ impl Results {
             decision.remove("args");
             output["decision"] = json!(decision);
         }
-        for key in ["state", "job", "state_hash"] {
+        for key in [
+            "state",
+            "job",
+            "state_hash",
+            "revision",
+            "result_revision",
+            "count",
+            "excluded",
+            "changed",
+            "comparison",
+        ] {
             if let Some(value) = value["data"].get(key) {
                 output["data"][key] = value.clone();
             }
@@ -78,20 +90,25 @@ impl Results {
     }
 
     pub fn get_result(&self, id: &str, page: usize) -> Result<Value, CmdError> {
+        self.chunk(id, page, PAGE_CHARS)
+    }
+
+    pub fn chunk(&self, id: &str, page: usize, size: usize) -> Result<Value, CmdError> {
+        if !(PAGE_CHARS..=4194304).contains(&size) {
+            return Err(CmdError::range("ページの文字数が範囲外です"));
+        }
         let pages = self.0.lock().unwrap_or_else(|e| e.into_inner());
         let text = pages
             .values
             .get(id)
+            .filter(|(at, _)| at.elapsed().as_secs() < 900)
+            .map(|(_, text)| text)
             .ok_or_else(|| CmdError::not_found("結果が見つかりません"))?;
-        let total = text.chars().count().div_ceil(PAGE_CHARS);
+        let total = text.chars().count().div_ceil(size);
         if page >= total {
             return Err(CmdError::range("結果のページが範囲外です"));
         }
-        let text: String = text
-            .chars()
-            .skip(page * PAGE_CHARS)
-            .take(PAGE_CHARS)
-            .collect();
+        let text: String = text.chars().skip(page * size).take(size).collect();
         Ok(json!({"ok": true, "result_id": id, "page": page, "pages": total, "text": text}))
     }
 }
@@ -108,6 +125,17 @@ fn summary(value: &Value) -> Value {
     }
     if let Some(hash) = value["data"].get("state_hash") {
         summary.insert("state_hash".into(), hash.clone());
+    }
+    for k in [
+        "revision",
+        "result_revision",
+        "count",
+        "changed",
+        "excluded",
+    ] {
+        if let Some(v) = value["data"].get(k) {
+            summary.insert(k.into(), v.clone());
+        }
     }
     Value::Object(summary)
 }

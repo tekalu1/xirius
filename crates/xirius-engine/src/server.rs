@@ -3434,6 +3434,8 @@ static NEXT_FEED: AtomicU64 = AtomicU64::new(1);
 
 /// A plugin in the host process, as a [`Processor`].
 pub struct RemotePlugin {
+    /// Optional stopped block after offline activation, before the export grace period.
+    pub offline_prime: Option<crate::sandbox::BlockTime>,
     intent_generation: u64,
     automation: Option<rtrb::Consumer<ParamChange>>,
     /// Which of the link's automation producers is this instance's (ENG-066).
@@ -3518,6 +3520,7 @@ impl RemotePlugin {
             intent_generation,
             automation: None,
             feed: NEXT_FEED.fetch_add(1, Ordering::Relaxed),
+            offline_prime: None,
             block_events: Vec::with_capacity(NOTE_CAPACITY * 2),
             spec,
             transfer: None,
@@ -3686,7 +3689,12 @@ impl RemotePlugin {
             return false;
         }
         // SAFETY: we are the only writer of the in ring and the frames are free.
-        unsafe { conn.rings.write(Ring::In, w, io.left, io.right) };
+        unsafe {
+            let mut time = io.transport.unwrap_or_default();
+            time.frames = n as u32;
+            conn.rings.write_time(w, time);
+            conn.rings.write(Ring::In, w, io.left, io.right);
+        }
         self.block_events.clear();
         if let Some(automation) = &mut self.automation {
             // Bound work even if a non-audio producer keeps filling the queue.
@@ -3996,6 +4004,18 @@ impl RemotePlugin {
             self.conn = Some(conn);
         }
         self.size_dry(setup);
+        if self.offline
+            && self.first_epoch != 0
+            && let Some(time) = self.offline_prime
+        {
+            // Only the selected instance sees this silent, stopped block. No song
+            // events, automation or other processors advance before playback.
+            let mut l = vec![0.; setup.max_block];
+            let mut r = vec![0.; setup.max_block];
+            let mut io = AudioIo::new(&mut l, &mut r);
+            io.transport = Some(time);
+            self.play(&mut io, &[]);
+        }
     }
 
     /// Takes the plugin into the mix before the host has answered (ENG-065): the audio side

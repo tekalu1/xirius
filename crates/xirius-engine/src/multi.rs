@@ -428,6 +428,7 @@ impl Processor for MultiProc {
             }
             l.instrument.process(
                 &mut AudioIo {
+                    transport: io.transport,
                     left: bl,
                     right: br,
                     key: None,
@@ -437,7 +438,13 @@ impl Processor for MultiProc {
                 &l.events,
             );
             for p in &mut l.inserts {
-                p.process(&mut AudioIo::new(bl, br), &[]);
+                p.process(
+                    &mut AudioIo {
+                        transport: io.transport,
+                        ..AudioIo::new(bl, br)
+                    },
+                    &[],
+                );
             }
             l.delay.apply(bl, br);
             if let Some(routes) = io.pad_routes.as_deref_mut() {
