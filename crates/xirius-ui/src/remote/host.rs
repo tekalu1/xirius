@@ -42,8 +42,12 @@ const TELL_EVERY: Duration = Duration::from_millis(500);
 pub(crate) enum Outgoing {
     Op(ToNear),
     Bulk(Bulk),
-    /// A bulk message already encoded (to know its size).
-    Encoded(Vec<u8>),
+    /// The whole song `serial`, already encoded (to know its size): its bulk stream is tagged
+    /// with the serial, so the other side tells how much of it has arrived.
+    Whole {
+        serial: u64,
+        body: Vec<u8>,
+    },
     Datagram(Vec<u8>),
 }
 
@@ -249,7 +253,9 @@ impl Studio {
             op.quiet_until = None;
         }
         if op.job.is_none() && !self.busy() {
-            if op.using() && op.quiet_until.is_none() {
+            // A song being opened goes whole once it is open ([`Studio::follow_open`]), not
+            // first as a change.
+            if op.using() && op.quiet_until.is_none() && !op.opening {
                 self.tell_changes(op);
             }
             while op.job.is_none()
@@ -363,7 +369,7 @@ impl Studio {
             }));
         }
         op.out.push(Outgoing::Op(ToNear::Whole { serial }));
-        op.out.push(Outgoing::Encoded(body));
+        op.out.push(Outgoing::Whole { serial, body });
         op.texts.iter().map(|(_, t)| t.len() as u64).sum()
     }
 

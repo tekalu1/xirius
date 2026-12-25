@@ -139,10 +139,10 @@ impl NetWire {
                         }
                         latest.as_ref().inspect(|l| l.send(body)).is_some()
                     }
-                    Frame::Bulk(body) => {
+                    Frame::Bulk { tag, body } => {
                         let bulk = writer.clone();
                         tokio::spawn(async move {
-                            let _ = bulk.send_bulk(&body).await;
+                            let _ = bulk.send_bulk(tag, &body).await;
                         });
                         true
                     }
@@ -198,9 +198,23 @@ impl NetWire {
                     }
                     Inbound::Bulk(bulk) => {
                         tokio::spawn(async move {
+                            let tag = bulk.tag();
+                            let seen = to.clone();
+                            let mut told = 0;
+                            let arriving = move |got: usize, of: usize| {
+                                // Told every hundredth of it, not each piece that arrives.
+                                if got < of && got - told >= of / 100 {
+                                    told = got;
+                                    let _ = seen.send(Event::Arriving {
+                                        tag,
+                                        got: got as u64,
+                                        of: of as u64,
+                                    });
+                                }
+                            };
                             // design-lint: allow(ui-blocking-io) ARC-063: on the link's own tokio thread, never the screen's.
-                            if let Ok(body) = bulk.read().await {
-                                let _ = to.send(Event::Frame(Frame::Bulk(body)));
+                            if let Ok(body) = bulk.read(arriving).await {
+                                let _ = to.send(Event::Frame(Frame::Bulk { tag, body }));
                             }
                         });
                     }

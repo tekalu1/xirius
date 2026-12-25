@@ -436,6 +436,54 @@ fn called_off_or_cut_while_a_song_opens_nothing_waits_for_it() {
     assert_eq!(p.near.remote.question(), None);
 }
 
+#[test]
+fn a_song_opening_shows_its_size_first_then_how_much_of_it_has_arrived() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut host = Studio::sample();
+    host.keep = crate::keep::Keep::at(folder.path().join("keep"));
+    // A song of many tracks: tens of kilobytes, most of a second on the link.
+    let dir = folder.path().join("Large");
+    let mut large = Studio::new(crate::song::Song::empty());
+    for i in 0..300 {
+        large
+            .song
+            .run("track.add.audio", json!({"name": format!("Track {i}")}))
+            .unwrap();
+    }
+    large.song.save_as(&dir).unwrap();
+    host.keep
+        .remember(&dir, "Large", false, xirius_core::store::now_ms());
+    host.keep.settle_recent();
+    // About 1 Mbps each way.
+    let mut p = Pair::link_to(host, wire::pair_limited(ROUND_TRIP / 2, 125_000));
+    p.until(|p| !p.near.remote.songs().is_empty());
+    let number = p.near.remote.songs()[0].number;
+    p.near.remote.open_song(number).unwrap();
+    let mut seen: Vec<(u64, u64)> = Vec::new();
+    p.until_heard(|p| {
+        if p.near.remote.question().is_some() {
+            p.near.remote.answer(crate::unsaved::Choice::Discard);
+        }
+        if let Some(super::Opening::Song { received, total }) = p.near.remote.opening() {
+            seen.push((received, total));
+        }
+        p.near.project().tracks.len() > 300
+    });
+    let (first, total) = *seen.first().expect("the size was said");
+    assert!(
+        first < total / 10,
+        "the size comes before the song: {seen:?}"
+    );
+    assert!(total > 40_000, "{total}");
+    assert!(seen.iter().all(|&(_, t)| t == total));
+    assert!(seen.windows(2).all(|w| w[0].0 <= w[1].0), "{seen:?}");
+    let parts = seen.iter().filter(|&&(r, _)| r > 0 && r < total).count();
+    assert!(
+        parts >= 5,
+        "how much has arrived is shown as it does: {seen:?}"
+    );
+}
+
 /// A host whose new song has a change not saved, and that saved a song in `folder/Songs`
 /// before.
 fn host_with_a_new_song(folder: &std::path::Path) -> Studio {

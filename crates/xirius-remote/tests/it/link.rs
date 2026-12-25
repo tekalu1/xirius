@@ -188,12 +188,13 @@ async fn a_device_pairs_and_uses_every_kind_of_flow() {
             .unwrap();
     }
 
-    // A large item on a stream of its own; `accept` returns before it is read.
+    // A large item on a stream of its own, its tag ahead of it; `accept` returns before it is
+    // read, and the reader is told how much of it has arrived as it does.
     let state = vec![7u8; 3 * 1024 * 1024];
     let sender = on_host.link().clone();
     let sent = {
         let state = state.clone();
-        tokio::spawn(async move { sender.send_bulk(&state).await })
+        tokio::spawn(async move { sender.send_bulk(42, &state).await })
     };
     match timeout(WAIT, on_guest.link().accept())
         .await
@@ -201,8 +202,18 @@ async fn a_device_pairs_and_uses_every_kind_of_flow() {
         .unwrap()
     {
         Inbound::Bulk(item) => {
-            let body = tokio::spawn(item.read()).await.unwrap().unwrap();
-            assert_eq!(body, state);
+            assert_eq!(item.tag(), 42);
+            let (body, seen) = tokio::spawn(async move {
+                let mut seen: Vec<(usize, usize)> = Vec::new();
+                let body = item.read(|got, of| seen.push((got, of))).await;
+                (body, seen)
+            })
+            .await
+            .unwrap();
+            assert_eq!(body.unwrap(), state);
+            let (got, of) = *seen.last().expect("told as it arrived");
+            assert_eq!(got, of);
+            assert!(seen.windows(2).all(|w| w[0].0 < w[1].0 && w[0].1 == of));
         }
         Inbound::Latest(_) => panic!("expected a large item"),
     }

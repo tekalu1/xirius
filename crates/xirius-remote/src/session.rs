@@ -73,11 +73,21 @@ async fn sort_streams(conn: Connection, tx: mpsc::Sender<Inbound>) {
         let tx = tx.clone();
         tokio::spawn(async move {
             let mut kind = [0u8; 1];
-            let inbound = match timeout(KIND_WAIT, recv.read_exact(&mut kind)).await {
+            let mut tag = [0u8; 8];
+            let read = timeout(KIND_WAIT, async {
+                recv.read_exact(&mut kind).await?;
+                if kind[0] == KIND_BULK {
+                    recv.read_exact(&mut tag).await?;
+                }
+                Ok::<(), iroh::endpoint::ReadExactError>(())
+            })
+            .await;
+            let inbound = match read {
                 Ok(Ok(())) if kind[0] == KIND_LATEST => Inbound::Latest(LatestReceiver {
                     rx: FrameReader::new(recv, SESSION_LIMIT),
                 }),
                 Ok(Ok(())) if kind[0] == KIND_BULK => Inbound::Bulk(BulkReceiver {
+                    tag: u64::from_be_bytes(tag),
                     rx: FrameReader::new(recv, SESSION_LIMIT),
                 }),
                 _ => {
@@ -158,13 +168,16 @@ impl Link {
         Ok(LatestSender { tx, task })
     }
 
-    /// Sends one large item (the whole song, a plug-in's state) on a stream of its own.
-    /// Not cancel-safe, like [`FrameWriter::write`]: call it from a task of its own.
-    pub async fn send_bulk(&self, body: &[u8]) -> Result<(), LinkError> {
+    /// Sends one large item (the whole song, a plug-in's state) on a stream of its own, with
+    /// `tag` ahead of it: the other side has the tag before the item, to tell what is arriving
+    /// ([`BulkReceiver::tag`]). Not cancel-safe, like [`FrameWriter::write`]: call it from a
+    /// task of its own.
+    pub async fn send_bulk(&self, tag: u64, body: &[u8]) -> Result<(), LinkError> {
         let mut send = self.conn.open_uni().await.map_err(|_| LinkError::Closed)?;
-        send.write_all(&[KIND_BULK])
-            .await
-            .map_err(|_| LinkError::Closed)?;
+        let mut head = [0u8; 9];
+        head[0] = KIND_BULK;
+        head[1..].copy_from_slice(&tag.to_be_bytes());
+        send.write_all(&head).await.map_err(|_| LinkError::Closed)?;
         let mut w = FrameWriter::new(send, SESSION_LIMIT);
         w.write(body).await?;
         w.get_mut().finish().map_err(|_| LinkError::Closed)?;
@@ -271,13 +284,20 @@ pub enum Inbound {
 /// arrive: call it from a task of its own, not from the loop that reads the operation stream.
 #[derive(Debug)]
 pub struct BulkReceiver {
+    tag: u64,
     rx: FrameReader<RecvStream>,
 }
 
 impl BulkReceiver {
-    /// The whole item.
-    pub async fn read(mut self) -> Result<Vec<u8>, LinkError> {
-        match self.rx.read().await {
+    /// What the sender said the item is ([`Link::send_bulk`]).
+    pub fn tag(&self) -> u64 {
+        self.tag
+    }
+
+    /// The whole item. `seen` is told how much of it has arrived, as sent, and of how much,
+    /// each time more of it does.
+    pub async fn read(mut self, seen: impl FnMut(usize, usize)) -> Result<Vec<u8>, LinkError> {
+        match self.rx.read_seen(seen).await {
             Ok(Some(body)) => Ok(body),
             Ok(None) => Err(LinkError::Closed),
             Err(e) => {

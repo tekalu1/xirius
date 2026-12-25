@@ -51,7 +51,9 @@ impl Studio {
                 }
                 Event::Frame(Frame::Op(body)) => link.op.ask(proto::decode::<ToHost>(&body)?),
                 Event::Frame(Frame::Latest(body)) => link.op.hear(proto::decode::<Heard>(&body)?),
-                Event::Frame(Frame::Bulk(_) | Frame::Datagram(_)) => return Err(Malformed),
+                Event::Frame(Frame::Bulk { .. } | Frame::Datagram(_)) | Event::Arriving { .. } => {
+                    return Err(Malformed);
+                }
             }
         }
         if now.saturating_duration_since(link.heard_at) > proto::GONE_AFTER {
@@ -63,8 +65,11 @@ impl Studio {
         for out in link.op.take_out() {
             let frame = match out {
                 Outgoing::Op(m) => Frame::Op(proto::encode(&m)),
-                Outgoing::Bulk(b) => Frame::Bulk(proto::encode(&b)),
-                Outgoing::Encoded(b) => Frame::Bulk(b),
+                Outgoing::Bulk(b) => Frame::Bulk {
+                    tag: 0,
+                    body: proto::encode(&b),
+                },
+                Outgoing::Whole { serial, body } => Frame::Bulk { tag: serial, body },
                 Outgoing::Datagram(d) => Frame::Datagram(d),
             };
             link.wire.send(frame, now);
@@ -137,6 +142,19 @@ impl NearLink {
             held: VecDeque::new(),
             early: None,
             said_at: None,
+        }
+    }
+
+    /// Part of a bulk item arrived: `got` of the `of` bytes sent. Of the whole song being
+    /// opened, the screen shows as much of the size the host said.
+    fn arriving(&mut self, tag: u64, got: u64, of: u64) {
+        // Tag 0 is anything but a whole song; once the operation stream named the song, only it.
+        if tag == 0 || of == 0 || self.awaiting.is_some_and(|serial| serial != tag) {
+            return;
+        }
+        if let Some(Opening::Song { received, total }) = &mut self.opening {
+            let part = u128::from(*total) * u128::from(got.min(of)) / u128::from(of);
+            *received = u64::try_from(part).unwrap_or(*total);
         }
     }
 }
@@ -212,9 +230,10 @@ impl Studio {
                 Event::Frame(Frame::Op(body)) => {
                     self.near_op(link, proto::decode::<ToNear>(&body)?, now);
                 }
-                Event::Frame(Frame::Bulk(body)) => {
+                Event::Frame(Frame::Bulk { body, .. }) => {
                     self.near_bulk_in(link, proto::decode::<Bulk>(&body)?, now);
                 }
+                Event::Arriving { tag, got, of } => link.arriving(tag, got, of),
                 Event::Frame(Frame::Datagram(d)) => {
                     let (kind, rest) = d.split_first().ok_or(Malformed)?;
                     if proto::Datagram::of(*kind) == Some(proto::Datagram::Sound) {
@@ -343,6 +362,11 @@ impl Studio {
     }
 
     fn near_bulk(&mut self, link: &mut NearLink, bulk: Bulk, now: Instant) {
+        if let (Bulk::Texts { texts }, Some(Opening::Extras { received, .. })) =
+            (&bulk, &mut link.opening)
+        {
+            *received += texts.iter().map(|(_, t)| t.len() as u64).sum::<u64>();
+        }
         let Some((shadow, session)) = self.song.shadow_mut() else {
             return;
         };
