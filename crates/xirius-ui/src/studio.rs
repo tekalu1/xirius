@@ -761,6 +761,8 @@ pub struct Studio {
     /// Editing the arrangement with the pointer (ARR, AUT, EDT).
     pub arrange: crate::arrange::Arrange,
     pub transport: crate::transport::Transport,
+    /// Operating this device from another, and another from this one (ARC-063, ARC-064).
+    pub remote: crate::remote::Remote,
     pub mixer: crate::mixer::Mixer,
     /// A copy or a paste of inserts waiting for what their plug-ins hold now (MIX-045).
     pub(crate) inserts_wait: Option<crate::insert_states::Wait>,
@@ -988,6 +990,7 @@ impl Studio {
             over: crate::independent::Over::default(),
             arrange: crate::arrange::Arrange::default(),
             transport: crate::transport::Transport::new(xirius_session::output::OutputMode::None),
+            remote: crate::remote::Remote::default(),
             mixer: crate::mixer::Mixer::default(),
             inserts_wait: None,
             draft_pull: None,

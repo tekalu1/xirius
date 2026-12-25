@@ -38,6 +38,8 @@ xirius-vst3 = { path = "../xirius-vst3" }
 xirius-mcp = { path = "../xirius-mcp" }
 # The settings (SET-001): the screen changes them through the same commands as the CLI.
 xirius-prefs = { path = "../xirius-prefs" }
+# Operating this device from another, and another from this one (ARC-063, ARC-064).
+xirius-remote = { path = "../xirius-remote" }
 rfd = "0.17.2"
 serde_json = "1"
 unicode-segmentation = "1"

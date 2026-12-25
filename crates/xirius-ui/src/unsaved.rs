@@ -34,7 +34,7 @@ pub(crate) struct SaveAsk {
 
 /// The three answers to 「変更を保存しますか」, left to right (the owner's order).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Choice {
+pub enum Choice {
     Cancel,
     Discard,
     Save,
