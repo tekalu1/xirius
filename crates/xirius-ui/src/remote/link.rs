@@ -153,6 +153,8 @@ impl Studio {
                         if let Some(far) = &mut self.transport.far {
                             far.sound(rest, mode, max_ms);
                         }
+                    } else if proto::Datagram::of(*kind) == Some(proto::Datagram::Meters) {
+                        self.far_meters(rest, now);
                     }
                 }
                 Event::Frame(Frame::Latest(_)) => return Err(Malformed),
@@ -266,10 +268,14 @@ impl Studio {
                 self.near_lost(link);
             }
             ToNear::Whole { .. } => {}
+            ToNear::More(told) => self.far_told(told, now),
         }
     }
 
     fn near_bulk(&mut self, link: &mut NearLink, bulk: Bulk, now: Instant) {
+        if let Bulk::Peaks { clip, peaks } = &bulk {
+            return self.far_peaks_came(clip, peaks);
+        }
         let Some((shadow, session)) = self.song.shadow_mut() else {
             return;
         };
@@ -325,6 +331,7 @@ impl Studio {
                 None => {}
             }
         }
+        self.far_send(&mut out, now);
         self.near_check(link, now, &mut out);
         let quiet = link
             .said_at

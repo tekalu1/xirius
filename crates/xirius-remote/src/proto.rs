@@ -65,6 +65,8 @@ pub enum ToHost {
     /// Nothing else to say: the near side is still there. Sent every [`HERE_EVERY`] that
     /// nothing else is; the host gives the song back after [`GONE_AFTER`] without a word.
     Here,
+    /// What the screen shows of the host beyond the song ([`crate::more`]).
+    More(crate::more::Ask),
 }
 
 /// A transport button, as the near side's screen pressed it.
@@ -150,6 +152,8 @@ pub enum ToNear {
     /// The whole song `serial` goes on a bulk stream now: what follows on this stream is
     /// taken after it, whichever arrives first.
     Whole { serial: u64 },
+    /// What the screen shows of the host beyond the song ([`crate::more`]).
+    More(crate::more::Told),
 }
 
 /// A song of the host's recent list.
@@ -209,7 +213,7 @@ pub struct Heard {
 pub enum Datagram {
     /// The rest is an audio packet (`remote_audio::Packet`).
     Sound = 1,
-    /// The rest is the meters: JSON of `Vec<(String, f32, f32)>` (strip, left, right).
+    /// The rest is the meters ([`crate::more::Meters`]).
     Meters = 2,
 }
 
@@ -281,6 +285,10 @@ mod tests {
                 seen: 4,
                 hash: "00ff".into(),
             },
+            ToHost::More(crate::more::Ask::Plugins),
+            ToHost::More(crate::more::Ask::Peaks {
+                clips: vec!["clp7".into()],
+            }),
         ];
         for a in asks {
             assert_eq!(decode::<ToHost>(&encode(&a)).unwrap(), a);
@@ -292,6 +300,15 @@ mod tests {
             head: Head::default(),
         };
         assert_eq!(decode::<ToNear>(&encode(&told)).unwrap(), told);
+        let more = ToNear::More(crate::more::Told::Answer {
+            id: 2,
+            result: Ok(serde_json::json!({"rows": []})),
+        });
+        assert_eq!(decode::<ToNear>(&encode(&more)).unwrap(), more);
+        assert_eq!(
+            decode::<ToHost>(br#"{"t":"more","m":"format_disk"}"#),
+            Err(Malformed)
+        );
     }
 
     #[test]

@@ -22,6 +22,7 @@ use xirius_core::model::Project;
 use xirius_core::session::{RunOptions, RunResult};
 use xirius_core::{CmdError, ErrorCode};
 use xirius_engine::tap::HeardTap;
+use xirius_remote::more::Ask as More;
 use xirius_remote::proto::{
     self, Bulk, Head, Heard, Play, Playing, Seq, SongEntry, Stage, ToHost, ToNear,
 };
@@ -101,6 +102,11 @@ impl Operated {
         std::mem::take(&mut self.out)
     }
 
+    /// Something for the operating device, after what is said already.
+    pub(crate) fn tell(&mut self, out: Outgoing) {
+        self.out.push(out);
+    }
+
     /// Takes a message of the operation stream, to run on the next step.
     pub(crate) fn ask(&mut self, ask: ToHost) {
         self.asks.push_back(ask);
@@ -174,6 +180,7 @@ impl Studio {
     /// The other device is gone: what it asked and was not run is dropped, the sound goes
     /// back to the device it went to before, and this screen takes edits again.
     pub(crate) fn end_operated(&mut self, op: Operated) {
+        self.served_end();
         if self.transport.playing {
             self.transport.pause();
         }
@@ -214,6 +221,7 @@ impl Studio {
         self.finish_check(op);
         self.send_texts(op, now);
         self.send_sound(op);
+        self.served_step(op, now);
     }
 
     /// Whether the song is busy with something of its own (opening, saving, preparing).
@@ -363,7 +371,8 @@ impl Studio {
                     }
                 }
             }
-            ToHost::Peaks { .. } => refuse(op, "波形はまだ送れません"),
+            ToHost::Peaks { clip } => self.served_ask(op, More::Peaks { clips: vec![clip] }),
+            ToHost::More(ask) => self.served_ask(op, ask),
             ToHost::Check { seen, hash } => {
                 // A change on its way to the other side is compared once it has it.
                 if seen == op.foreign && op.check.is_none() {
@@ -414,7 +423,7 @@ impl Studio {
             &args,
             &project,
         );
-        if let Err(e) = checked {
+        if let Err(e) = checked.and_then(|()| self.served_plugin_check(name, &args)) {
             self.answer(op, seq, Err(e));
             return;
         }

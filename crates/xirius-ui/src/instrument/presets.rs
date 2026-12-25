@@ -206,8 +206,14 @@ impl Studio {
     /// which must not write).
     fn read_presets(&mut self, seed: bool) -> bool {
         self.instruments.presets.read_at = Some(Instant::now());
-        // design-lint: allow(ui-blocking-io) UI-332 review: on the window thread the session answers from its cache and reads the files on a background job.
-        let Ok(data) = self.song.run("preset.list", json!({ "values": true })) else {
+        // A song of the host: its presets, once they came (UI-391).
+        let far = self.far_query("preset.list", &json!({ "values": true }));
+        let data = match far {
+            Some(answer) => answer.ready(),
+            // design-lint: allow(ui-blocking-io) UI-332 review: on the window thread the session answers from its cache and reads the files on a background job.
+            None => self.song.run("preset.list", json!({ "values": true })).ok(),
+        };
+        let Some(data) = data else {
             return false;
         };
         #[cfg(test)]
@@ -251,6 +257,7 @@ impl Studio {
             || !self.instruments.open.is_empty()
             || !self.mixer.editors.is_empty())
             && self.browser.track_library.is_none()
+            && !self.browser.far
         {
             self.browser.track_library = Some(Vec::new());
             // design-lint: allow(ui-blocking-io) BRW-017: the file index is read on the song owner through io_command::handles.

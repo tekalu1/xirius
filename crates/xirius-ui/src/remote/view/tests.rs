@@ -441,6 +441,50 @@ fn a_lost_link_waits_a_second_then_says_so_and_then_asks() {
     );
 }
 
+/// The menu says the round trip the link measured (here a link of 100 ms each way), above
+/// 「切断」; a link that has none, or is not ready, says nothing of it. The row takes no press.
+#[test]
+fn the_menu_says_the_round_trip_the_link_measured() {
+    use crate::remote::wire::Wire;
+    let (mut s, g) = editing();
+    let tag = super::bar::tag(&s, &s.bar_layout(g.size.0)).unwrap();
+    assert_eq!(tag.latency(), None);
+    let spots: Vec<Spot> = super::bar::menu(&tag).1.iter().map(|(s, _)| *s).collect();
+    assert_eq!(spots, vec![Spot::MenuCut], "no measure, no row");
+    let (near, _host) = crate::remote::wire::pair(std::time::Duration::from_millis(100));
+    stage(&mut s).link.as_mut().unwrap().rtt = near.rtt();
+    let tag = super::bar::tag(&s, &s.bar_layout(g.size.0)).unwrap();
+    assert_eq!(tag.latency().as_deref(), Some("200 ms"));
+    let spots: Vec<Spot> = super::bar::menu(&tag).1.iter().map(|(s, _)| *s).collect();
+    assert_eq!(spots, vec![Spot::MenuLatency, Spot::MenuCut]);
+    s.remote_bar_press(&g, Spot::Tag);
+    assert!(s.remote_view.menu);
+    let row = s.remote_rect(&g, Spot::MenuLatency).unwrap();
+    let (x, y) = (row.x + row.w / 2.0, row.y + row.h / 2.0);
+    assert_eq!(s.remote_hit(&g, x, y), Some(Hit::Remote(Spot::MenuLatency)));
+    s.remote_bar_press(&g, Spot::MenuLatency);
+    assert!(s.remote_view.menu, "the row only says");
+    assert!(stage(&mut s).link.is_some());
+    let marks = crate::a11y::marks(&s, &g);
+    let menu = marks.iter().find(|m| m.key == "remote-menu").unwrap();
+    let row = menu
+        .children
+        .iter()
+        .find(|m| m.key == "remote-menu-latency")
+        .unwrap();
+    assert_eq!(row.node.value(), Some("200 ms"));
+    // Under a millisecond is still measured.
+    stage(&mut s).link.as_mut().unwrap().rtt = Some(std::time::Duration::from_micros(300));
+    let tag = super::bar::tag(&s, &s.bar_layout(g.size.0)).unwrap();
+    assert_eq!(tag.latency().as_deref(), Some("1 ms"));
+    // Not ready: nothing said.
+    let id = stage::sample_id(0);
+    stage(&mut s).linked(id, LinkState::Reconnecting { attempt: 1 });
+    stage(&mut s).link.as_mut().unwrap().rtt = Some(std::time::Duration::from_millis(40));
+    let tag = super::bar::tag(&s, &s.bar_layout(g.size.0)).unwrap();
+    assert_eq!(tag.latency(), None);
+}
+
 /// A screen reader reads the mark as a button with a menu, and the card alone while it shows.
 #[test]
 fn a_screen_reader_reads_the_mark_and_the_card() {

@@ -2217,6 +2217,7 @@ impl Studio {
         self.auto_settle();
         self.sync_param_steps();
         let levels = self.transport.take_levels();
+        let levels = self.remote_levels(levels);
         let meters = self.mixer.meters.feed(&levels);
         let inputs = self.watch_inputs();
         let scan = self.poll_plugin_scan();

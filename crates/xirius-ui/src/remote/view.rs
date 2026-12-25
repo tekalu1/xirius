@@ -335,6 +335,8 @@ impl Studio {
             return changed;
         }
         let now = Instant::now();
+        // The host's song closed: this PC's plugins and files come back.
+        self.far_settle();
         changed |= self.remote_question_tick();
         changed |= self.remote_opening_tick(crate::wait::now());
         changed |= self.remote_login_tick(now);

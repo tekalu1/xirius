@@ -841,6 +841,9 @@ impl Browser {
     // --------------------------------------------------------------- rows
 
     pub(crate) fn file_rows(&self) -> Vec<BRow> {
+        if self.far {
+            return vec![BRow::Note(crate::remote::more::near::NO_FILES)];
+        }
         let loc = self.location();
         let Some(top) = loc.path.clone() else {
             forget();

@@ -309,6 +309,11 @@ fn the_host_s_sound_reaches_the_near_side_where_the_host_plays_and_is_not_silent
     let mut audible = 0;
     let mut positions = Vec::new();
     for d in &packets {
+        // The meters go beside the sound while it plays; each is whole.
+        if d[0] == proto::Datagram::Meters as u8 {
+            assert!(xirius_remote::more::Meters::decode(&d[1..]).is_some());
+            continue;
+        }
         assert_eq!(d[0], proto::Datagram::Sound as u8);
         let packet = Packet::parse(&d[1..]).expect("a packet of the sound");
         if !packet.audio.is_empty() {

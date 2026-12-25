@@ -113,7 +113,7 @@ impl Hit {
             Hit::Remote(spot) => {
                 use crate::remote::view::bar::Spot;
                 match spot {
-                    Spot::Menu | Spot::Away => Want::Plain,
+                    Spot::Menu | Spot::MenuLatency | Spot::Away => Want::Plain,
                     Spot::Tag | Spot::MenuCut | Spot::Button(_) => Want::Press,
                 }
             }

@@ -56,6 +56,10 @@ pub const SHOTS: &[Shot] = shots![
     "7-37-far-ask" => 29,
     "7-38-far-open" => 30,
     "7-39-start-fail" => 31,
+    "8-40-far-wave" => 32,
+    "8-41-far-meters" => 33,
+    "8-42-far-plugins" => 34,
+    "8-43-latency" => 35,
 ];
 
 pub const NARROW: &[Shot] = shots![
@@ -146,6 +150,112 @@ fn devices(s: &mut Studio) {
         stage::sample_peer(2, LIVING, Some(3)),
     ];
     on(s).operator = None;
+}
+
+/// [`editing`], the song shown as the studio PC's: what the near side shows of the host.
+fn far_song(s: &mut Studio, g: &Geometry) {
+    editing(s, g);
+    s.song.show_remote(Instant::now());
+    s.far_settle();
+}
+
+/// A made-up take of `secs` seconds: phrases that swell and fall.
+fn take(secs: f32, seed: u32) -> xirius_session::peaks::Peaks {
+    let rate = 48_000u32;
+    let n = (secs * rate as f32) as usize;
+    let phrase = 1.6 + (seed % 3) as f32 * 0.4;
+    let wave: Vec<f32> = (0..n)
+        .map(|i| {
+            let t = i as f32 / rate as f32;
+            let at = (t % phrase) / phrase;
+            let swell =
+                (at * std::f32::consts::PI).sin().powf(1.5) * if at > 0.85 { 0.2 } else { 1.0 };
+            let body = (t * 220.0 * std::f32::consts::TAU).sin() * 0.6
+                + (t * (331.0 + seed as f32) * std::f32::consts::TAU).sin() * 0.3;
+            swell * body * 0.8
+        })
+        .collect();
+    xirius_session::peaks::Peaks::from_samples(rate, &wave, &wave)
+}
+
+/// The audio clips' peaks as they came from the host; the last one still on its way.
+fn far_waves(s: &mut Studio) {
+    let now = Instant::now();
+    let clips: Vec<_> = s
+        .project()
+        .tracks
+        .values()
+        .flat_map(|t| &t.clips)
+        .filter_map(|c| match &c.body {
+            xirius_core::model::ClipBody::Audio { file, .. } => Some((c.id, file.clone())),
+            _ => None,
+        })
+        .collect();
+    for (id, file) in &clips {
+        let _ = s.far_peaks(*id, file);
+    }
+    s.far_send(&mut Vec::new(), now);
+    let last = clips.len().saturating_sub(1);
+    for (i, (id, _)) in clips.iter().enumerate().take(last) {
+        s.far_peaks_came(&id.to_string(), &take(60.0, i as u32).to_bytes());
+    }
+}
+
+/// The host's levels at the moment heard here, as its meters' datagrams carry them.
+fn far_meters(s: &mut Studio) {
+    use xirius_remote::more::{MASTER, Meters};
+    let mut strips: Vec<(u32, [u8; 4])> = s
+        .project()
+        .tracks
+        .keys()
+        .filter(|t| t.0 != 0)
+        .zip(
+            [
+                [200u8, 196, 170, 166],
+                [176, 182, 150, 154],
+                [150, 140, 120, 112],
+                [188, 180, 160, 150],
+            ]
+            .into_iter()
+            .cycle(),
+        )
+        .filter_map(|(t, b)| Some((u32::try_from(t.0).ok()?, b)))
+        .collect();
+    strips.push((MASTER, [206, 204, 180, 178]));
+    let meters = Meters {
+        at: s.playhead,
+        playing: true,
+        strips,
+    };
+    let now = Instant::now();
+    for d in meters.encode(xirius_remote::proto::Datagram::Meters as u8) {
+        s.far_meters(&d[1..], now);
+    }
+    // Heard now: the meters show them as the frame does while it plays.
+    s.transport.playing = true;
+    let levels = s.remote_levels(Default::default());
+    s.transport.playing = false;
+    s.mixer.meters.feed(&levels);
+}
+
+/// The plugins the studio PC has, as it told them: made-up names.
+fn far_plugins(s: &mut Studio) {
+    use xirius_remote::more::{Plugin, Told};
+    let plugin = |name: &str, vendor: &str, kind: &str, id: &str| Plugin {
+        name: name.into(),
+        vendor: vendor.into(),
+        kind: kind.into(),
+        id: id.into(),
+    };
+    let plugins = vec![
+        plugin("Glass Comp", "Northwind Audio", "effect", "vst3:6A1F00C2"),
+        plugin("Plate 140", "Northwind Audio", "effect", "vst3:6A1F00C7"),
+        plugin("Tape Echo", "Harbor DSP", "effect", "clap:harbor.tape-echo"),
+        plugin("Air EQ", "Harbor DSP", "effect", "vst3:9B20011E"),
+        plugin("Soft Clip", "Lumen Tools", "effect", "clap:lumen.soft-clip"),
+        plugin("Analog Poly", "Harbor DSP", "instrument", "vst3:9B200201"),
+    ];
+    s.far_told(Told::Plugins { plugins }, Instant::now());
 }
 
 /// Why remote control could not start, as the link says it.
@@ -325,6 +435,38 @@ fn play(s: &mut Studio, g: &Geometry, n: u8) {
             on(s).failure = Some(FAILED.into());
             settle(s, g);
         }
+        // The studio PC's song: its clips' peaks as they came, one still on its way.
+        32 => {
+            far_song(s, g);
+            far_waves(s);
+            // The audio tracks in view.
+            s.drawer_open = false;
+            s.scroll.1 = 420.0;
+        }
+        // Its meters, where the sound is.
+        33 => {
+            far_song(s, g);
+            s.press(g, Hit::Tab(crate::studio::DrawerTab::Mixer));
+            far_meters(s);
+        }
+        // Its plugins in the browser.
+        34 => {
+            far_song(s, g);
+            far_plugins(s);
+            s.browser.open = true;
+            s.browser.tab = crate::browser::RailTab::Effects;
+            s.browser.effect_view = crate::browser::View::Vendor;
+        }
+        // The menu of the mark, with the round trip the link measured.
+        35 => {
+            far_song(s, g);
+            far_plugins(s);
+            if let Some(link) = on(s).link.as_mut() {
+                link.rtt = Some(Duration::from_millis(38));
+            }
+            settle(s, g);
+            s.press(g, Hit::Remote(super::bar::Spot::Tag));
+        }
         _ => {}
     }
     // The pictures hold still: no tip from where the pointer was.
@@ -422,5 +564,39 @@ mod tests {
                 .as_ref()
                 .is_some_and(|t| t.alert && t.text.ends_with(FAILED))
         );
+        play(&mut s, &g, 32);
+        let looks: Vec<_> = s
+            .project()
+            .tracks
+            .values()
+            .flat_map(|t| &t.clips)
+            .filter_map(|c| match &c.body {
+                xirius_core::model::ClipBody::Audio { file, .. } => s.far_peaks(c.id, file),
+                _ => None,
+            })
+            .collect();
+        let ready = looks
+            .iter()
+            .filter(|l| matches!(l, crate::wave::Look::Ready(_)))
+            .count();
+        let making = looks
+            .iter()
+            .filter(|l| matches!(l, crate::wave::Look::Making))
+            .count();
+        assert!(
+            ready >= 1 && making == 1,
+            "{ready} ready, {making} on the way"
+        );
+        play(&mut s, &g, 33);
+        let master = s.mixer.meters.get(xirius_session::host::Strip::Master);
+        assert!(master.level[0] > 0.0);
+        play(&mut s, &g, 34);
+        assert!(s.browser.far);
+        assert_eq!(s.mixer.catalog.as_ref().unwrap().entries.len(), 6);
+        assert!(s.browser.file_rows().len() == 1);
+        play(&mut s, &g, 35);
+        assert!(s.remote_view.menu);
+        let tag = super::super::bar::tag(&s, &s.bar_layout(g.size.0)).unwrap();
+        assert_eq!(tag.latency().as_deref(), Some("38 ms"));
     }
 }
