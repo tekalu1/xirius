@@ -27,7 +27,7 @@ use xirius_core::session::{RunOptions, RunResult};
 use xirius_core::{CmdError, ErrorCode};
 use xirius_engine::tap::HeardTap;
 use xirius_remote::proto::{
-    self, Bulk, Head, Heard, Play, Playing, Seq, SongEntry, Stage, ToHost, ToNear,
+    self, Bulk, Head, Heard, Play, Playing, SaveState, Seq, SongEntry, Stage, ToHost, ToNear,
 };
 use xirius_session::output::OutputMode;
 use xirius_session::remote_audio;
@@ -72,6 +72,8 @@ pub(crate) fn hand_tap(slot: &Option<TapSlot>, audio: &mut xirius_engine::AudioE
 pub(crate) struct Operated {
     /// The song as last told.
     sent: Arc<Project>,
+    /// The history and the saving as last told.
+    head: Head,
     /// The host's own changes told.
     foreign: u64,
     /// The whole songs sent.
@@ -167,6 +169,7 @@ impl Studio {
     pub(crate) fn begin_operated(&mut self, now: Instant) -> Operated {
         Operated {
             sent: self.project(),
+            head: Head::default(),
             foreign: 0,
             wholes: 0,
             asks: VecDeque::new(),
@@ -257,6 +260,7 @@ impl Studio {
             // first as a change.
             if op.using() && op.quiet_until.is_none() && !op.opening {
                 self.tell_changes(op);
+                self.tell_head_alone(op);
             }
             while op.job.is_none()
                 && !self.busy()
@@ -286,6 +290,7 @@ impl Studio {
     }
 
     fn head(&self) -> Head {
+        use crate::keep::SaveMark;
         Head {
             cursor: self.song.cursor(),
             can_undo: self.song.can_undo(),
@@ -293,6 +298,28 @@ impl Studio {
             label: self.song.current_label(),
             unsaved: self.song.unsaved(),
             name: self.project().name.clone(),
+            mark: match self.save_mark() {
+                SaveMark::Hidden => SaveState::Hidden,
+                SaveMark::Unsaved => SaveState::Unsaved,
+                SaveMark::Saving => SaveState::Saving,
+                SaveMark::Saved => SaveState::Saved,
+                SaveMark::Failed => SaveState::Failed,
+            },
+        }
+    }
+
+    /// The history and the saving, as told now with the song or a change.
+    fn tell_head(&self, op: &mut Operated) -> Head {
+        op.head = self.head();
+        op.head.clone()
+    }
+
+    /// The history or the saving changed without the song (a save that ended): told alone.
+    fn tell_head_alone(&self, op: &mut Operated) {
+        let head = self.head();
+        if head != op.head {
+            op.head = head.clone();
+            op.out.push(Outgoing::Op(ToNear::Head(head)));
         }
     }
 
@@ -312,7 +339,7 @@ impl Studio {
         }
         op.foreign += 1;
         self.forget_had(op, &mut delta);
-        let head = self.head();
+        let head = self.tell_head(op);
         op.out.push(Outgoing::Op(ToNear::Changed {
             seen: op.foreign,
             delta,
@@ -353,7 +380,7 @@ impl Studio {
         op.sent = project;
         op.wholes += 1;
         let serial = op.wholes;
-        let head = self.head();
+        let head = self.tell_head(op);
         let body = proto::encode(&Bulk::Song {
             serial,
             seen: op.foreign,
@@ -551,7 +578,7 @@ impl Studio {
         let mut delta = SongDelta::between(&op.sent, &now).unwrap_or_default();
         op.sent = now;
         self.forget_had(op, &mut delta);
-        let head = self.head();
+        let head = self.tell_head(op);
         op.out.push(Outgoing::Op(ToNear::Done {
             seq,
             result: result.map(|r| r.data).map_err(scrub),

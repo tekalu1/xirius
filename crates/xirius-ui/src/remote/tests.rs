@@ -484,6 +484,42 @@ fn a_song_opening_shows_its_size_first_then_how_much_of_it_has_arrived() {
     );
 }
 
+#[test]
+fn the_save_mark_here_is_the_host_s() {
+    use crate::keep::SaveMark;
+    let folder = tempfile::tempdir().unwrap();
+    let mut host = Studio::new(crate::song::Song::empty());
+    host.song
+        .run("track.add.audio", json!({"name": "Saved"}))
+        .unwrap();
+    host.song.save_as(&folder.path().join("Saved")).unwrap();
+    host.after_edit();
+    let mut p = Pair::link_to(host, wire::pair(ROUND_TRIP / 2));
+    p.near.remote.ask(ToHost::Resend).unwrap();
+    p.until(|p| p.near.song.shadow().is_some_and(|s| !s.is_offline()));
+    p.settle();
+    // The mark here comes to be the host's, whatever this side's copy has done.
+    let same = |p: &mut Pair| {
+        p.until(|p| p.host.save_mark() == p.near.save_mark());
+        p.near.save_mark()
+    };
+    let saved = [SaveMark::Saved, SaveMark::Saving];
+    assert!(saved.contains(&same(&mut p)));
+    // An edit from here: not saved, there and here.
+    let track = track_named(&p.near, "Saved").unwrap();
+    p.near
+        .song
+        .run("track.volume.set", json!({"ids": [track], "db": -3.0}))
+        .unwrap();
+    p.settle();
+    assert_eq!(same(&mut p), SaveMark::Unsaved);
+    // Saved from here: saved there, and said so here.
+    assert!(p.near.far_command("project.save", serde_json::Map::new()));
+    p.settle();
+    p.until(|p| p.host.save_mark() != SaveMark::Unsaved);
+    assert!(saved.contains(&same(&mut p)));
+}
+
 /// A host whose new song has a change not saved, and that saved a song in `folder/Songs`
 /// before.
 fn host_with_a_new_song(folder: &std::path::Path) -> Studio {

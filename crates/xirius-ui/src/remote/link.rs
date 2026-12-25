@@ -304,7 +304,10 @@ impl Studio {
 
     fn near_told(&mut self, link: &mut NearLink, message: ToNear, now: Instant) {
         match message {
-            m @ (ToNear::Done { .. } | ToNear::Retry { .. } | ToNear::Changed { .. }) => {
+            m @ (ToNear::Done { .. }
+            | ToNear::Retry { .. }
+            | ToNear::Changed { .. }
+            | ToNear::Head(_)) => {
                 if let ToNear::Done { result: Err(e), .. } = &m {
                     self.error = Some(e.message.clone());
                 }

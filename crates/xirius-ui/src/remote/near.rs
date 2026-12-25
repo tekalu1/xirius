@@ -313,6 +313,7 @@ impl Shadow {
                     }
                 }
             }
+            ToNear::Head(head) => self.head = head,
             _ => {}
         }
         Ok(())

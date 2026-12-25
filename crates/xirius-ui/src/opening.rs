@@ -220,6 +220,16 @@ impl Studio {
     }
 
     pub(crate) fn input_blocked(&self) -> bool {
+        self.work_holds_input()
+            // Another device operates this one (ARC-063): its edits come in, this screen's do not.
+            || self.remote.operated()
+            // A song of the PC this one operates is on its way (UI-391).
+            || self.remote_opening_holds()
+    }
+
+    /// Whether this PC's own work on the song holds the input (opening, saving, preparing):
+    /// the top bar says 「保存中」 meanwhile. Another PC operating this one is not such work.
+    pub(crate) fn work_holds_input(&self) -> bool {
         self.opening.is_some()
             || self.transport.finishing_take
             || self.saving.is_some()
@@ -228,10 +238,6 @@ impl Studio {
             || self.update.preparing()
             || self.update.launched()
             || self.inserts_wait.is_some()
-            // Another device operates this one (ARC-063): its edits come in, this screen's do not.
-            || self.remote.operated()
-            // A song of the PC this one operates is on its way (UI-391).
-            || self.remote_opening_holds()
     }
     /// Whether something short holds the window's input, and whether what comes meanwhile
     /// waits for it (`Some(true)`) or goes (`Some(false)`): a save until its veil (PRJ-031), a
