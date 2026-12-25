@@ -701,15 +701,16 @@ impl crate::studio::Studio {
             heard: link.heard,
             playhead: self.playhead,
             playing: self.transport.playing,
+            told: self.transport.far.as_ref().map(|f| f.told().clone()),
         }
     }
 
     /// Operating the host has ended (cut here, taken back there, refused): this device's own
     /// song, sound and start screen come back. Ended there, the host stays chosen on it and
     /// says why; cut here, this PC is chosen.
-    /// Only linked, nothing of this device's had changed, and nothing changes now.
     fn end_operating(&mut self, host: DeviceId) {
         self.remote.near = None;
+        // Only linked, nothing of this device's had changed, and nothing changes now.
         if self.song.shadow().is_none() {
             return;
         }

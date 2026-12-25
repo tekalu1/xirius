@@ -785,6 +785,42 @@ fn cut_here_gives_this_device_its_own_song_sound_and_start_screen_back() {
 }
 
 #[test]
+fn the_near_side_is_drawn_again_only_when_something_came_and_hears_a_lost_link_once() {
+    let mut p = Pair::new();
+    p.settle();
+    let near_steps = |p: &mut Pair, steps: usize| {
+        (0..steps)
+            .map(|_| {
+                p.now += super::STEP;
+                p.host.remote_step(p.now, false);
+                p.near.remote_step(p.now, false)
+            })
+            .filter(|&drawn| drawn)
+            .count()
+    };
+    assert_eq!(near_steps(&mut p, 100), 0, "nothing came: nothing to draw");
+    p.host.song.run("marker.add", json!({"at": 960})).unwrap();
+    assert!(near_steps(&mut p, 100) > 0, "the host's change is drawn");
+    assert_eq!(near_steps(&mut p, 100), 0);
+    p.host
+        .remote
+        .host
+        .as_mut()
+        .unwrap()
+        .wire
+        .close(CloseCode::Normal);
+    p.until(|p| p.near.remote.near.as_ref().is_some_and(|n| n.closed));
+    // Play pressed while the link is down stays pressed: the loss was taken once.
+    p.near.transport.playing = true;
+    assert_eq!(
+        near_steps(&mut p, 100),
+        0,
+        "a closed link is not drawn again"
+    );
+    assert!(p.near.transport.playing);
+}
+
+#[test]
 fn a_device_linked_again_replaces_its_old_link_and_one_operating_another_is_in_use() {
     let mut p = Pair::new();
     let now = p.now;
