@@ -23,6 +23,7 @@ use crate::monitor::InputState;
 use crate::processor::{NoteEvent, NoteKind, ProcessSetup};
 use crate::record::{AudioInput, Capture, MAX_INPUT_CHANNELS, MidiInput};
 use crate::stats::Stats;
+use crate::tap::{HeardProducer, HeardSegment, HeardTap};
 use crate::timeline::Timeline;
 use crate::tone::Tone;
 
@@ -264,6 +265,7 @@ pub struct AudioEngine {
     since_meter: u64,
     stats: Arc<Stats>,
     tap: Option<TapProducer>,
+    heard: Option<Box<HeardProducer>>,
     last_callback: Option<Instant>,
     /// Shortest callback seen, taken as the device period for spotting late callbacks.
     period: Option<Duration>,
@@ -324,6 +326,7 @@ pub fn create(plan: Plan, config: EngineConfig) -> (AudioEngine, Controller) {
         since_meter: 0,
         stats: stats.clone(),
         tap: None,
+        heard: None,
         last_callback: None,
         period: None,
         leaked_plans: 0,
@@ -370,6 +373,14 @@ impl AudioEngine {
 
     pub fn set_tap(&mut self, tap: TapProducer) {
         self.tap = Some(tap);
+    }
+
+    /// Attach before starting the audio thread. Size the rings in stereo frames and
+    /// transport segments respectively. Allow at least one max_block of frames.
+    pub fn set_heard_tap(&mut self, frames: usize, segments: usize) -> HeardTap {
+        let (producer, reader) = HeardProducer::new(self.setup().max_block, frames, segments);
+        self.heard = Some(Box::new(producer));
+        reader
     }
 
     /// Renders, meters and taps as usual but hands the device zeros, so tests on a machine in
@@ -669,6 +680,16 @@ impl AudioEngine {
                 if let Some(c) = &mut self.capture {
                     c.segment(done, seg, at);
                 }
+                if let Some(tap) = &mut self.heard {
+                    tap.pending.push(HeardSegment {
+                        position: self.position + done as u64,
+                        song_position: self.transport.pos,
+                        frames: seg,
+                        playing: self.transport.playing,
+                        advancing: at.is_some(),
+                        serial: self.transport.serial,
+                    });
+                }
                 self.plan.process_segment(
                     &mut self.left[done..done + seg],
                     &mut self.right[done..done + seg],
@@ -711,33 +732,43 @@ impl AudioEngine {
             mon_r.fill(0.0);
             self.input_state.mix(heard, n, mon_l, mon_r);
             // The click, the test tone and the monitor go to the device only: not into the
-            // meters, the tap or the recording. The output's peak is kept before a silent output
+            // meters, the master tap or the recording. The output's peak is kept before a silent output
             // drops it, so a test reads what would have been heard.
             let click = &self.click_buf[..n];
             let mut peak = [0f32; 2];
-            for (i, frame) in chunk.chunks_exact_mut(channels).enumerate() {
-                let tone = self.tone.as_mut().map_or([0.0; 2], |t| t.next_frame());
-                let preview = self.audition.next_frame();
-                let pair = [
-                    preview[0] + l[i] + mon_l[i] + click[i] + tone[0],
-                    preview[1] + r[i] + mon_r[i] + click[i] + tone[1],
-                ];
-                peak = [peak[0].max(pair[0].abs()), peak[1].max(pair[1].abs())];
-                if silent {
-                    frame.fill(0.0);
-                } else if channels == 1 {
-                    frame[0] = 0.5 * (l[i] + r[i] + mon_l[i] + mon_r[i] + preview[0] + preview[1])
-                        + click[i]
-                        + tone[0]
-                        + tone[1];
-                } else {
-                    frame.fill(0.0);
-                    for (channel, sample) in self.output_channels.into_iter().zip(pair) {
-                        if let Some(out) = frame.get_mut(channel) {
-                            *out += sample;
+            let device = chunk
+                .chunks_exact_mut(channels)
+                .enumerate()
+                .map(|(i, frame)| {
+                    let tone = self.tone.as_mut().map_or([0.0; 2], |t| t.next_frame());
+                    let preview = self.audition.next_frame();
+                    let pair = [
+                        preview[0] + l[i] + mon_l[i] + click[i] + tone[0],
+                        preview[1] + r[i] + mon_r[i] + click[i] + tone[1],
+                    ];
+                    peak = [peak[0].max(pair[0].abs()), peak[1].max(pair[1].abs())];
+                    if silent {
+                        frame.fill(0.0);
+                    } else if channels == 1 {
+                        frame[0] = 0.5
+                            * (l[i] + r[i] + mon_l[i] + mon_r[i] + preview[0] + preview[1])
+                            + click[i]
+                            + tone[0]
+                            + tone[1];
+                    } else {
+                        frame.fill(0.0);
+                        for (channel, sample) in self.output_channels.into_iter().zip(pair) {
+                            if let Some(out) = frame.get_mut(channel) {
+                                *out += sample;
+                            }
                         }
                     }
-                }
+                    pair
+                });
+            if let Some(tap) = &mut self.heard {
+                tap.render(device);
+            } else {
+                device.for_each(drop);
             }
             self.stats.record_output_peak(peak);
             if let Some(tap) = &mut self.tap {
