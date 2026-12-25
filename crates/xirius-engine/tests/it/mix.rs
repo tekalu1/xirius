@@ -524,3 +524,150 @@ fn the_test_tone_plays_left_then_right_on_the_device_only_and_a_silent_output_st
     assert_all(&out, 0.0);
     assert_eq!(stats.tone_left(), 0);
 }
+
+#[test]
+fn heard_matches_device_bit_for_bit_even_when_silent() {
+    use xirius_engine::{click::Click, record::MockInput, tone::Tone};
+    let mix = |silent: bool, extras: bool| {
+        let (mut audio, mut control) =
+            engine::create(plan(vec![dc_track(0.25)], vec![]), EngineConfig::default());
+        audio.set_silent(silent);
+        control.send(Command::Play).ok().unwrap();
+        // Play cancels an existing audition. Apply it before starting the preview.
+        audio.render(&mut [], 2);
+        let port = control.audition();
+        port.start(1);
+        assert_eq!(port.feed(1, &[0.125; 97], &[-0.125; 97]), 97);
+        let click = Click::new(48_000.0, vec![(0, 0)], 24_000.0, 4, 0.5);
+        control
+            .send(Command::SetClick(Some(Box::new(click))))
+            .ok()
+            .unwrap();
+        if extras {
+            let input = MockInput::sine(48_000.0, 440.0, 0.5);
+            control
+                .send(Command::SetInput(Some(Box::new(input))))
+                .ok()
+                .unwrap();
+            audio.input_state().set_monitor(1, 1);
+            control
+                .send(Command::SetTone(Some(Box::new(Tone::new(48_000.0)))))
+                .ok()
+                .unwrap();
+        }
+        let (tx, mut master) = rtrb::RingBuffer::new(194);
+        audio.set_tap(tx);
+        let mut tap = silent.then(|| audio.set_heard_tap(97, 2));
+        let mut out = [1.0; 194];
+        audio.render(&mut out, 2);
+        assert!(
+            master
+                .read_chunk(194)
+                .unwrap()
+                .into_iter()
+                .all(|x| x == 0.25)
+        );
+        if let Some(ref mut tap) = tap {
+            assert_eq!(out, [0.0; 194]);
+            assert_eq!(tap.read(&mut out).unwrap().unwrap().frames, 64);
+            assert_eq!(tap.read(&mut out[128..]).unwrap().unwrap().frames, 33);
+            assert_eq!(tap.dropped_frames(), 0);
+        }
+        if !extras {
+            assert!(
+                out.as_chunks::<2>()
+                    .0
+                    .iter()
+                    .all(|f| (f[0] - f[1] - 0.25).abs() < 1e-6)
+            );
+            assert!(
+                out.as_chunks::<2>()
+                    .0
+                    .iter()
+                    .any(|f| (f[0] - 0.375).abs() > 0.01)
+            );
+        }
+        out.map(f32::to_bits)
+    };
+    for extras in [false, true] {
+        assert_eq!(mix(true, extras), mix(false, extras));
+    }
+}
+
+#[test]
+fn heard_drops_whole_segments_when_either_ring_fills() {
+    for (frames, segments) in [(6, 8), (16, 1)] {
+        let (mut audio, mut control) =
+            engine::create(plan(vec![dc_track(0.5)], vec![]), EngineConfig::default());
+        let mut tap = audio.set_heard_tap(frames, segments);
+        let mut out = [0.0; 8];
+        audio.render(&mut out, 2);
+        for _ in 0..100 {
+            out.fill(0.0);
+            audio.render(&mut out, 2);
+            assert_eq!(out, [0.5; 8]);
+        }
+        assert_eq!(tap.dropped_frames(), 400);
+        assert_eq!(tap.read(&mut out[..7]), Err(8));
+        assert_eq!(tap.read(&mut out).unwrap().unwrap().position, 0);
+        assert_eq!(tap.read(&mut out), Ok(None));
+        control.send(Command::MasterGain(0.5)).ok().unwrap();
+        audio.render(&mut out, 2);
+        let mut recovered = [0.0; 8];
+        assert_eq!(tap.read(&mut recovered).unwrap().unwrap().position, 404);
+        assert_ne!(out, [0.5; 8]);
+        assert_eq!(recovered, out);
+    }
+}
+
+#[test]
+fn heard_tracks_seek_loop_stop_and_song_end() {
+    use xirius_engine::click::CountIn;
+    let (mut audio, mut control) =
+        engine::create(plan(vec![dc_track(0.0)], vec![]), EngineConfig::default());
+    let mut tap = audio.set_heard_tap(64, 12);
+    let mut send = |cmd| control.send(cmd).ok().unwrap();
+    send(Command::SeekTracked {
+        frame: 12,
+        serial: 7,
+    });
+    send(Command::SetLoop(Some((10, 14))));
+    send(Command::Play);
+    audio.render(&mut [0.0; 16], 2);
+    send(Command::Stop);
+    audio.render(&mut [0.0; 6], 2);
+    send(Command::SetLoop(None));
+    send(Command::SeekTracked {
+        frame: 20,
+        serial: 9,
+    });
+    send(Command::SetEnd(Some(23)));
+    send(Command::SetCountIn(Some(Box::new(CountIn::new(
+        48_000.0, 2.0, 1, 1, 0.5,
+    )))));
+    send(Command::Play);
+    audio.render(&mut [0.0; 14], 2);
+    let mut spans = Vec::new();
+    while let Some(s) = tap.read(&mut [0.0; 128]).unwrap() {
+        spans.push((
+            s.position,
+            s.song_position,
+            s.frames,
+            s.playing,
+            s.advancing,
+            s.serial,
+        ));
+    }
+    assert_eq!(
+        spans,
+        [
+            (0, 12, 2, true, true, 7),
+            (2, 10, 4, true, true, 7),
+            (6, 10, 2, true, true, 7),
+            (8, 12, 3, false, false, 7),
+            (11, 20, 2, true, false, 9),
+            (13, 20, 3, true, true, 9),
+            (16, 23, 2, false, false, 9),
+        ]
+    );
+}

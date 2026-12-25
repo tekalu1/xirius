@@ -957,3 +957,23 @@ fn a_multi_instrument_routing_notes_and_its_layer_values_does_not_allocate() {
     assert_eq!(violation_count(), 0);
     assert!(out.iter().any(|s| *s != 0.0));
 }
+
+#[test]
+fn heard_one_frame_loops_and_overflow_do_not_allocate() {
+    let setup = ProcessSetup {
+        sample_rate: 48_000.0,
+        max_block: 64,
+        mode: RenderMode::Realtime,
+    };
+    let (mut audio, mut control) = engine::create(
+        xirius_engine::audition::plan(setup).unwrap(),
+        EngineConfig::default(),
+    );
+    let tap = audio.set_heard_tap(64, 64);
+    control.send(Command::SetLoop(Some((0, 1)))).ok().unwrap();
+    control.send(Command::Play).ok().unwrap();
+    reset_violation_count();
+    audio.render(&mut [0.0; 256], 2);
+    assert_eq!(violation_count(), 0);
+    assert_eq!(tap.dropped_frames(), 64);
+}
