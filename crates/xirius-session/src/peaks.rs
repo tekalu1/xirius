@@ -126,7 +126,8 @@ impl Peaks {
         peaks[first..last].iter().copied().reduce(Peak::merge)
     }
 
-    fn to_bytes(&self) -> Vec<u8> {
+    /// The peaks as a peak file keeps them (and remote control sends them).
+    pub fn to_bytes(&self) -> Vec<u8> {
         let mut b = MAGIC.to_vec();
         b.extend_from_slice(&self.rate.to_le_bytes());
         b.extend_from_slice(&self.frames.to_le_bytes());
@@ -143,11 +144,13 @@ impl Peaks {
         b
     }
 
-    fn from_bytes(b: &[u8]) -> Option<Peaks> {
-        let mut at = 0;
+    /// Peaks from [`Peaks::to_bytes`]; `None` for anything else, however broken.
+    pub fn from_bytes(b: &[u8]) -> Option<Peaks> {
+        let mut at: usize = 0;
         let mut take = |n: usize| -> Option<&[u8]> {
-            let s = b.get(at..at + n)?;
-            at += n;
+            let end = at.checked_add(n)?;
+            let s = b.get(at..end)?;
+            at = end;
             Some(s)
         };
         if take(4)? != MAGIC {

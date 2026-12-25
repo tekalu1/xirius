@@ -366,6 +366,18 @@ impl Plugin {
         (unsafe { c.getParamStringByValue(id, value, &mut s) } == kResultOk).then(|| utf16_str(&s))
     }
 
+    /// The normalised value the plugin reads in `text` (PLG-080); `None` when it cannot.
+    pub fn param_from_text(&self, id: ParamID, text: &str) -> Option<ParamValue> {
+        let c = self.shared.controller.as_ref()?;
+        // The string is a String128 at most, ended by a zero.
+        let mut s: Vec<u16> = text.encode_utf16().take(127).collect();
+        s.push(0);
+        let mut value: ParamValue = 0.0;
+        // SAFETY: `s` and `value` are owned here and outlive the call.
+        let ok = unsafe { c.getParamValueByString(id, s.as_mut_ptr(), &mut value) } == kResultOk;
+        (ok && value.is_finite()).then_some(value.clamp(0.0, 1.0))
+    }
+
     /// Sets a parameter on the controller and queues it for the processor's next block.
     pub fn set_param(&self, id: ParamID, value: ParamValue) -> bool {
         if let Some(c) = &self.shared.controller {

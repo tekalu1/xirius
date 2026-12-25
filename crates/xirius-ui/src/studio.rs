@@ -2446,6 +2446,7 @@ impl Studio {
             Some(kind) if crate::pick_list::is(kind) => self.pick_view(kind),
             _ => None,
         };
+        let far = self.far_popup_lists();
         let Some(p) = &mut self.popup else { return };
         if let Some(ctx) = ctx {
             p.ctx = ctx;
@@ -2493,6 +2494,9 @@ impl Studio {
             .and_then(|i| p.versions.get(i))
             .map(|v| v.id.clone());
         p.versions = self.song.versions();
+        if let Some(far) = far {
+            far.fill(p);
+        }
         if let Some(id) = selected_version {
             p.selected = p.versions.iter().position(|v| v.id == id);
         }

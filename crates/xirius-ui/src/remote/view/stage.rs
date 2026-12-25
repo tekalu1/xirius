@@ -106,6 +106,7 @@ impl Stage {
             retry_at: None,
             route: None,
             dropped: 0,
+            rtt: None,
         });
     }
 }

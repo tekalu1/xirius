@@ -250,6 +250,8 @@ impl Studio {
                         if let Some(far) = &mut self.transport.far {
                             far.sound(rest, mode, max_ms);
                         }
+                    } else if proto::Datagram::of(*kind) == Some(proto::Datagram::Meters) {
+                        self.far_meters(rest, now);
                     }
                 }
                 Event::Frame(Frame::Latest(_)) => return Err(Malformed),
@@ -371,10 +373,14 @@ impl Studio {
             }
             ToNear::Refused { reason } => self.error = Some(reason),
             ToNear::Whole { .. } => {}
+            ToNear::More(told) => self.far_told(told, now),
         }
     }
 
     fn near_bulk(&mut self, link: &mut NearLink, bulk: Bulk, now: Instant) {
+        if let Bulk::Peaks { clip, peaks } = &bulk {
+            return self.far_peaks_came(clip, peaks);
+        }
         if let (Bulk::Texts { texts }, Some(Opening::Extras { received, .. })) =
             (&bulk, &mut link.opening)
         {
@@ -435,6 +441,7 @@ impl Studio {
                 None => {}
             }
         }
+        self.far_send(&mut out, now);
         self.near_check(link, now, &mut out);
         let quiet = link
             .said_at

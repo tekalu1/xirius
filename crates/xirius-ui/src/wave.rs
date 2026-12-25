@@ -561,13 +561,21 @@ pub fn paint(
     color: Hsla,
     height: &Height,
 ) -> bool {
-    let dir = studio.song().dir();
-    let Some(path) = source(dir.as_deref(), file) else {
-        return false;
+    // A clip of the host's song: its peaks come from the host, its samples never.
+    let (path, looked) = match studio.far_peaks(clip.id, file) {
+        Some(far) => (None, far),
+        None => {
+            let dir = studio.song().dir();
+            let Some(path) = source(dir.as_deref(), file) else {
+                return false;
+            };
+            let store = studio.song().peak_store();
+            let looked = look(&path, &store);
+            (Some(path), looked)
+        }
     };
-    let store = studio.song().peak_store();
     let mid = inner.y + inner.h / 2.0;
-    let peaks = match look(&path, &store) {
+    let peaks = match looked {
         Look::Missing => return false,
         Look::Making => {
             pen.fill(Rect::new(r.x, mid, r.w, 1.0), color.opacity(0.6));
@@ -589,11 +597,11 @@ pub fn paint(
     let place = Place::new(&map, clip, offset, px_per_tick, peaks.rate, peaks.frames);
     let level = |x: f32| height.at(f64::from(r.x + x - height.left) / px_per_tick);
     let detail = detail_for(place.frames_per_px(f64::from(from + to) / 2.0));
-    let held = match detail {
-        Detail::Peaks => None,
-        _ => place
+    let held = match (detail, &path) {
+        (Detail::Peaks, _) | (_, None) => None,
+        (_, Some(path)) => place
             .frames(f64::from(from) - 2.0, f64::from(to) + 2.0)
-            .and_then(|(a, b)| chunks(&path, a - 2.0, (b + 2.0).min(place.total))),
+            .and_then(|(a, b)| chunks(path, a - 2.0, (b + 2.0).min(place.total))),
     };
     match (detail, held) {
         (Detail::Line { dots }, Some(held)) => {

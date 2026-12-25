@@ -21,6 +21,7 @@ use crate::studio::{Geometry, Hit, Rect, Studio};
 use crate::topbar::BarLayout;
 
 pub const CUT: &str = "切断";
+pub const LATENCY: &str = "遅延";
 pub const TAKE: &str = "ここで操作する";
 pub const AGAIN: &str = "もう一度";
 pub const NO_EDIT: &str = "つながるまで編集できません";
@@ -52,11 +53,15 @@ pub enum Spot {
     MenuCut,
     /// The menu's other rows (they say, they do nothing).
     Menu,
+    /// 「遅延」 in the mark's menu: the round trip to the host (it says, it does nothing).
+    MenuLatency,
     /// A button of the card.
     Button(Button),
     /// Anywhere else while a card covers the screen, or the menu is open: a press there does
     /// nothing (it closes the menu).
     Away,
+    /// A part of the list of a plugin's knobs (PLG-080).
+    Knobs(crate::remote::knobs::view::Part),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -140,6 +145,15 @@ pub struct Tag {
     pub narrow: bool,
     /// Trying again went on too long: the card lets the person choose.
     pub given_up: bool,
+    /// The round trip to the host in milliseconds, when the connection measured one.
+    pub rtt_ms: Option<u64>,
+}
+
+impl Tag {
+    /// What the menu's 「遅延」 row says on its right.
+    pub fn latency(&self) -> Option<String> {
+        self.rtt_ms.map(|ms| format!("{ms} ms"))
+    }
 }
 
 impl Tag {
@@ -212,17 +226,23 @@ pub fn tag(s: &Studio, l: &BarLayout) -> Option<Tag> {
         && s.remote_view
             .lost_since
             .is_some_and(|t| Instant::now().saturating_duration_since(t) >= GIVE_UP);
+    // A round trip under a millisecond still says 1 ms: the row says the link is measured.
+    let rtt_ms = link
+        .rtt
+        .filter(|_| phase == Phase::Ready)
+        .map(|d| (d.as_millis() as u64).max(1));
     Some(Tag {
         r: Rect::new(x, l.name.y, w, Layout::ICON_BUTTON),
         narrow: w <= Layout::ICON_BUTTON + 0.5,
         phase,
         name,
         given_up,
+        rtt_ms,
     })
 }
 
 /// The menu under the mark, in the body's coordinates: its box and its rows (the narrow
-/// mark's name first, then 「切断」).
+/// mark's name first, then 「遅延」 when the link measured it, then 「切断」).
 pub fn menu(tag: &Tag) -> (Rect, Vec<(Spot, Rect)>) {
     let pad = Layout::POPUP_PAD;
     let mut rows = Vec::new();
@@ -232,6 +252,13 @@ pub fn menu(tag: &Tag) -> (Rect, Vec<(Spot, Rect)>) {
     if tag.narrow {
         rows.push((
             Spot::Menu,
+            Rect::new(x + pad, y, MENU_W - pad * 2.0, MENU_ROW),
+        ));
+        y += MENU_ROW;
+    }
+    if tag.rtt_ms.is_some() {
+        rows.push((
+            Spot::MenuLatency,
             Rect::new(x + pad, y, MENU_W - pad * 2.0, MENU_ROW),
         ));
         y += MENU_ROW;
@@ -333,6 +360,12 @@ impl Studio {
                 return Some(Hit::Remote(Spot::Away));
             }
         }
+        // The list of a plugin's knobs floats over the song (PLG-080).
+        if !self.remote_view.menu
+            && let Some(part) = self.knobs_hit(g, x, y)
+        {
+            return Some(Hit::Remote(Spot::Knobs(part)));
+        }
         let l = self.bar_layout(g.size.0);
         let tag = tag(self, &l)?;
         if self.remote_view.menu {
@@ -367,7 +400,7 @@ impl Studio {
                 let t = tag(self, &self.bar_layout(g.size.0))?;
                 Some(Rect::new(t.r.x, t.r.y - Layout::TOP_BAR_H, t.r.w, t.r.h))
             }
-            Spot::MenuCut | Spot::Menu => {
+            Spot::MenuCut | Spot::Menu | Spot::MenuLatency => {
                 let t = tag(self, &self.bar_layout(g.size.0))?;
                 menu(&t)
                     .1
@@ -375,7 +408,7 @@ impl Studio {
                     .find(|(s, _)| *s == spot)
                     .map(|(_, r)| r)
             }
-            Spot::Away => None,
+            Spot::Away | Spot::Knobs(_) => None,
         }
     }
 
@@ -388,10 +421,12 @@ impl Studio {
                     self.remote_view.menu = !self.remote_view.menu;
                 }
             }
-            Spot::Menu => {}
+            Spot::Menu | Spot::MenuLatency => {}
             Spot::MenuCut => self.remote_cut(),
             Spot::Away => self.remote_view.menu = false,
             Spot::Button(b) => self.remote_card_button(b),
+            // A press by the pointer went to the list before; this one is a screen reader's.
+            Spot::Knobs(part) => self.knobs_press(g, part, 0.0, 0.0, 1),
         }
         true
     }
@@ -551,6 +586,33 @@ pub fn paint(pen: &mut Pen, s: &Studio, g: &Geometry) {
                         Align::Left,
                     );
                 }
+                Spot::MenuLatency => {
+                    let icon = Rect::new(
+                        row.x + 8.0,
+                        row.y + (row.h - Layout::ICON_SIZE) / 2.0,
+                        Layout::ICON_SIZE,
+                        Layout::ICON_SIZE,
+                    );
+                    pen.icon("latency", icon, c.ink);
+                    pen.text(
+                        LATENCY,
+                        FontSize::Small,
+                        Weight::Regular,
+                        c.ink,
+                        Rect::new(icon.right() + 8.0, row.y, row.w - 40.0, row.h),
+                        Align::Left,
+                    );
+                    if let Some(ms) = tag.latency() {
+                        pen.digits(
+                            &ms,
+                            FontSize::Small,
+                            Weight::Regular,
+                            c.ink,
+                            Rect::new(row.x + 8.0, row.y, row.w - 16.0, row.h),
+                            Align::Right,
+                        );
+                    }
+                }
                 _ => {
                     if hover == Some(spot) {
                         pen.round(row, c.hover, Radius::S);
@@ -704,6 +766,8 @@ pub fn marks(s: &Studio, g: &Geometry) -> Vec<crate::a11y::Mark> {
         out.push(dialog);
         return out;
     }
+    // The list of a plugin's knobs (PLG-080).
+    out.extend(crate::remote::knobs::view::marks(s, g));
     let Some(tag) = tag(s, &s.bar_layout(g.size.0)) else {
         return out;
     };
@@ -742,6 +806,17 @@ pub fn marks(s: &Studio, g: &Geometry) -> Vec<crate::a11y::Mark> {
                     row,
                     Some(spot),
                 ));
+            } else if let (Spot::MenuLatency, Some(ms)) = (spot, tag.latency()) {
+                let mut m = mark(
+                    "remote-menu-latency",
+                    accesskit::Role::MenuItem,
+                    LATENCY.into(),
+                    row,
+                    None,
+                );
+                m.node.set_value(ms);
+                m.node.set_disabled();
+                list.children.push(m);
             }
         }
         out.push(list);

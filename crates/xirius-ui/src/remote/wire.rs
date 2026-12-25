@@ -49,6 +49,8 @@ pub(crate) trait Wire {
     fn recv(&mut self, now: Instant) -> Option<Event>;
     /// Whether the link goes through a relay (a slower bit rate, a larger buffer).
     fn relayed(&self) -> bool;
+    /// The round trip the link measured, when it has one.
+    fn rtt(&self) -> Option<std::time::Duration>;
     /// Closes the link, saying why; the other end gets [`Event::Closed`].
     fn close(&mut self, why: CloseCode);
 }
@@ -219,6 +221,11 @@ impl Wire for TestWire {
 
     fn relayed(&self) -> bool {
         false
+    }
+
+    /// There and back on the test's clock.
+    fn rtt(&self) -> Option<Duration> {
+        Some(self.one_way * 2)
     }
 
     fn close(&mut self, why: CloseCode) {

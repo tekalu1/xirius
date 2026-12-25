@@ -140,6 +140,16 @@ impl Link {
             .is_some_and(|p| p.is_relay())
     }
 
+    /// The round trip of the path in use, as the connection measured it; `None` while no path
+    /// is chosen.
+    pub fn rtt(&self) -> Option<std::time::Duration> {
+        self.conn
+            .paths()
+            .iter()
+            .find(|p| p.is_selected())
+            .map(|p| p.rtt())
+    }
+
     /// The largest datagram the path takes now, if datagrams are possible.
     pub fn max_datagram_size(&self) -> Option<usize> {
         self.conn.max_datagram_size()

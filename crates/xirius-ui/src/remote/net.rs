@@ -2,9 +2,9 @@
 //! events, the link to a host, and each session's streams as a [`Wire`]. Made only while
 //! `remote.preview` is on; its threads are its own, and the screen's thread only polls.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, mpsc};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
@@ -114,8 +114,15 @@ pub(crate) struct NetWire {
     out: UnboundedSender<Frame>,
     inn: mpsc::Receiver<Event>,
     relayed: Arc<AtomicBool>,
+    /// The round trip in microseconds, [`NO_RTT`] while there is none; kept by a task of the
+    /// link's own, so the screen's thread only reads it.
+    rtt: Arc<AtomicU64>,
     link: xirius_remote::Link,
 }
+
+const NO_RTT: u64 = u64::MAX;
+/// How often the round trip is read off the connection.
+const RTT_EVERY: Duration = Duration::from_millis(500);
 
 impl NetWire {
     fn start(rt: &Runtime, session: Session) -> NetWire {
@@ -221,10 +228,24 @@ impl NetWire {
                 }
             }
         });
+        // The round trip: read on the link's thread until the wire is gone.
+        let rtt = Arc::new(AtomicU64::new(rtt_micros(link.rtt())));
+        let keep = Arc::downgrade(&rtt);
+        let reader = link.clone();
+        rt.spawn(async move {
+            loop {
+                tokio::time::sleep(RTT_EVERY).await;
+                let Some(rtt) = keep.upgrade() else {
+                    break;
+                };
+                rtt.store(rtt_micros(reader.rtt()), Ordering::Relaxed);
+            }
+        });
         NetWire {
             out,
             inn,
             relayed,
+            rtt,
             link,
         }
     }
@@ -253,7 +274,21 @@ impl Wire for NetWire {
         self.relayed.load(Ordering::Relaxed)
     }
 
+    fn rtt(&self) -> Option<Duration> {
+        match self.rtt.load(Ordering::Relaxed) {
+            NO_RTT => None,
+            us => Some(Duration::from_micros(us)),
+        }
+    }
+
     fn close(&mut self, why: xirius_remote::CloseCode) {
         self.link.close_with(why);
     }
+}
+
+/// A round trip as kept in [`NetWire::rtt`]: a zero one is no measure yet.
+fn rtt_micros(rtt: Option<Duration>) -> u64 {
+    rtt.filter(|d| !d.is_zero()).map_or(NO_RTT, |d| {
+        u64::try_from(d.as_micros()).unwrap_or(NO_RTT - 1)
+    })
 }

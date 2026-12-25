@@ -36,6 +36,9 @@ use crate::sandbox::{
 };
 use crate::wire::{self, Fault, FromHost, Gesture, OpenSlot, Opened, ToHost};
 
+mod params;
+pub use params::ReadResult;
+
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const CONTROL_QUEUE: usize = 256;
@@ -286,6 +289,8 @@ struct LinkInner {
     editor_open_events: VecDeque<EditorOpenEvent>,
     editor_area: Option<xirius_vst3::EditorArea>,
     editor_bar: Option<xirius_vst3::EditorBar>,
+    /// Reads of the parameters for a list of the knobs (PLG-080).
+    reads: params::Reads,
 }
 
 impl LinkInner {
@@ -2800,6 +2805,20 @@ impl Inner {
                     opened.note_names = names;
                 }
             }
+            FromHost::ParamsRead {
+                slot,
+                request,
+                result,
+            } => {
+                let link = st
+                    .slots
+                    .get(&slot)
+                    .map(|rec| rec.link.clone())
+                    .or_else(|| st.closing.get(&slot).cloned());
+                if let Some(link) = link {
+                    link.finish_read(request, result);
+                }
+            }
             FromHost::Hello { .. } => {}
         }
         drop(st);
@@ -3051,6 +3070,7 @@ impl State {
                     *reply = Some(Err("プラグインのプロセスが終了しました".into()));
                 }
             }
+            inner.reads.host_gone();
         }
     }
     fn fresh_instances(&mut self, slots: &[u32]) {

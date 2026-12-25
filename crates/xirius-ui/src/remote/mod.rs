@@ -21,7 +21,9 @@ use wire::Wire as _;
 pub(crate) mod awake;
 pub(crate) mod far;
 pub(crate) mod host;
+pub(crate) mod knobs;
 pub(crate) mod link;
+pub(crate) mod more;
 pub(crate) mod near;
 pub(crate) mod net;
 #[cfg(test)]
@@ -128,6 +130,8 @@ pub struct LinkView {
     pub route: Option<Route>,
     /// Edits that were waiting for the host's answer when the link was lost, and were dropped.
     pub dropped: usize,
+    /// The round trip to the host as the connection measured it, while it is ready and has one.
+    pub rtt: Option<Duration>,
 }
 
 /// A song of the host's recent list. Only its name and time are sent; the host opens it by its
@@ -185,6 +189,10 @@ pub struct Remote {
     view: Option<LinkView>,
     /// The computer does not sleep by itself while it is operated.
     awake: Option<awake::Awake>,
+    /// The peaks, meters, lists and plugins sent while operated ([`more`]).
+    pub(crate) served: more::host::Served,
+    /// The host's peaks, meters, lists and plugins while operating it ([`more`]).
+    pub(crate) far: more::near::Far,
 }
 
 impl fmt::Debug for Remote {
@@ -390,6 +398,7 @@ impl Remote {
             retry_at: None,
             route: None,
             dropped: 0,
+            rtt: None,
         });
         Ok(())
     }
@@ -556,11 +565,12 @@ impl crate::studio::Studio {
         if let Some((key, state, retry_at, session)) = news {
             host = Some(DeviceId(key));
             near_wire = session.map(|s| net.wire(s));
-            let relayed = match (&near_wire, &self.remote.near) {
-                (Some(w), _) => w.relayed(),
-                (None, Some(n)) => n.wire.relayed(),
-                (None, None) => false,
+            let (relayed, rtt) = match (&near_wire, &self.remote.near) {
+                (Some(w), _) => (w.relayed(), w.rtt()),
+                (None, Some(n)) => (n.wire.relayed(), n.wire.rtt()),
+                (None, None) => (false, None),
             };
+            let rtt = rtt.filter(|_| state == LinkState::Ready);
             let route = (state == LinkState::Ready).then_some(if relayed {
                 Route::Relay
             } else {
@@ -573,6 +583,7 @@ impl crate::studio::Studio {
                 retry_at,
                 route,
                 dropped,
+                rtt,
             });
         }
         if let Some(host) = host

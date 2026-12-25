@@ -32,6 +32,10 @@ impl Studio {
         if self.palette.is_some() {
             return self.palette_wheel(g, x, y, dy);
         }
+        // The list of a plugin's knobs scrolls under the pointer (PLG-080).
+        if self.knobs_wheel(g, x, y, if dy == 0.0 { dx } else { dy }) {
+            return true;
+        }
         // The turn of a wheel that only goes up and down, from either axis.
         let notch = if dy == 0.0 { dx } else { dy };
         // Windows sends Shift + wheel sideways, and that event is one notch: its dx is in
