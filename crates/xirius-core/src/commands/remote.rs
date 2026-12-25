@@ -14,7 +14,7 @@ use serde_json::{Map, Value};
 use crate::command::Remote::{self, Both, Far, Near, Never};
 use crate::command::{CommandDef, Registry};
 use crate::error::{CmdError, CmdResult, ErrorCode};
-use crate::model::{ClipBody, Project};
+use crate::model::{ClipBody, Plugin, Project};
 
 /// (command, mark).
 pub const MARKS: &[(&str, Remote)] = &[
@@ -278,6 +278,27 @@ pub fn song_files(song: &Project) -> BTreeSet<&str> {
         }
     }
     out
+}
+
+/// Whether `heard`, the song another PC made from `song` for a drag to sound, names only what
+/// `song` names: its files and folders, and its plug-ins (the same kind, format, id, name and
+/// process, with a state `song` holds). A drag sounds without a command, so this is the check
+/// [`check_incoming`] would have made.
+pub fn within_song(song: &Project, heard: &Project) -> bool {
+    if !song_files(heard).is_subset(&song_files(song)) {
+        return false;
+    }
+    let plugins: Vec<&Plugin> = song.tracks.values().flat_map(|t| &t.inserts).collect();
+    let states: BTreeSet<&str> = plugins.iter().filter_map(|p| p.state.as_deref()).collect();
+    heard.tracks.values().flat_map(|t| &t.inserts).all(|x| {
+        plugins.iter().any(|p| {
+            p.kind == x.kind
+                && p.format == x.format
+                && p.uid == x.uid
+                && p.name == x.name
+                && p.isolation == x.isolation
+        }) && x.state.as_deref().is_none_or(|s| states.contains(s))
+    })
 }
 
 fn denied(def: &CommandDef, why: &str) -> CmdError {

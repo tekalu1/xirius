@@ -490,9 +490,20 @@ impl Studio {
             return;
         }
         let registry = self.song.registry();
-        let name = registry.canonical(name).to_string();
+        let mut name = registry.canonical(name).to_string();
         let mark = registry.get(&name).and_then(|d| d.remote());
         let opts = RunOptions::human().filled();
+        let mut args = args;
+        if name == "project.save" && self.song.dir().is_none() {
+            // Never saved: no window opens here, where nobody may be. It goes where the window
+            // would start, under its name, numbered when that is taken.
+            let path = self.remote_save_path();
+            name = "project.save-as".into();
+            args = Map::from_iter([(
+                "path".to_string(),
+                Value::String(path.to_string_lossy().into_owned()),
+            )]);
+        }
         if mark == Some(Mark::Far) && self.transport.is_windowed() {
             let (job, answer) = xirius_mcp::Job::new(&name, args, opts);
             self.io_command_for_mcp(job);
@@ -586,6 +597,17 @@ impl Studio {
             }
             return;
         }
+        if self.asks_open_without_states() {
+            // The plug-ins' states could not be taken, and opening would lose them. Nobody
+            // may be here to say so: the song stays, and the other device is told why.
+            self.answer_unsaved(false);
+            refuse(
+                op,
+                "プラグインの状態を受け取れなかったため、曲を開きませんでした",
+            );
+            self.open_failed(op);
+            return;
+        }
         if self.busy() {
             return;
         }
@@ -624,7 +646,9 @@ impl Studio {
         }
     }
 
-    /// A drag on the other side sounds here as it goes, without a step of the history.
+    /// A drag on the other side sounds here as it goes, without a step of the history. One
+    /// that names a file, a folder or a plug-in the song does not is dropped: no command
+    /// checks it on its way.
     fn hear_drag(&mut self, op: &mut Operated) {
         let Some(heard) = op.heard.take() else {
             return;
@@ -632,7 +656,10 @@ impl Studio {
         if heard.seen != op.foreign || op.job.is_some() {
             return;
         }
-        if let Ok(song) = heard.delta.apply(&self.project()) {
+        let now = self.project();
+        if let Ok(song) = heard.delta.apply(&now)
+            && xirius_core::commands::remote::within_song(&now, &song)
+        {
             let dir = self.song.dir();
             self.transport.sync(&song, dir);
         }

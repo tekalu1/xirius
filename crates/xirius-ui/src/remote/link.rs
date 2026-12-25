@@ -72,6 +72,15 @@ impl Studio {
     }
 }
 
+/// Said when the copy changed without being sent, and the host's song replaces it.
+const STRAYED: &str = "この画面での変更がホストに送られなかったため、ホストの曲を受け取り直します";
+
+/// The copy changed without being sent: a test fails here; in use, the screen goes on.
+fn stray_found() {
+    #[cfg(test)]
+    panic!("the host's song changed here without going through Song::run");
+}
+
 /// What the screen shows of the near side, to tell whether a step moved it.
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) struct Seen {
@@ -141,6 +150,17 @@ impl Studio {
 
     /// One step of the near side. `Err` as for [`Studio::host_step`].
     pub(crate) fn near_step(&mut self, link: &mut NearLink, now: Instant) -> Result<(), Malformed> {
+        if let Some((shadow, session)) = self.song.shadow_mut()
+            && shadow.strayed(session)
+        {
+            // The copy changed by a way that does not send what it does: a fault here, which
+            // a test must not pass. The host's song then replaces the copy.
+            stray_found();
+            shadow.saw(session);
+            self.error = Some(STRAYED.into());
+            link.wire
+                .send(Frame::Op(proto::encode(&ToHost::Resend)), now);
+        }
         let max_ms = if link.wire.relayed() {
             RELAY_MAX_MS
         } else {

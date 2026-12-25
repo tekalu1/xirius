@@ -437,6 +437,112 @@ fn called_off_or_cut_while_a_song_opens_nothing_waits_for_it() {
     assert_eq!(p.near.remote.question(), None);
 }
 
+/// A host whose new song has a change not saved, and that saved a song in `folder/Songs`
+/// before.
+fn host_with_a_new_song(folder: &std::path::Path) -> Studio {
+    let mut host = Studio::new(crate::song::Song::empty());
+    host.keep = crate::keep::Keep::at(folder.join("keep"));
+    let earlier = folder.join("Songs").join("Earlier");
+    let mut other = Studio::new(crate::song::Song::empty());
+    other.song.save_as(&earlier).unwrap();
+    host.keep
+        .remember(&earlier, "Earlier", false, xirius_core::store::now_ms());
+    host.keep.settle_recent();
+    host.keep.poll_recent();
+    host.song
+        .run("track.add.audio", json!({"name": "Unsaved"}))
+        .unwrap();
+    assert_eq!(host.save_ask(), Some(true), "a new song with a change");
+    host
+}
+
+/// The folders in `dir`.
+fn folders(dir: &std::path::Path) -> Vec<String> {
+    let mut l: Vec<_> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    l.sort();
+    l
+}
+
+#[test]
+fn a_new_song_saved_from_the_other_pc_goes_beside_the_last_song_without_a_window() {
+    let folder = tempfile::tempdir().unwrap();
+    let host = host_with_a_new_song(folder.path());
+    let name = xirius_session::export::sanitize(&host.project().name);
+    // A folder of that name is there already: it is left as it is.
+    std::fs::create_dir_all(folder.path().join("Songs").join(&name)).unwrap();
+    let mut p = Pair::link_to(host, wire::pair(ROUND_TRIP / 2));
+    p.until(|p| !p.near.remote.songs().is_empty());
+    p.near.remote.new_song().unwrap();
+    p.until(|p| p.near.remote.question().is_some());
+    p.near.remote.answer(crate::unsaved::Choice::Save);
+    p.until_heard(|p| {
+        p.host.file_request.is_some()
+            || (p.near.song.shadow().is_some_and(|s| !s.is_offline())
+                && track_named(&p.host, "Unsaved").is_none())
+    });
+    assert_eq!(p.host.file_request, None, "no window on the host");
+    let saved = folder.path().join("Songs").join(format!("{name}-2"));
+    assert_eq!(
+        folders(&folder.path().join("Songs")),
+        vec!["Earlier".to_string(), name.clone(), format!("{name}-2")]
+    );
+    assert!(folders(&folder.path().join("Songs").join(&name)).is_empty());
+    let mut back = Studio::new(crate::song::Song::empty());
+    back.song.open(&saved).unwrap();
+    assert!(
+        track_named(&back, "Unsaved").is_some(),
+        "the song saved there"
+    );
+}
+
+#[test]
+fn a_save_from_the_other_pc_of_a_song_never_saved_goes_beside_the_last_song() {
+    let folder = tempfile::tempdir().unwrap();
+    let host = host_with_a_new_song(folder.path());
+    let name = xirius_session::export::sanitize(&host.project().name);
+    let mut p = Pair::link_to(host, wire::pair(ROUND_TRIP / 2));
+    p.near.remote.ask(ToHost::Resend).unwrap();
+    p.until(|p| p.near.song.shadow().is_some_and(|s| !s.is_offline()));
+    p.near.song.run("project.save", json!({})).unwrap();
+    p.until_heard(|p| {
+        p.host.file_request.is_some() || p.host.song.dir().is_some() || p.near.error.is_some()
+    });
+    assert_eq!(p.host.file_request, None, "no window on the host");
+    assert_eq!(p.near.error, None);
+    assert_eq!(
+        p.host.song.dir(),
+        Some(folder.path().join("Songs").join(&name))
+    );
+}
+
+#[test]
+fn looks_and_settings_of_this_side_change_the_copy_as_its_own() {
+    let mut p = Pair::new();
+    // A look of this side, run as without a host, and an edit sent to the host.
+    p.near.song.run("select.all", json!({})).unwrap();
+    p.near
+        .song
+        .run("track.add.audio", json!({"name": "Sent"}))
+        .unwrap();
+    p.settle();
+    assert!(track_named(&p.host, "Sent").is_some());
+}
+
+#[test]
+#[should_panic(expected = "without going through Song::run")]
+fn a_change_of_the_copy_that_is_not_sent_fails_a_test() {
+    let mut p = Pair::new();
+    // Changed in place, as a screen's own state is: the host never hears of it.
+    p.near
+        .song
+        .amend(|song| song.name = "Not sent".into())
+        .unwrap();
+    p.step();
+}
+
 #[test]
 fn cut_here_gives_this_device_its_own_song_sound_and_start_screen_back() {
     let mut p = Pair::new();

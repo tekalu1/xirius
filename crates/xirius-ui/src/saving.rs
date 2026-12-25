@@ -242,26 +242,7 @@ impl Studio {
             return;
         }
         if request == FileRequest::SaveAs {
-            if self.transport.take.is_some() {
-                self.error = Some("録音中は名前を付けて保存できません".into());
-                self.save_as_dropped();
-                return;
-            }
-            self.launch_save(Some(path.to_path_buf()), None);
-            // PRJ-033: 「保存…」 of a new song goes on to what waited once it is saved.
-            if let Some(after) = self.save_as_after.take()
-                && let Some(save) = self.saving.as_mut()
-            {
-                match after {
-                    crate::unsaved::After::Close => save.close_when_done = true,
-                    crate::unsaved::After::Open(mut open) => {
-                        open.asked = true;
-                        save.after_open = Some(*open);
-                    }
-                    // The host's question is answered there, never kept here (UI-391).
-                    crate::unsaved::After::Remote { .. } => {}
-                }
-            }
+            self.save_as_to(path);
         } else if matches!(
             request,
             FileRequest::Open | FileRequest::OpenVersion(_) | FileRequest::OpenDawproject
@@ -269,6 +250,60 @@ impl Studio {
             self.start_leaving(Leave::File(request, path.to_path_buf()));
         } else {
             self.finish_file_request(request, path);
+        }
+    }
+
+    /// Where 「名前を付けて保存」 starts: beside the song, or beside the song saved last, or
+    /// the folder Xirius runs in. A song saved from another PC goes there with no window.
+    pub(crate) fn save_place(&self) -> std::path::PathBuf {
+        self.song
+            .dir()
+            .and_then(|d| d.parent().map(std::path::Path::to_path_buf))
+            .or_else(|| {
+                self.keep
+                    .listed()
+                    .iter()
+                    .find(|r| !r.draft)
+                    .and_then(|r| r.dir.parent().map(std::path::Path::to_path_buf))
+            })
+            .unwrap_or_else(|| std::path::PathBuf::from("."))
+    }
+
+    /// A song never saved, saved as another PC asked (UI-391): in [`Studio::save_place`] under
+    /// its name, numbered when that is taken (nothing is written over), and no window opens.
+    pub(crate) fn save_asked_remotely(&mut self) {
+        let path = self.remote_save_path();
+        self.save_as_to(&path);
+    }
+
+    /// Where a song never saved goes when another PC saves it: [`Studio::save_place`], under
+    /// its name, numbered when that is taken.
+    pub(crate) fn remote_save_path(&self) -> std::path::PathBuf {
+        let name = xirius_session::export::sanitize(&self.project().name);
+        xirius_session::export::free_path(&self.save_place().join(name), &[])
+    }
+
+    /// 「名前を付けて保存」 to `path`, then what waited for it.
+    fn save_as_to(&mut self, path: &std::path::Path) {
+        if self.transport.take.is_some() {
+            self.error = Some("録音中は名前を付けて保存できません".into());
+            self.save_as_dropped();
+            return;
+        }
+        self.launch_save(Some(path.to_path_buf()), None);
+        // PRJ-033: 「保存…」 of a new song goes on to what waited once it is saved.
+        if let Some(after) = self.save_as_after.take()
+            && let Some(save) = self.saving.as_mut()
+        {
+            match after {
+                crate::unsaved::After::Close => save.close_when_done = true,
+                crate::unsaved::After::Open(mut open) => {
+                    open.asked = true;
+                    save.after_open = Some(*open);
+                }
+                // The host's question is answered there, never kept here (UI-391).
+                crate::unsaved::After::Remote { .. } => {}
+            }
         }
     }
 

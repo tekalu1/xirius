@@ -278,7 +278,8 @@ impl Song {
                 return r.map(|_| ());
             }
         }
-        self.session
+        let result = self
+            .session
             // design-lint: allow(ui-blocking-io) PRJ-031 review: common Song boundary; window Session handlers are refused except reviewed memory/cache operations; worker forks use Session directly.
             .run_value(
                 command,
@@ -286,7 +287,17 @@ impl Song {
                 &RunOptions::human(),
             )
             .map(|_| ())
-            .map_err(|e| e.to_string())
+            .map_err(|e| e.to_string());
+        self.ran_here();
+        result
+    }
+
+    /// A command this side runs on its own copy of a host's song (a look, a setting) ran: the
+    /// copy may have changed, and that change is this side's own.
+    fn ran_here(&mut self) {
+        if let Owner::Remote(shadow) = &mut self.owner {
+            shadow.saw(&self.session);
+        }
     }
 
     /// Runs one core command as a person (one history step) and returns its data.
@@ -298,11 +309,14 @@ impl Song {
             }
         }
         self.ensure_inline(command, &args)?;
-        self.session
+        let result = self
+            .session
             // design-lint: allow(ui-blocking-io) PRJ-031 review: common Song boundary; window Session handlers are refused except reviewed memory/cache operations; worker forks use Session directly.
             .run_value(command, args, &RunOptions::human())
             .map(|r| r.data)
-            .map_err(|e| e.to_string())
+            .map_err(|e| e.to_string());
+        self.ran_here();
+        result
     }
 
     /// Runs a command another device asked for with its arguments filled there (ARC-063):
@@ -1240,8 +1254,6 @@ impl Song {
         }
     }
 
-    /// The screen's commands asked of the session since the last call, and whether the window
-    /// runs them now (while it does, the session refuses another).
     /// The host's song this one shows, while it shows one.
     pub(crate) fn shadow(&self) -> Option<&crate::remote::near::Shadow> {
         match &self.owner {
@@ -1265,6 +1277,8 @@ impl Song {
         self.owner = Owner::Remote(Box::new(crate::remote::near::Shadow::new(now)));
     }
 
+    /// The screen's commands asked of the session since the last call, and whether the window
+    /// runs them now (while it does, the session refuses another).
     pub(crate) fn asked(&self) -> &Arc<Mutex<Asked>> {
         &self.asked
     }
@@ -1296,13 +1310,24 @@ impl Song {
 
     /// Runs one settings command as a person. The settings are not steps of
     /// the song's history. Returns the command's message.
+    /// On a host's song, one that is not this side's own goes to the host as [`Song::run`]
+    /// sends it.
     pub fn set(&mut self, command: &str, args: Value) -> Result<String, String> {
+        if let Owner::Remote(shadow) = &mut self.owner {
+            let now = std::time::Instant::now();
+            if let Some(r) = shadow.run(&mut self.session, command, &args, now) {
+                return r.map(|_| String::new());
+            }
+        }
         self.ensure_inline(command, &args)?;
-        self.session
+        let result = self
+            .session
             // design-lint: allow(ui-blocking-io) PRJ-031 review: common Song boundary; window Session handlers are refused except reviewed memory/cache operations; worker forks use Session directly.
             .run_value(command, args, &RunOptions::human())
             .map(|r| r.message)
-            .map_err(|e| e.to_string())
+            .map_err(|e| e.to_string());
+        self.ran_here();
+        result
     }
 
     pub fn plugin_cache(&self) -> &Path {

@@ -831,13 +831,7 @@ impl Screen {
                 return;
             }
         }
-        let directory = self
-            .studio
-            .borrow()
-            .song()
-            .dir()
-            .and_then(|p| p.parent().map(std::path::Path::to_path_buf))
-            .unwrap_or_else(|| PathBuf::from("."));
+        let directory = self.studio.borrow().save_place();
         let preset_open = matches!(request, FileRequest::PresetOpen(_));
         let preset_save = matches!(request, FileRequest::PresetSave(_));
         let dawproject_open = request == FileRequest::OpenDawproject;
