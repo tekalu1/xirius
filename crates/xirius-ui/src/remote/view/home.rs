@@ -231,7 +231,7 @@ fn switch_scene<'a>(
             tip: None,
         });
     }
-    crate::settings::parts::seg_with(&mut b, x, y, &segs, 24.0, 2.0, 30.0, 8.0);
+    crate::settings::parts::seg_faced(&mut b, x, y, &segs, 24.0, 2.0, 30.0, 8.0, c.seg_on);
     b
 }
 
@@ -959,7 +959,7 @@ impl Studio {
             }
             Part::Retry => {
                 if let Some(id) = self.home.as_ref().and_then(|h| h.host) {
-                    let _ = self.remote_src_mut().connect(id);
+                    self.remote_connect(id);
                 }
             }
             Part::Drop => {
@@ -994,9 +994,7 @@ impl Studio {
             return;
         }
         match id {
-            Some(id) => {
-                let _ = self.remote_src_mut().connect(id);
-            }
+            Some(id) => self.remote_connect(id),
             None => self.remote_src_mut().disconnect(),
         }
         if let Some(home) = self.home.as_mut() {
@@ -1115,8 +1113,18 @@ impl Studio {
         let Some(n) = row_number(act) else {
             return false;
         };
-        if let Err(e) = self.remote_src_mut().open_song(n) {
-            self.warn(e.to_string(), None);
+        match self.remote_src_mut().open_song(n) {
+            Ok(()) => {
+                let name = self
+                    .remote_src()
+                    .songs()
+                    .into_iter()
+                    .find(|s| s.number == n)
+                    .map(|s| s.name)
+                    .unwrap_or_default();
+                self.remote_asked_open(name);
+            }
+            Err(e) => self.warn(e.to_string(), None),
         }
         true
     }
@@ -1126,8 +1134,9 @@ impl Studio {
         if self.home.as_ref().and_then(|h| h.host).is_none() || !self.remote_shown() {
             return false;
         }
-        if let Err(e) = self.remote_src_mut().new_song() {
-            self.warn(e.to_string(), None);
+        match self.remote_src_mut().new_song() {
+            Ok(()) => self.remote_asked_open(super::far_open::NEW_SONG.into()),
+            Err(e) => self.warn(e.to_string(), None),
         }
         true
     }

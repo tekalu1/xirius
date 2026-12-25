@@ -289,7 +289,7 @@ impl Studio {
         // The host: another PC operates the song.
         if let Some(who) = self.remote_src().operator() {
             return Some(Card::Using {
-                who,
+                who: who.name,
                 song: self.project().name.clone(),
                 host: true,
             });
@@ -401,7 +401,7 @@ impl Studio {
             Button::Cut => self.remote_cut(),
             Button::Again | Button::Take => {
                 if let Some(id) = self.remote_src().link().map(|l| l.host) {
-                    let _ = self.remote_src_mut().connect(id);
+                    self.remote_connect(id);
                 }
             }
             Button::TakeBack => self.remote_src_mut().take_back(),

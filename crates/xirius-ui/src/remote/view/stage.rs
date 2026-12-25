@@ -4,8 +4,10 @@
 
 use std::time::{Duration, Instant};
 
-use super::Source;
-use crate::remote::{DeviceId, LinkState, LinkView, PeerRow, RemoteError, SongRow};
+use super::{Operator, Source};
+use crate::remote::{
+    DeviceId, LinkState, LinkView, Opening, PeerRow, Question, RemoteError, SongRow,
+};
 
 /// The sample code the pictures show: as long as a real one, made up, of no device.
 pub const SAMPLE_CODE: &str = "xirius-pair:1:SampleCodeForPicturesOnly-NotOfAnyDevice_SampleCodeForPicturesOnly-NotOfAnyDevice_Xi";
@@ -63,14 +65,28 @@ pub struct Stage {
     pub code: Option<(String, Duration)>,
     pub devices: Vec<PeerRow>,
     pub new_devices: Vec<PeerRow>,
-    pub operator: Option<String>,
+    pub operator: Option<Operator>,
+    /// Why remote control could not start.
+    pub failure: Option<String>,
     pub hosts: Vec<PeerRow>,
     pub pairing: bool,
     pub paired: Option<Result<PeerRow, RemoteError>>,
     pub link: Option<LinkView>,
     pub songs: Vec<SongRow>,
+    pub opening: Option<Opening>,
+    pub question: Option<Question>,
+    /// A link asked for is refused at once.
+    pub refuse: bool,
     /// What was asked of it, in order (the tests read it).
     pub asked: Vec<String>,
+}
+
+/// The PC `name` operating this one, known by its id.
+pub fn operator(n: usize, name: &str) -> Operator {
+    Operator {
+        id: Some(sample_id(n)),
+        name: name.to_string(),
+    }
 }
 
 impl Stage {
@@ -97,6 +113,9 @@ impl Stage {
 impl Source for Stage {
     fn available(&self) -> bool {
         self.available
+    }
+    fn failure(&self) -> Option<String> {
+        self.failure.clone()
     }
     fn accepting(&self) -> bool {
         self.accepting
@@ -131,7 +150,7 @@ impl Source for Stage {
     fn take_new_devices(&mut self) -> Vec<PeerRow> {
         std::mem::take(&mut self.new_devices)
     }
-    fn operator(&self) -> Option<String> {
+    fn operator(&self) -> Option<Operator> {
         self.operator.clone()
     }
     fn take_back(&mut self) {
@@ -166,6 +185,9 @@ impl Source for Stage {
     }
     fn connect(&mut self, id: DeviceId) -> Result<(), RemoteError> {
         self.asked.push("connect".into());
+        if self.refuse {
+            return Err(RemoteError::Off);
+        }
         self.linked(id, LinkState::Connecting);
         Ok(())
     }
@@ -186,5 +208,16 @@ impl Source for Stage {
     fn new_song(&mut self) -> Result<(), RemoteError> {
         self.asked.push("new song".into());
         Ok(())
+    }
+    fn opening(&self) -> Option<Opening> {
+        self.opening
+    }
+    fn question(&self) -> Option<Question> {
+        self.question.clone()
+    }
+    fn answer(&mut self, choice: crate::unsaved::Choice) {
+        if self.question.take().is_some() {
+            self.asked.push(format!("answer {choice:?}"));
+        }
     }
 }

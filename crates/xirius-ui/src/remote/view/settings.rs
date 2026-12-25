@@ -119,7 +119,7 @@ impl Section {
             .devices()
             .into_iter()
             .map(|p: PeerRow| {
-                let live = operator.as_deref() == Some(p.name.as_str());
+                let live = operator.as_ref().is_some_and(|o| o.is(&p));
                 Peer {
                     id: p.id,
                     when: if live {
@@ -411,7 +411,7 @@ impl Studio {
         Some(v.login_seen.is_some_and(|(_, on)| on))
     }
 
-    /// Once a frame: the registration that names another place is written again (once), what
+    /// Once a frame: a registration whose Xirius is gone is written again (once), what
     /// the system said is taken, and the system is read again while 設定 › 一般 shows. True
     /// while it is being read or written, and when it changed.
     pub(crate) fn remote_login_tick(&mut self, now: Instant) -> bool {

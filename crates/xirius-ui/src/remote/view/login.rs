@@ -3,9 +3,10 @@
 //!
 //! Registered where the person's own sign-in starts programs, with no administrator's rights:
 //! on Windows the current user's `Run` key, on macOS a launch agent in the person's
-//! `~/Library/LaunchAgents`. What it starts is this Xirius as it runs now: a registration that
-//! names another place (an update or a new install moved it) is written again while the switch
-//! shows. One the system took away, or the person turned off in the system's own list (Task
+//! `~/Library/LaunchAgents`. What it starts is the Xirius that turned it on. A registration whose
+//! Xirius is no longer there (an update or a new install moved it) is written again for this one
+//! as it starts; one whose Xirius is still there stays, so a build run once from elsewhere (a
+//! developer's, a copy on another drive) does not take it. One the system took away, or the person turned off in the system's own list (Task
 //! Manager's 「スタートアップ アプリ」, macOS's login items), shows as off.
 //!
 //! Everything goes through [`Place`]: the tests put in their own and never touch the PC's. The
@@ -24,6 +25,28 @@ pub trait Place {
     fn turn_on(&self) -> Result<(), String>;
     /// What this Xirius would register; `None` where there is no such place.
     fn wanted(&self) -> Option<String>;
+    /// A program is at `path`.
+    fn exists(&self, path: &str) -> bool;
+}
+
+/// The program a registration starts: the quoted path of a `Run` value, or the first argument
+/// of a launch agent.
+pub fn program(entry: &str) -> Option<String> {
+    if let Some(args) = entry.split_once("<array>").map(|(_, rest)| rest) {
+        let (_, rest) = args.split_once("<string>")?;
+        let (path, _) = rest.split_once("</string>")?;
+        let path = path
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&amp;", "&");
+        return Some(path).filter(|p| !p.is_empty());
+    }
+    let entry = entry.trim();
+    let path = match entry.strip_prefix('"') {
+        Some(rest) => rest.split_once('"')?.0,
+        None => entry.split_whitespace().next()?,
+    };
+    Some(path.to_string()).filter(|p| !p.is_empty())
 }
 
 /// Whether this system has a list of what starts at sign-in that Xirius writes to.
@@ -48,13 +71,28 @@ pub fn set(p: &dyn Place, on: bool) -> Result<(), String> {
     }
 }
 
-/// A registration that names another place than this Xirius is written again. True when it
-/// was.
+/// A registration whose Xirius is no longer there is written again for this one. One that still
+/// starts a Xirius stays, whichever it is; one that cannot be read is left as it is. True when it
+/// was written.
 pub fn repair(p: &dyn Place) -> bool {
     let (Some(now), Some(wanted)) = (p.entry(), p.wanted()) else {
         return false;
     };
-    now != wanted && p.put(&wanted).is_ok()
+    if now == wanted {
+        return false;
+    }
+    let Some(path) = program(&now) else {
+        return false;
+    };
+    // design-lint: allow(ui-blocking-io) worker-only: repair runs in background::Job "remote-login-repair" (remote_login_tick).
+    !p.exists(&path) && p.put(&wanted).is_ok()
+}
+
+/// The PC's own [`Place::exists`].
+#[cfg(any(windows, target_os = "macos"))]
+fn file_there(path: &str) -> bool {
+    // design-lint: allow(ui-blocking-io) worker-only: the settings call the system's sign-in list through background::Job (remote_login_tick).
+    std::path::Path::new(path).is_file()
 }
 
 const UNSUPPORTED: &str = "この PC では、起動時に Xirius を起動できません";
@@ -183,6 +221,10 @@ mod os {
             let exe = std::env::current_exe().ok()?;
             Some(format!("\"{}\"", exe.display()))
         }
+
+        fn exists(&self, path: &str) -> bool {
+            super::file_there(path)
+        }
     }
 }
 
@@ -282,6 +324,10 @@ mod os {
                 escape(&exe.display().to_string())
             ))
         }
+
+        fn exists(&self, path: &str) -> bool {
+            super::file_there(path)
+        }
     }
 }
 
@@ -305,6 +351,9 @@ impl Place for System {
     fn wanted(&self) -> Option<String> {
         None
     }
+    fn exists(&self, _: &str) -> bool {
+        true
+    }
 }
 
 #[cfg(test)]
@@ -319,6 +368,8 @@ mod tests {
         entry: RefCell<Option<String>>,
         off: RefCell<bool>,
         wanted: Option<String>,
+        /// The programs that are there.
+        there: Vec<String>,
     }
 
     impl Place for Fake {
@@ -344,11 +395,15 @@ mod tests {
         fn wanted(&self) -> Option<String> {
             self.wanted.clone()
         }
+        fn exists(&self, path: &str) -> bool {
+            self.there.iter().any(|t| t == path)
+        }
     }
 
     fn here() -> Fake {
         Fake {
             wanted: Some("\"C:\\Xirius\\xirius.exe\"".into()),
+            there: vec!["C:\\Xirius\\xirius.exe".into()],
             ..Fake::default()
         }
     }
@@ -379,7 +434,7 @@ mod tests {
     }
 
     #[test]
-    fn a_registration_of_another_place_is_written_again_and_none_is_not_made() {
+    fn a_registration_whose_xirius_is_gone_is_written_again_and_none_is_not_made() {
         let p = here();
         assert!(!repair(&p));
         assert_eq!(p.entry(), None);
@@ -387,6 +442,42 @@ mod tests {
         assert!(repair(&p));
         assert_eq!(p.entry(), p.wanted());
         assert!(!repair(&p));
+    }
+
+    /// A build run once from elsewhere does not take the registration of the one still there.
+    #[test]
+    fn a_registration_whose_xirius_is_still_there_stays() {
+        let mut p = here();
+        p.wanted = Some("\"D:\\build\\debug\\xirius.exe\"".into());
+        let installed = "\"C:\\Xirius\\xirius.exe\"";
+        *p.entry.borrow_mut() = Some(installed.into());
+        assert!(!repair(&p));
+        assert_eq!(p.entry().as_deref(), Some(installed));
+        // One that cannot be read is not written over either.
+        *p.entry.borrow_mut() = Some(String::new());
+        assert!(!repair(&p));
+        assert_eq!(p.entry().as_deref(), Some(""));
+    }
+
+    #[test]
+    fn the_program_of_a_run_value_and_of_a_launch_agent() {
+        assert_eq!(
+            program("\"C:\\Program Files\\Xirius\\xirius.exe\" --quiet").as_deref(),
+            Some("C:\\Program Files\\Xirius\\xirius.exe")
+        );
+        assert_eq!(
+            program("C:\\Xirius\\xirius.exe").as_deref(),
+            Some("C:\\Xirius\\xirius.exe")
+        );
+        let agent = "<plist>\n<dict>\n\t<key>Label</key>\n\t<string>xirius.launch-at-login</string>\n\
+                     \t<key>ProgramArguments</key>\n\t<array>\n\t\t<string>/Applications/A &amp; B/Xirius</string>\n\
+                     \t</array>\n</dict>\n</plist>\n";
+        assert_eq!(
+            program(agent).as_deref(),
+            Some("/Applications/A & B/Xirius")
+        );
+        assert_eq!(program(""), None);
+        assert_eq!(program("\"\""), None);
     }
 
     #[test]

@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use super::home::Part;
 use super::settings::Act;
 use super::stage::{self, LAPTOP, LIVING, STUDIO, Stage};
-use crate::remote::{LinkState, OfflineReason, RemoteError};
+use crate::remote::{LinkState, OfflineReason, Opening, Question, RemoteError};
 use crate::settings::Section;
 use crate::shot::{Act as Do, Play, Shot};
 use crate::studio::{Geometry, Hit, Studio};
@@ -53,6 +53,9 @@ pub const SHOTS: &[Shot] = shots![
     "5-34-host-back" => 25,
     "6-35-ver-this" => 26,
     "6-36-ver-far" => 27,
+    "7-37-far-ask" => 29,
+    "7-38-far-open" => 30,
+    "7-39-start-fail" => 31,
 ];
 
 pub const NARROW: &[Shot] = shots![
@@ -144,6 +147,9 @@ fn devices(s: &mut Studio) {
     ];
     on(s).operator = None;
 }
+
+/// Why remote control could not start, as the link says it.
+const FAILED: &str = "ほかの Xirius が遠隔の接続を使っています";
 
 fn version(app: &str) -> Hello {
     Hello {
@@ -266,7 +272,7 @@ fn play(s: &mut Studio, g: &Geometry, n: u8) {
             let _ = s.run_command("project.rename", serde_json::json!({ "name": "夜の散歩" }));
             s.resized(g);
             on(s).accepting = true;
-            on(s).operator = Some(LAPTOP.into());
+            on(s).operator = Some(stage::operator(1, LAPTOP));
             if n == 25 {
                 s.remote_bar_key("enter");
             }
@@ -290,6 +296,35 @@ fn play(s: &mut Studio, g: &Geometry, n: u8) {
         ),
         // A narrow window: the mark is only its icon.
         28 => editing(s, g),
+        // The studio PC's song has changes not saved: asked here, saying whose song it is.
+        29 => {
+            editing(s, g);
+            on(s).question = Some(Question::Unsaved {
+                name: "夜の散歩".into(),
+                new_song: false,
+            });
+            settle(s, g);
+        }
+        // A song of the studio PC asked from the start screen, on its way.
+        30 => {
+            chosen(s, g, Some(LinkState::Ready));
+            s.remote_asked_open(stage::sample_songs()[1].name.clone());
+            on(s).opening = Some(Opening::Song {
+                received: 3_400_000,
+                total: 8_700_000,
+            });
+            settle(s, g);
+            if let Some(far) = s.remote_view.far_open.as_mut() {
+                far.since = Some(crate::wait::now() - crate::wait::OVERLAY_AFTER);
+            }
+        }
+        // Remote control on but not started: why, on the start screen.
+        31 => {
+            home(s, g, false);
+            on(s).available = false;
+            on(s).failure = Some(FAILED.into());
+            settle(s, g);
+        }
         _ => {}
     }
     // The pictures hold still: no tip from where the pointer was.
@@ -372,5 +407,20 @@ mod tests {
         let narrow = geometry(&s, 960.0, 640.0);
         play(&mut s, &narrow, 28);
         assert!(super::super::bar::tag(&s, &s.bar_layout(narrow.size.0)).is_some_and(|t| t.narrow));
+        play(&mut s, &g, 29);
+        assert!(s.save_question().is_some_and(|a| matches!(
+            &a.after,
+            crate::unsaved::After::Remote { pc } if pc == STUDIO
+        )));
+        play(&mut s, &g, 30);
+        assert!(s.remote_opening_card(crate::wait::now()).is_some());
+        assert!(s.input_blocked());
+        play(&mut s, &g, 31);
+        assert!(!s.remote_shown());
+        assert!(
+            s.toast
+                .as_ref()
+                .is_some_and(|t| t.alert && t.text.ends_with(FAILED))
+        );
     }
 }

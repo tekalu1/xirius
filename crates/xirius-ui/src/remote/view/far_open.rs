@@ -1,0 +1,111 @@
+//! Opening a song of the PC this one operates (UI-391): the card 「曲を開いています」, where and
+//! as this PC's own opening shows it, while the song is on its way. Once the song shows, its
+//! plug-ins' states and the like still arrive ([`Opening::Extras`]) and nothing waits for them.
+//! The host takes no 「中止」, so the card has none.
+
+use std::time::Instant;
+
+use super::Opening;
+use crate::draw::Pen;
+use crate::studio::{Geometry, Studio};
+
+/// What a song asked of the host is called on the card until it is open.
+pub const NEW_SONG: &str = "新しい曲";
+
+/// A song asked of the host, until it is open.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FarOpen {
+    /// The song's name as the host's list said it.
+    pub name: String,
+    /// When the host said it was opening it: the card waits as this PC's own does.
+    pub since: Option<Instant>,
+}
+
+/// What the card says under its title: where the song is, and how much of it has come.
+pub fn detail(opening: Opening, pc: &str) -> String {
+    match opening {
+        Opening::Song { received, total } if total > 0 => format!(
+            "受け取り {} / {}",
+            crate::about::size_text(received.min(total)),
+            crate::about::size_text(total)
+        ),
+        Opening::Song { .. } => "受け取り".into(),
+        Opening::Asked | Opening::Extras { .. } => format!("{pc} で読み込み"),
+    }
+}
+
+impl Studio {
+    /// The host's song is on its way: the screen takes nothing meanwhile (the card says so).
+    /// Once it shows, what still arrives stops nothing.
+    pub(crate) fn remote_opening_holds(&self) -> bool {
+        // A link lost meanwhile shows its own card, and the song does not come.
+        self.remote_ready()
+            && matches!(
+                self.remote_src().opening(),
+                Some(Opening::Asked | Opening::Song { .. })
+            )
+    }
+
+    /// The card while it shows: (the song's name, what it says under the title).
+    pub(crate) fn remote_opening_card(&self, now: Instant) -> Option<(String, String)> {
+        if !self.remote_opening_holds() {
+            return None;
+        }
+        let far = self.remote_view.far_open.as_ref()?;
+        let since = far.since?;
+        if now.saturating_duration_since(since) < crate::wait::OVERLAY_AFTER {
+            return None;
+        }
+        let pc = self.remote_link().map(|(_, pc)| pc).unwrap_or_default();
+        let opening = self.remote_src().opening()?;
+        Some((far.name.clone(), detail(opening, &pc)))
+    }
+
+    /// Once a frame: the host said it opens a song, or it is open. An open song takes the
+    /// start screen's place. True when the screen changed.
+    pub(crate) fn remote_opening_tick(&mut self, now: Instant) -> bool {
+        let holds = self.remote_opening_holds();
+        let since = self.remote_view.far_open.as_ref().and_then(|f| f.since);
+        match (holds, since) {
+            (true, None) => {
+                // An opening not asked here (the host's own) shows the card without a name.
+                let far = self.remote_view.far_open.get_or_insert_with(|| FarOpen {
+                    name: String::new(),
+                    since: None,
+                });
+                far.since = Some(now);
+                true
+            }
+            // The spinner turns and the card comes after its wait.
+            (true, Some(_)) => true,
+            (false, Some(_)) => {
+                self.remote_view.far_open = None;
+                // The song open there shows here: the start screen gives way to it.
+                if self.home.as_ref().is_some_and(|h| h.host.is_some()) {
+                    self.home = None;
+                }
+                true
+            }
+            (false, None) => false,
+        }
+    }
+
+    /// A song of the host was asked for: its name goes on the card.
+    pub(crate) fn remote_asked_open(&mut self, name: String) {
+        self.remote_view.far_open = Some(FarOpen { name, since: None });
+    }
+}
+
+/// The card, painted as this PC's opening paints it. True while the screen is held (the card
+/// shows, or waits to).
+pub fn paint(pen: &mut Pen, s: &Studio, g: &Geometry) -> bool {
+    if !s.remote_opening_holds() {
+        return false;
+    }
+    let Some((name, detail)) = s.remote_opening_card(crate::wait::now()) else {
+        return true;
+    };
+    crate::cleanup_dialog::paint_veil(pen, g);
+    crate::opening_view::paint_face(pen, s, g, crate::opening::TITLE, &detail, &name);
+    true
+}

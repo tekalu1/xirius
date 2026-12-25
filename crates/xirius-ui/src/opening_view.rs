@@ -87,9 +87,51 @@ fn text(pen: &mut Pen, s: &str, r: Rect, title: bool) {
         Align::Left,
     );
 }
+/// The card's face: the spinner, the title, what it says and the name it opens, the name cut
+/// to its line. Gives the name as cut. This PC's opening and a song of the PC it operates
+/// (UI-391) both show it.
+pub(crate) fn paint_face(
+    pen: &mut Pen,
+    s: &Studio,
+    g: &Geometry,
+    title: &str,
+    detail: &str,
+    name: &str,
+) -> String {
+    let r = card(g);
+    pen.floating(r, pen.c.surface_2, Radius::M);
+    pen.icon_turned(
+        "spinner",
+        Rect::new(r.x + 16.0, r.y + 23.0, 14.0, 14.0),
+        pen.c.ink_strong,
+        s.spin(),
+    );
+    text(
+        pen,
+        title,
+        Rect::new(r.x + 38.0, r.y + 16.0, r.w - 54.0, 28.0),
+        true,
+    );
+    pen.text(
+        detail,
+        FontSize::Body,
+        Weight::Regular,
+        pen.c.ink,
+        Rect::new(r.x + 16.0, r.y + 48.0, r.w - 32.0, 24.0),
+        Align::Left,
+    );
+    let nr = name_rect(g);
+    let fitted = shorten(name, nr.w, |t| {
+        pen.measure(t, FontSize::Small, Weight::Regular)
+    });
+    text(pen, &fitted, nr, false);
+    fitted
+}
+
 pub fn paint(pen: &mut Pen, s: &Studio, g: &Geometry) -> bool {
     let Some(open) = &s.opening else {
-        return false;
+        // A song of the PC this one operates (UI-391).
+        return crate::remote::view::far_open::paint(pen, s, g);
     };
     if !open.visible(crate::wait::now()) {
         return true;
@@ -132,33 +174,9 @@ pub fn paint(pen: &mut Pen, s: &Studio, g: &Geometry) -> bool {
         );
         return true;
     }
-    pen.floating(r, pen.c.surface_2, Radius::M);
-    pen.icon_turned(
-        "spinner",
-        Rect::new(r.x + 16.0, r.y + 23.0, 14.0, 14.0),
-        pen.c.ink_strong,
-        s.spin(),
-    );
-    text(
-        pen,
-        open.title(),
-        Rect::new(r.x + 38.0, r.y + 16.0, r.w - 54.0, 28.0),
-        true,
-    );
-    pen.text(
-        &open.detail(),
-        FontSize::Body,
-        Weight::Regular,
-        pen.c.ink,
-        Rect::new(r.x + 16.0, r.y + 48.0, r.w - 32.0, 24.0),
-        Align::Left,
-    );
     let full = open.status.current.to_string_lossy();
+    let fitted = paint_face(pen, s, g, open.title(), &open.detail(), &full);
     let nr = name_rect(g);
-    let fitted = shorten(&full, nr.w, |t| {
-        pen.measure(t, FontSize::Small, Weight::Regular)
-    });
-    text(pen, &fitted, nr, false);
     if (open.full_name || open.name_focus) && fitted != full {
         let lines = wrap(&full, nr.w, |t| {
             pen.measure(t, FontSize::Small, Weight::Regular)
@@ -215,7 +233,26 @@ pub(crate) fn accessible(s: Rc<RefCell<Studio>>, g: &Geometry) -> impl IntoEleme
         return root;
     }
     let Some(open) = &borrowed.opening else {
-        return root;
+        // A song of the PC this one operates (UI-391): the dialog and what it says, nothing to
+        // press.
+        let Some((name, detail)) = borrowed.remote_opening_card(crate::wait::now()) else {
+            return root;
+        };
+        let r = card(g);
+        let said = format!("{detail} {name}");
+        return root
+            .left(px(r.x))
+            .top(px(r.y + Layout::TOP_BAR_H))
+            .w(px(r.w))
+            .h(px(r.h))
+            .role(gpui::Role::Dialog)
+            .aria_label(crate::opening::TITLE)
+            .a11y_synthetic_children(move |tree| {
+                let mut status = accesskit::Node::new(accesskit::Role::Status);
+                status.set_label(said.clone());
+                status.set_live(accesskit::Live::Polite);
+                tree.push_child(tree.synthetic_node_id("open-status"), status);
+            });
     };
     if !open.visible(crate::wait::now()) {
         return root;

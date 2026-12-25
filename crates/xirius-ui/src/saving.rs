@@ -258,6 +258,8 @@ impl Studio {
                         open.asked = true;
                         save.after_open = Some(*open);
                     }
+                    // The host's question is answered there, never kept here (UI-391).
+                    crate::unsaved::After::Remote { .. } => {}
                 }
             }
         } else if matches!(
@@ -382,7 +384,7 @@ impl Studio {
                 self.drop_update_install("更新を取りやめました".into())
             }
             Some(crate::unsaved::After::Open(open)) => self.abandon_state_open(*open),
-            None => {}
+            Some(crate::unsaved::After::Remote { .. }) | None => {}
         }
     }
 

@@ -176,7 +176,7 @@ fn tab_reaches_the_pcs_and_the_add_button_and_the_arrows_choose() {
 #[test]
 fn the_hosts_card_takes_every_press_and_key() {
     let (mut s, g) = editing();
-    stage(&mut s).operator = Some(LAPTOP.into());
+    stage(&mut s).operator = Some(stage::operator(1, LAPTOP));
     assert!(matches!(
         s.remote_card(),
         Some(Card::Using { host: true, .. })
@@ -192,6 +192,212 @@ fn the_hosts_card_takes_every_press_and_key() {
     assert!(s.press(&g, Hit::Remote(Spot::Button(Button::TakeBack))));
     assert!(s.remote_card().is_none());
     assert!(stage(&mut s).asked.contains(&"take back".to_string()));
+}
+
+/// Two PCs of one name: the one operating this PC is told by its id, so only it is 「接続中」. A
+/// side that gives no id falls back to the name.
+#[test]
+fn of_two_pcs_with_one_name_only_the_one_connected_is_marked() {
+    let one = stage::sample_peer(1, LAPTOP, Some(0));
+    let two = stage::sample_peer(2, LAPTOP, Some(0));
+    let by_id = stage::operator(2, LAPTOP);
+    assert!(!by_id.is(&one) && by_id.is(&two));
+    let by_name = super::Operator {
+        id: None,
+        name: LAPTOP.into(),
+    };
+    assert!(by_name.is(&one) && by_name.is(&two));
+
+    let (_folder, mut s, _g) = start(true);
+    stage(&mut s).devices = vec![one, two];
+    stage(&mut s).operator = Some(by_id);
+    let section = super::settings::Section::of(&s, std::time::Instant::now()).unwrap();
+    let live: Vec<_> = section
+        .peers
+        .iter()
+        .map(|p| (p.live, p.when == super::settings::LIVE))
+        .collect();
+    assert_eq!(live, [(false, false), (true, true)]);
+}
+
+/// The update's own comparison of versions: a release is later than its pre-releases.
+#[test]
+fn which_side_is_older_is_the_updates_comparison() {
+    use super::Phase;
+    let hello = |app: &str| xirius_remote::Hello {
+        protocol: 1,
+        format: 1,
+        app: app.into(),
+    };
+    let of = |host: &str, local: &str| {
+        Phase::of(&LinkState::Version {
+            host: hello(host),
+            local: hello(local),
+        })
+    };
+    assert_eq!(of("1.1.0", "1.1.0-beta.60"), Phase::OlderHere);
+    assert_eq!(of("1.1.0-beta.60", "1.1.0"), Phase::OlderThere);
+    assert_eq!(of("1.10.0", "1.9.3"), Phase::OlderHere);
+    assert_eq!(of("1.2.0", "1.10.0"), Phase::OlderThere);
+}
+
+/// The host's song has changes not saved: the card 「変更を保存しますか」 shows here, says
+/// which PC's song it is, and the answer goes to the host. It goes with a lost link.
+#[test]
+fn the_hosts_unsaved_song_is_asked_here() {
+    use crate::remote::Question;
+    use crate::unsaved::{After, Choice};
+    let (mut s, _g) = editing();
+    stage(&mut s).question = Some(Question::Unsaved {
+        name: "夜の散歩".into(),
+        new_song: false,
+    });
+    assert!(s.remote_tick());
+    let ask = s.save_question().expect("the card shows");
+    assert!(matches!(&ask.after, After::Remote { pc } if pc == STUDIO));
+    let lines = crate::unsaved::save_lines(ask);
+    assert_eq!(
+        lines[0],
+        format!("{STUDIO}{}", crate::unsaved::FAR_SONG_TAIL)
+    );
+    // Asked once: another frame does not ask again.
+    assert!(!s.remote_tick());
+    s.answer_save(Choice::Discard);
+    assert!(s.unsaved.is_none());
+    assert_eq!(
+        stage(&mut s).asked.last().map(String::as_str),
+        Some("answer Discard")
+    );
+    assert!(!s.remote_tick());
+    assert!(s.unsaved.is_none());
+
+    // Asked again, then the link is lost: the card goes, and nothing is answered.
+    stage(&mut s).question = Some(Question::Unsaved {
+        name: "夜の散歩".into(),
+        new_song: true,
+    });
+    let _ = s.remote_tick();
+    assert!(s.save_question().is_some());
+    let id = stage::sample_id(0);
+    stage(&mut s).linked(id, LinkState::Reconnecting { attempt: 1 });
+    let _ = s.remote_tick();
+    assert!(s.unsaved.is_none());
+    assert_eq!(
+        stage(&mut s).asked.last().map(String::as_str),
+        Some("answer Discard")
+    );
+}
+
+/// A song asked of the host: the screen takes nothing until it shows, the card 「曲を開いて
+/// います」 comes after its wait, and what arrives after the song stops nothing.
+#[test]
+fn a_song_of_the_host_holds_the_screen_until_it_shows() {
+    use crate::remote::Opening;
+    let (mut s, _g) = editing();
+    s.remote_asked_open("朝のスケッチ".into());
+    stage(&mut s).opening = Some(Opening::Asked);
+    assert!(s.remote_tick());
+    assert!(s.input_blocked());
+    let since = s
+        .remote_view
+        .far_open
+        .as_ref()
+        .and_then(|f| f.since)
+        .unwrap();
+    assert_eq!(
+        s.remote_opening_card(since),
+        None,
+        "it waits as this PC's own"
+    );
+    let later = since + crate::wait::OVERLAY_AFTER;
+    assert_eq!(
+        s.remote_opening_card(later),
+        Some(("朝のスケッチ".into(), format!("{STUDIO} で読み込み")))
+    );
+    stage(&mut s).opening = Some(Opening::Song {
+        received: 512 * 1024,
+        total: 2 * 1024 * 1024,
+    });
+    let (_, detail) = s.remote_opening_card(later).unwrap();
+    assert!(detail.starts_with("受け取り "), "{detail}");
+    // The song shows: its plug-ins' states still arrive, and the song can be edited.
+    stage(&mut s).opening = Some(Opening::Extras {
+        received: 0,
+        total: 10,
+    });
+    let _ = s.remote_tick();
+    assert!(!s.input_blocked());
+    assert!(!s.opening_key("a"));
+    assert!(s.remote_view.far_open.is_none());
+
+    // A link lost meanwhile does not hold the screen.
+    s.remote_asked_open("朝のスケッチ".into());
+    stage(&mut s).opening = Some(Opening::Asked);
+    let _ = s.remote_tick();
+    assert!(s.input_blocked());
+    stage(&mut s).linked(stage::sample_id(0), LinkState::Reconnecting { attempt: 1 });
+    let _ = s.remote_tick();
+    assert!(!s.remote_opening_holds());
+}
+
+/// On the start screen with another PC chosen: a song opened there takes the start screen's
+/// place once it shows.
+#[test]
+fn a_song_opened_from_the_start_screen_takes_its_place() {
+    use crate::remote::Opening;
+    let (_folder, mut s, _g) = start(true);
+    let id = stage::sample_id(0);
+    s.remote_choose(Some(id));
+    stage(&mut s).linked(id, LinkState::Ready);
+    s.remote_asked_open(stage::sample_songs()[1].name.clone());
+    stage(&mut s).opening = Some(Opening::Asked);
+    let _ = s.remote_tick();
+    assert!(
+        s.home.is_some(),
+        "the start screen stays while the song comes"
+    );
+    stage(&mut s).opening = None;
+    assert!(s.remote_tick());
+    assert!(s.home.is_none());
+}
+
+/// Remote control on but not started: said once, and again only when the reason changes.
+#[test]
+fn a_remote_control_that_could_not_start_is_told_once() {
+    let mut s = Studio::sample();
+    s.remote_view.stage = Some(Stage {
+        failure: Some("ポートを開けません".into()),
+        ..Stage::default()
+    });
+    assert!(s.remote_tick());
+    let toast = s.toast.take().expect("told");
+    assert!(toast.alert);
+    assert_eq!(
+        toast.text,
+        format!("{}ポートを開けません", super::FAILED_TO_START)
+    );
+    assert!(!s.remote_tick());
+    assert!(s.toast.is_none(), "once");
+    stage(&mut s).failure = Some("フォルダーを使えません".into());
+    assert!(s.remote_tick());
+    assert!(s.toast.is_some());
+}
+
+/// A host that cannot be asked for a link is said, by name.
+#[test]
+fn a_link_refused_at_once_is_said() {
+    let (_folder, mut s, _g) = start(true);
+    stage(&mut s).refuse = true;
+    s.remote_choose(Some(stage::sample_id(0)));
+    let toast = s.toast.as_ref().expect("told");
+    assert!(toast.alert);
+    assert!(
+        toast
+            .text
+            .starts_with(&format!("{STUDIO}{}", super::CANNOT_CONNECT)),
+        "{}",
+        toast.text
+    );
 }
 
 /// A link lost: nothing for a second, then 「つなぎ直しています」, then the choice; another PC
