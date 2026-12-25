@@ -1,15 +1,19 @@
-//! The host: the device being operated (remote-host design § 5-1 to § 5-3).
+//! The host: this device, operated from another one.
 //!
-//! A connection is checked once, right after the TLS handshake, in [`Gate`]: on
-//! `xirius-remote/1` the key must be registered and not revoked; `xirius-pair/1` is offered and
-//! accepted only while a pairing code is open. A refused connection is closed by iroh before
-//! the application sees it, so not one of its streams is accepted. A registered device then
-//! sends `Hello`; a second device gets "busy", different versions get the host's versions.
+//! The device's one endpoint offers no protocol until [`Host::set_accepting`] turns accepting
+//! on, so a device that only operates others is reached by no one. While accepting,
+//! `xirius-remote/1` is offered, and `xirius-pair/1` too while a pairing code is open.
+//!
+//! An incoming connection is checked once, right after the TLS handshake, in [`Gate`]: on
+//! `xirius-remote/1` the key must be registered and not revoked; on `xirius-pair/1` a code must
+//! be open. A refused connection is closed by iroh before the application sees it, so not one of
+//! its streams is accepted. Connections this device opens to its hosts are not checked here. A
+//! registered device then sends `Hello`; a second device gets "busy", different versions get
+//! the host's versions.
 
 use std::{
     fmt,
     future::Future,
-    net::SocketAddr,
     sync::{
         Arc, Mutex, MutexGuard,
         atomic::{AtomicU64, Ordering},
@@ -17,7 +21,7 @@ use std::{
 };
 
 use iroh::{
-    Endpoint, EndpointAddr, PublicKey,
+    Endpoint, PublicKey, RelayUrl,
     endpoint::{AfterHandshakeOutcome, Connection, EndpointHooks, WeakConnectionHandle},
 };
 use serde::{Deserialize, Serialize};
@@ -32,9 +36,9 @@ use crate::{
     code::{PairCode, Pairing, Redeem, Secret},
     frame::{FrameReader, FrameWriter, HANDSHAKE_LIMIT},
     hello::{Hello, HelloReply},
-    net::{self, CloseCode, LinkError, Options, PAIR_ALPN, REMOTE_ALPN, Settings},
+    net::{CloseCode, LinkError, Options, PAIR_ALPN, REMOTE_ALPN},
     session::{Session, close_after_answer},
-    store::{Peer, PeerList, Standing, Store},
+    store::{DirLock, Peer, PeerList, Standing, Store},
 };
 
 /// What the host tells the screen.
@@ -46,8 +50,8 @@ pub enum HostEvent {
     Session(Session),
 }
 
-/// How many connections the gate let through or refused, and how many streams the host
-/// accepted (for tests: a refused key must leave the last at zero).
+/// How many incoming connections the gate let through or refused, and how many streams the
+/// host accepted (for tests: a refused key must leave the last at zero).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct GateCounts {
     pub passed: u64,
@@ -92,17 +96,31 @@ pub(crate) enum PairReply {
 #[derive(Debug, Default)]
 struct HostState {
     allowed: PeerList,
+    /// Whether remote links are accepted at all.
+    accepting: bool,
     /// The open code, with a number so an old timer does not close a newer code.
     pairing: Option<(u64, Pairing)>,
     generation: u64,
-    /// Connections of registered keys, so revoking closes them.
+    /// Incoming connections of registered keys, so revoking or turning accepting off closes
+    /// them.
     conns: Vec<(PublicKey, WeakConnectionHandle)>,
     /// The device operating the host.
     active: Option<(PublicKey, WeakConnectionHandle)>,
 }
 
+impl HostState {
+    /// The protocols offered to new incoming connections.
+    fn alpns(&self) -> Vec<Vec<u8>> {
+        match (self.accepting, self.pairing.is_some()) {
+            (false, _) => Vec::new(),
+            (true, false) => vec![REMOTE_ALPN.to_vec()],
+            (true, true) => vec![REMOTE_ALPN.to_vec(), PAIR_ALPN.to_vec()],
+        }
+    }
+}
+
 #[derive(Debug, Default)]
-struct Shared {
+pub(crate) struct Shared {
     state: Mutex<HostState>,
     passed: AtomicU64,
     refused: AtomicU64,
@@ -110,6 +128,12 @@ struct Shared {
 }
 
 impl Shared {
+    pub(crate) fn new(allowed: PeerList) -> Self {
+        let shared = Shared::default();
+        shared.lock().allowed = allowed;
+        shared
+    }
+
     fn lock(&self) -> MutexGuard<'_, HostState> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -117,6 +141,9 @@ impl Shared {
     fn check(&self, conn: &Connection) -> Result<(), CloseCode> {
         let key = conn.remote_id();
         let mut st = self.lock();
+        if !st.accepting {
+            return Err(CloseCode::NotAccepting);
+        }
         match conn.alpn() {
             REMOTE_ALPN => match st.allowed.standing(&key) {
                 Standing::Allowed => {
@@ -127,9 +154,10 @@ impl Shared {
                 Standing::Revoked => Err(CloseCode::Revoked),
                 Standing::Unknown => Err(CloseCode::UnknownKey),
             },
-            PAIR_ALPN => match (&st.pairing, st.allowed.standing(&key)) {
-                (_, Standing::Revoked) => Err(CloseCode::Revoked),
-                (Some((_, p)), _) if p.live() => Ok(()),
+            // Any key with the open code may pair, a revoked one included: it is registered
+            // again.
+            PAIR_ALPN => match &st.pairing {
+                Some((_, p)) if p.live() => Ok(()),
                 _ => Err(CloseCode::PairingClosed),
             },
             _ => Err(CloseCode::Protocol),
@@ -141,25 +169,31 @@ fn alive(w: &WeakConnectionHandle) -> bool {
     w.upgrade().is_some_and(|c| c.close_reason().is_none())
 }
 
-/// The check right after the handshake (§ 5-3). Holds no endpoint, so no reference cycle.
+/// The check right after the handshake. Holds no endpoint, so no reference cycle.
 #[derive(Debug)]
-struct Gate(Arc<Shared>);
+pub(crate) struct Gate(pub(crate) Arc<Shared>);
 
 impl EndpointHooks for Gate {
     fn after_handshake<'a>(
         &'a self,
         conn: &'a Connection,
     ) -> impl Future<Output = AfterHandshakeOutcome> + Send + 'a {
-        let outcome = match self.0.check(conn) {
-            Ok(()) => {
-                self.0.passed.fetch_add(1, Ordering::Relaxed);
-                AfterHandshakeOutcome::Accept
-            }
-            Err(code) => {
-                self.0.refused.fetch_add(1, Ordering::Relaxed);
-                AfterHandshakeOutcome::Reject {
-                    error_code: code.var(),
-                    reason: Vec::new(),
+        // iroh calls this for the connections this device opens too; those are its own
+        // choice of host and are checked by the host at the other end.
+        let outcome = if conn.side().is_client() {
+            AfterHandshakeOutcome::Accept
+        } else {
+            match self.0.check(conn) {
+                Ok(()) => {
+                    self.0.passed.fetch_add(1, Ordering::Relaxed);
+                    AfterHandshakeOutcome::Accept
+                }
+                Err(code) => {
+                    self.0.refused.fetch_add(1, Ordering::Relaxed);
+                    AfterHandshakeOutcome::Reject {
+                        error_code: code.var(),
+                        reason: Vec::new(),
+                    }
                 }
             }
         };
@@ -174,48 +208,37 @@ struct Ctx {
     events: mpsc::Sender<HostEvent>,
     options: Options,
     name: String,
+    _lock: Arc<DirLock>,
 }
 
-/// The host's endpoint. Dropping it stops accepting; [`Host::close`] also closes every link.
+/// The host side of a [`crate::Device`]. Accepting is off until [`Host::set_accepting`].
 pub struct Host {
     ctx: Arc<Ctx>,
-    events: mpsc::Receiver<HostEvent>,
+    events: tokio::sync::Mutex<mpsc::Receiver<HostEvent>>,
     accept_task: JoinHandle<()>,
     timer: Mutex<Option<AbortHandle>>,
-    relay: Option<iroh::RelayUrl>,
+    relay: Option<RelayUrl>,
 }
 
 impl fmt::Debug for Host {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Host")
             .field("id", &self.ctx.endpoint.id().fmt_short().to_string())
+            .field("accepting", &self.is_accepting())
             .finish_non_exhaustive()
     }
 }
 
 impl Host {
-    /// Starts accepting. With `remote.preview` off this returns [`LinkError::Disabled`] before
-    /// the key, the folder or any socket is made. `name` is this host's name, shown on paired
-    /// devices.
-    pub async fn start(
-        settings: &Settings,
+    pub(crate) fn new(
+        endpoint: Endpoint,
+        shared: Arc<Shared>,
         store: Store,
-        name: &str,
         options: Options,
-    ) -> Result<Host, LinkError> {
-        if !settings.enabled {
-            return Err(LinkError::Disabled);
-        }
-        let key = store.device_key_or_create()?;
-        let shared = Arc::new(Shared::default());
-        shared.lock().allowed = store.allowed()?;
-        let endpoint = net::bind(
-            settings,
-            key,
-            vec![REMOTE_ALPN.to_vec()],
-            Some(Gate(shared.clone())),
-        )
-        .await?;
+        name: String,
+        relay: Option<RelayUrl>,
+        lock: Arc<DirLock>,
+    ) -> Host {
         let (tx, rx) = mpsc::channel(16);
         let ctx = Arc::new(Ctx {
             endpoint,
@@ -223,31 +246,49 @@ impl Host {
             store,
             events: tx,
             options,
-            name: crate::store::clean_name(name),
+            name,
+            _lock: lock,
         });
         let accept_task = tokio::spawn(accept_loop(ctx.clone()));
-        Ok(Host {
+        Host {
             ctx,
-            events: rx,
+            events: tokio::sync::Mutex::new(rx),
             accept_task,
             timer: Mutex::new(None),
-            relay: settings.code_relay(),
-        })
+            relay,
+        }
     }
 
-    /// This device's key.
-    pub fn id(&self) -> PublicKey {
-        self.ctx.endpoint.id()
+    /// Whether remote links are accepted now.
+    pub fn is_accepting(&self) -> bool {
+        self.ctx.shared.lock().accepting
     }
 
-    /// Where this host can be reached now.
-    pub fn addr(&self) -> EndpointAddr {
-        self.ctx.endpoint.addr()
-    }
-
-    /// The sockets the endpoint listens on (127.0.0.1 with [`Settings::loopback`]).
-    pub fn local_addrs(&self) -> Vec<SocketAddr> {
-        self.ctx.endpoint.bound_sockets()
+    /// Turns accepting on or off with the endpoint left open. Off: no protocol is offered, so
+    /// no device connects, registered or not; the open code is closed, and every incoming
+    /// link is closed now. The links this device has to its own hosts stay open.
+    pub fn set_accepting(&self, on: bool) {
+        let closing = {
+            let mut st = self.ctx.shared.lock();
+            st.accepting = on;
+            let closing = if on {
+                Vec::new()
+            } else {
+                st.pairing = None;
+                st.active = None;
+                std::mem::take(&mut st.conns)
+            };
+            self.ctx.endpoint.set_alpns(st.alpns());
+            closing
+        };
+        if !on {
+            self.stop_timer();
+        }
+        for (_, w) in closing {
+            if let Some(c) = w.upgrade() {
+                c.close(CloseCode::NotAccepting.var(), b"");
+            }
+        }
     }
 
     /// The registered devices.
@@ -265,21 +306,24 @@ impl Host {
     }
 
     /// Opens a pairing code: 10 minutes, one use, closed by 5 wrong secrets, by
-    /// [`Host::close_pairing`] or by opening another. `xirius-pair/1` is offered only meanwhile.
+    /// [`Host::close_pairing`], by opening another or by turning accepting off.
+    /// `xirius-pair/1` is offered only meanwhile. [`LinkError::NotAccepting`] while accepting is
+    /// off.
     pub fn open_pairing(&self) -> Result<PairCode, LinkError> {
         let secret = Secret::generate()
             .map_err(|e| LinkError::Store(std::io::Error::other(e.to_string())))?;
         let lifetime = self.ctx.options.code_lifetime;
         let generation = {
             let mut st = self.ctx.shared.lock();
+            if !st.accepting {
+                return Err(LinkError::NotAccepting);
+            }
             st.generation += 1;
             let g = st.generation;
             st.pairing = Some((g, Pairing::new(secret.clone(), lifetime)));
+            self.ctx.endpoint.set_alpns(st.alpns());
             g
         };
-        self.ctx
-            .endpoint
-            .set_alpns(vec![REMOTE_ALPN.to_vec(), PAIR_ALPN.to_vec()]);
         let ctx = self.ctx.clone();
         let timer = tokio::spawn(async move {
             tokio::time::sleep(lifetime).await;
@@ -293,19 +337,27 @@ impl Host {
         {
             old.abort();
         }
-        Ok(PairCode::new(self.id(), secret, self.relay.clone()))
+        Ok(PairCode::new(
+            self.ctx.endpoint.id(),
+            secret,
+            self.relay.clone(),
+        ))
     }
 
     /// Closes the open code (the screen showing it was closed).
     pub fn close_pairing(&self) {
-        if let Some(t) = self.timer.lock().unwrap_or_else(|e| e.into_inner()).take() {
-            t.abort();
-        }
+        self.stop_timer();
         self.ctx.end_pairing(None);
     }
 
-    /// Revokes a device: it is kept in the list, marked, and its open links are closed now.
-    /// `false` if it was not registered.
+    fn stop_timer(&self) {
+        if let Some(t) = self.timer.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            t.abort();
+        }
+    }
+
+    /// Revokes a device: it is kept in the list, marked, and its open links are closed now. It
+    /// can connect again only after redeeming a new code. `false` if it was not registered.
     pub fn revoke(&self, key: &PublicKey) -> Result<bool, LinkError> {
         let mut st = self.ctx.shared.lock();
         if !st.allowed.revoke(key) {
@@ -329,25 +381,30 @@ impl Host {
         Ok(true)
     }
 
-    /// The next pairing or session. `None` once the host is closed.
-    pub async fn next_event(&mut self) -> Option<HostEvent> {
-        self.events.recv().await
+    /// The next pairing or session. `None` once the device is closed. Cancel-safe.
+    pub async fn next_event(&self) -> Option<HostEvent> {
+        self.events.lock().await.recv().await
     }
 
-    /// Closes every link and the endpoint.
-    pub async fn close(self) {
-        self.close_pairing();
+    /// Stops accepting for good, before the endpoint is closed. Open links are left to the
+    /// endpoint's close: the devices on them see the host go away and keep trying, rather than
+    /// being told it stopped accepting.
+    pub(crate) fn shut_down(&self) {
+        {
+            let mut st = self.ctx.shared.lock();
+            st.accepting = false;
+            st.pairing = None;
+            self.ctx.endpoint.set_alpns(st.alpns());
+        }
+        self.stop_timer();
         self.accept_task.abort();
-        self.ctx.endpoint.close().await;
     }
 }
 
 impl Drop for Host {
     fn drop(&mut self) {
         self.accept_task.abort();
-        if let Some(t) = self.timer.lock().unwrap_or_else(|e| e.into_inner()).take() {
-            t.abort();
-        }
+        self.stop_timer();
     }
 }
 
@@ -362,8 +419,7 @@ impl Ctx {
         };
         if ended {
             st.pairing = None;
-            drop(st);
-            self.endpoint.set_alpns(vec![REMOTE_ALPN.to_vec()]);
+            self.endpoint.set_alpns(st.alpns());
         }
     }
 
@@ -428,6 +484,7 @@ impl Ctx {
         let decision = {
             let mut st = self.shared.lock();
             match st.allowed.standing(&key) {
+                _ if !st.accepting => Decision::Refuse(CloseCode::NotAccepting),
                 Standing::Revoked => Decision::Refuse(CloseCode::Revoked),
                 Standing::Unknown => Decision::Refuse(CloseCode::UnknownKey),
                 Standing::Allowed => {
@@ -488,36 +545,35 @@ impl Ctx {
             .decode(request.secret.as_bytes())
             .unwrap_or_default();
 
-        let (paired, ended) = {
+        let paired = {
             let mut st = self.shared.lock();
-            let revoked = st.allowed.standing(&key) == Standing::Revoked;
             let redeemed = match st.pairing.as_mut() {
                 None => Redeem::Closed,
-                Some(_) if revoked => Redeem::Wrong,
                 Some((_, p)) => p.redeem(&secret),
             };
             match redeemed {
                 Redeem::Accepted => {
                     st.pairing = None;
-                    let peer = st
-                        .allowed
-                        .add(key, &request.name, None)
-                        .then(|| st.allowed.get(&key).cloned())
-                        .flatten();
+                    // A revoked key that brought the code is registered again.
+                    let before = st.allowed.clone();
+                    let peer = st.allowed.add(key, &request.name, None).clone();
                     let saved = self.store.save_allowed(&st.allowed);
-                    (peer.filter(|_| saved.is_ok()), true)
+                    if saved.is_err() {
+                        // Not saved, so not registered: the list on disk is the truth.
+                        st.allowed = before;
+                    }
+                    self.endpoint.set_alpns(st.alpns());
+                    saved.ok().map(|()| peer)
                 }
-                Redeem::Wrong => (None, false),
+                Redeem::Wrong => None,
                 Redeem::Closed => {
                     st.pairing = None;
-                    (None, true)
+                    self.endpoint.set_alpns(st.alpns());
+                    None
                 }
             }
         };
         secret.zeroize();
-        if ended {
-            self.end_pairing(None);
-        }
         let reply = match &paired {
             Some(_) => PairReply::Accepted {
                 name: self.name.clone(),
@@ -537,7 +593,8 @@ async fn accept_loop(ctx: Arc<Ctx>) {
     while let Some(incoming) = ctx.endpoint.accept().await {
         let ctx = ctx.clone();
         tokio::spawn(async move {
-            // A refused connection ends here: the gate closed it during `incoming`.
+            // A refused connection ends here: the gate closed it during `incoming`, or no
+            // protocol was offered.
             if let Ok(conn) = incoming.await {
                 ctx.handle(conn).await;
             }

@@ -1,7 +1,7 @@
-//! The first message on the operation stream, and the host's answer (remote-host design § 2-5).
+//! The first message on the operation stream, and the host's answer.
 //!
 //! Both sides send the link's protocol version, the song format version and the app version.
-//! Until updating the host from the other device exists (W11), the two connect only when all
+//! Until the host can be updated from the other device, the two connect only when all
 //! three match; otherwise the host answers with its own versions so both can be shown.
 
 use std::fmt;
@@ -32,7 +32,7 @@ impl Hello {
         }
     }
 
-    /// Whether the two can connect: the MVP needs every version to match (§ 2-5).
+    /// Whether the two can connect: for now every version must match.
     pub fn matches(&self, other: &Hello) -> bool {
         self == other
     }

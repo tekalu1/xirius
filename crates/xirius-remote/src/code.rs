@@ -1,4 +1,4 @@
-//! The one-time pairing code (remote-host design § 5-2).
+//! The one-time pairing code.
 //!
 //! `xirius-pair:1:` and then, in base64url, the host's public key (32 bytes), a single-use
 //! secret (16 bytes) and the relay the host is reached through (the rest, as text; empty when the

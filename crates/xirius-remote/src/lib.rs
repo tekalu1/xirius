@@ -1,12 +1,14 @@
-//! The link between two Xirius devices: one operates the other from afar (remote-host design,
-//! work W3; LIC-044, ARC-061).
+//! The link between two Xirius devices: one operates the other from afar (LIC-044, ARC-061).
 //!
 //! - [`store`]: this device's key, made the first time the remote link is used, and the lists
 //!   of registered devices (allowed to operate this one; hosts this one operates).
+//! - [`device::Device`]: the one endpoint per computer, holding the key and the folder; its
+//!   host and guest sides share it.
 //! - [`code`]: the one-time pairing code, `xirius-pair:1:…`.
-//! - [`host::Host`]: accepts registered devices only. Unknown and revoked keys are closed
-//!   right after the handshake, before any stream; a second device is told the host is busy;
-//!   revoking closes open links.
+//! - [`host::Host`]: accepting is off until turned on, and turning it off closes every incoming
+//!   link. Registered devices only: unknown and revoked keys are closed right after the
+//!   handshake, before any stream; a second device is told the host is busy; revoking closes
+//!   open links, and a revoked device is registered again only by a new code.
 //! - [`guest::Guest`]: pairs with a host and links to it, reconnecting; its state is one of
 //!   six ([`state::LinkState`]).
 //! - [`session`] and [`frame`]: the four kinds of flow and length-prefixed frames, limited to
@@ -14,10 +16,11 @@
 //!   to the next work.
 //! - [`hello`]: the versions exchanged first.
 //!
-//! With `remote.preview` off ([`net::Settings::enabled`]), [`host::Host::start`] and
-//! [`guest::Guest::start`] return before making a key, a folder or a socket.
+//! With `remote.preview` off ([`net::Settings::enabled`]), [`device::Device::start`] returns
+//! before making a key, a folder or a socket.
 
 pub mod code;
+pub mod device;
 pub mod frame;
 pub mod guest;
 pub mod hello;
@@ -28,11 +31,12 @@ pub mod state;
 pub mod store;
 
 pub use code::{CodeError, PairCode};
+pub use device::Device;
 pub use guest::{Guest, LinkHandle, PairError};
 pub use hello::{Hello, HelloReply, PROTOCOL_VERSION};
 pub use host::{GateCounts, Host, HostEvent};
 pub use net::{CloseCode, LinkError, Network, Options, RelayChoice, Settings, SettingsError};
-pub use session::{Closed, Inbound, LatestReceiver, LatestSender, Link, Session};
+pub use session::{BulkReceiver, Closed, Inbound, LatestReceiver, LatestSender, Link, Session};
 pub use state::{LinkState, OfflineReason};
 pub use store::{Peer, PeerList, Standing, Store};
 

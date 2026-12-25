@@ -1,5 +1,4 @@
-//! The settings, protocol names and close codes, and how an endpoint is made (remote-host
-//! design § 3, § 5-3).
+//! The settings, protocol names and close codes, and how an endpoint is made.
 
 use std::{fmt, str::FromStr, time::Duration};
 
@@ -47,6 +46,8 @@ pub enum CloseCode {
     Replaced = 6,
     /// The other side sent something out of order, too large or malformed.
     Protocol = 7,
+    /// The host stopped accepting remote links.
+    NotAccepting = 8,
 }
 
 impl CloseCode {
@@ -64,6 +65,7 @@ impl CloseCode {
             5 => CloseCode::PairingClosed,
             6 => CloseCode::Replaced,
             7 => CloseCode::Protocol,
+            8 => CloseCode::NotAccepting,
             _ => return None,
         })
     }
@@ -88,11 +90,11 @@ impl CloseCode {
     }
 }
 
-/// Which relay carries the link when no direct path is found (§ 3-1).
+/// Which relay carries the link when no direct path is found.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RelayChoice {
     /// The developer's public relays; hosts are found through the public DNS, which holds
-    /// only the relay's URL (§ 3-3).
+    /// only the relay's URL.
     Default,
     /// One relay of the person's own. The DNS is not used; the relay's URL travels in the
     /// pairing code and is kept in the list of hosts.
@@ -222,6 +224,10 @@ pub enum LinkError {
     Frame(FrameError),
     /// The other side did not answer in time.
     Timeout,
+    /// Another Xirius on this computer has the remote link's folder open.
+    InUse,
+    /// This device is not accepting remote links now ([`crate::Host::set_accepting`]).
+    NotAccepting,
 }
 
 impl fmt::Display for LinkError {
@@ -233,6 +239,8 @@ impl fmt::Display for LinkError {
             LinkError::Closed => f.write_str("接続は閉じています"),
             LinkError::Frame(e) => e.fmt(f),
             LinkError::Timeout => f.write_str("相手から答えがありません"),
+            LinkError::InUse => f.write_str("ほかの Xirius が遠隔の接続を使っています"),
+            LinkError::NotAccepting => f.write_str("遠隔の受け付けが切になっています"),
         }
     }
 }
@@ -252,15 +260,17 @@ impl From<FrameError> for LinkError {
 }
 
 /// The pkarr publisher used with the default relays: it publishes the relay's URL and never an
-/// IP address (§ 3-3), whatever the endpoint's own filter is.
+/// IP address, whatever the endpoint's own filter is.
 pub fn dns_publisher(pkarr_relay: url::Url) -> iroh::address_lookup::PkarrPublisherBuilder {
     PkarrPublisher::builder(pkarr_relay).addr_filter(AddrFilter::relay_only())
 }
 
-/// The device that operates a host accepts no connections, so it needs no check.
+/// An endpoint with no check, for tests.
+#[cfg(test)]
 #[derive(Debug)]
 pub(crate) struct NoHooks;
 
+#[cfg(test)]
 impl EndpointHooks for NoHooks {}
 
 /// Makes the endpoint for `settings`. The caller has checked `settings.enabled`.
@@ -334,6 +344,7 @@ mod tests {
             CloseCode::PairingClosed,
             CloseCode::Replaced,
             CloseCode::Protocol,
+            CloseCode::NotAccepting,
         ] {
             assert_eq!(CloseCode::from_code(code.var()), Some(code));
         }
@@ -342,7 +353,7 @@ mod tests {
 
     /// What the default relays' setting would publish to the public DNS, caught on this
     /// machine: the endpoint's addresses include IPv4 and IPv6 ones, and none reaches the
-    /// packet (design § 3-3).
+    /// packet.
     #[tokio::test(flavor = "multi_thread")]
     async fn the_public_dns_record_holds_the_relay_and_no_ip_address() {
         use iroh::{
