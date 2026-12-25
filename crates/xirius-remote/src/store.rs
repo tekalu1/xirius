@@ -1,4 +1,4 @@
-//! The device key and the registered devices (remote-host design § 5-1).
+//! The device key and the registered devices.
 //!
 //! Nothing here touches the disk until it is asked to: [`Store::new`] only remembers the folder,
 //! and the key is made by the first [`Store::device_key_or_create`]. The files are readable by
@@ -9,6 +9,7 @@ use std::{
     fs::{self, File, OpenOptions},
     io::{self, Read, Write},
     path::{Path, PathBuf},
+    sync::Mutex,
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -19,6 +20,7 @@ use zeroize::Zeroize;
 const KEY_FILE: &str = "key";
 const ALLOWED_FILE: &str = "allowed.json";
 const HOSTS_FILE: &str = "hosts.json";
+const LOCK_FILE: &str = "lock";
 /// A list is a few hundred bytes per device; anything this large is not one of ours.
 const LIST_LIMIT: u64 = 1 << 20;
 /// The longest device name kept, in characters.
@@ -137,9 +139,36 @@ impl Store {
     pub fn save_hosts(&self, list: &PeerList) -> io::Result<()> {
         write_list(&self.dir, &self.dir.join(HOSTS_FILE), list)
     }
+
+    /// Takes the folder for this process, so a second Xirius cannot write the lists from an
+    /// older copy (and drop a revocation). `None` if another process or endpoint holds it.
+    pub(crate) fn lock(&self) -> io::Result<Option<DirLock>> {
+        fs::create_dir_all(&self.dir)?;
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(self.dir.join(LOCK_FILE))?;
+        match file.try_lock() {
+            Ok(()) => Ok(Some(DirLock(Mutex::new(Some(file))))),
+            Err(fs::TryLockError::WouldBlock) => Ok(None),
+            Err(fs::TryLockError::Error(e)) => Err(e),
+        }
+    }
 }
 
-/// Whether a key may connect. A revoked key is refused even if it was also registered.
+/// The folder's lock, released by [`DirLock::release`] or when dropped.
+pub(crate) struct DirLock(Mutex<Option<File>>);
+
+impl DirLock {
+    pub(crate) fn release(&self) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).take();
+    }
+}
+
+/// Whether a key may connect on `xirius-remote/1`. A revoked key is refused until it redeems a
+/// new pairing code.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Standing {
     Allowed,
@@ -158,7 +187,7 @@ pub struct Peer {
     /// Seconds since the Unix epoch.
     #[serde(default)]
     pub last_seen: Option<u64>,
-    /// Kept with a mark rather than removed, so the key stays refused.
+    /// Kept with a mark rather than removed, so the key stays refused until it pairs again.
     #[serde(default)]
     pub revoked: bool,
     /// The relay the host was reached through (hosts only; empty with the default relays, which
@@ -191,29 +220,33 @@ impl PeerList {
         }
     }
 
-    /// Registers a key, or renames it if it is already registered. A revoked key stays revoked
-    /// and `false` is returned.
-    pub fn add(&mut self, key: PublicKey, name: &str, relay: Option<RelayUrl>) -> bool {
+    /// Registers a key, or renames it if it is already registered. Called only after a valid
+    /// pairing code was redeemed, so a revoked key is registered again: the mark is removed and
+    /// `added` is today.
+    pub fn add(&mut self, key: PublicKey, name: &str, relay: Option<RelayUrl>) -> &Peer {
         let name = clean_name(name);
-        match self.peers.iter_mut().find(|p| p.key == key) {
-            Some(p) if p.revoked => false,
-            Some(p) => {
-                p.name = name;
-                p.relay = relay;
-                true
-            }
+        let at = match self.peers.iter().position(|p| p.key == key) {
+            Some(i) => i,
             None => {
                 self.peers.push(Peer {
                     key,
-                    name,
+                    name: String::new(),
                     added: now(),
                     last_seen: None,
                     revoked: false,
-                    relay,
+                    relay: None,
                 });
-                true
+                self.peers.len() - 1
             }
+        };
+        let p = &mut self.peers[at];
+        if p.revoked {
+            p.revoked = false;
+            p.added = now();
         }
+        p.name = name;
+        p.relay = relay;
+        p
     }
 
     /// Marks a key revoked. `false` if it was not registered.
@@ -445,13 +478,11 @@ mod tests {
         let a = SecretKey::generate().public();
         let b = SecretKey::generate().public();
         let mut list = PeerList::default();
-        assert!(list.add(a, "  laptop\u{202E}\n ", None));
-        assert!(list.add(b, "tablet", None));
+        assert_eq!(list.add(a, "  laptop\u{202E}\n ", None).name, "laptop");
+        list.add(b, "tablet", None);
         list.touch(&a);
         assert!(list.revoke(&b));
         assert!(!list.revoke(&SecretKey::generate().public()));
-        // A revoked key cannot be registered again by renaming it.
-        assert!(!list.add(b, "tablet 2", None));
         store.save_allowed(&list).unwrap();
         let read = store.allowed().unwrap();
         assert_eq!(read, list);
@@ -465,6 +496,26 @@ mod tests {
             Standing::Unknown
         );
         assert!(store.hosts().unwrap().peers().is_empty());
+
+        // Adding again (after a new pairing code) registers the revoked key anew.
+        let mut list = read;
+        let again = list.add(b, "tablet 2", None).clone();
+        assert!(!again.revoked);
+        assert_eq!(again.name, "tablet 2");
+        assert_eq!(list.standing(&b), Standing::Allowed);
+        assert_eq!(list.peers().len(), 2);
+    }
+
+    #[test]
+    fn the_folder_is_held_by_one_at_a_time() {
+        let (_d, store) = store();
+        let first = store.lock().unwrap().unwrap();
+        assert!(store.lock().unwrap().is_none());
+        assert!(Store::new(store.dir()).lock().unwrap().is_none());
+        first.release();
+        let again = store.lock().unwrap().unwrap();
+        drop(again);
+        assert!(store.lock().unwrap().is_some());
     }
 
     #[test]

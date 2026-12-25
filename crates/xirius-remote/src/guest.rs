@@ -1,4 +1,4 @@
-//! The device that operates a host (remote-host design § 2-6, § 5-2).
+//! Operating hosts: this device's side of the links it opens.
 
 use std::{
     collections::HashMap,
@@ -21,16 +21,16 @@ use crate::{
     frame::{FrameReader, FrameWriter, HANDSHAKE_LIMIT},
     hello::{Hello, HelloReply},
     host::{PairReply, PairRequest},
-    net::{self, CloseCode, LinkError, NoHooks, Options, PAIR_ALPN, REMOTE_ALPN, Settings},
+    net::{CloseCode, LinkError, Options, PAIR_ALPN, REMOTE_ALPN},
     session::{Closed, Session},
     state::{LinkState, OfflineReason},
-    store::{Peer, PeerList, Store},
+    store::{DirLock, Peer, PeerList, Store},
 };
 
 /// Why redeeming a pairing code failed. Holds none of the code.
 #[derive(Debug)]
 pub enum PairError {
-    /// The host answered: the code is wrong, expired, used up, or this device was revoked.
+    /// The host answered: the code is wrong, expired or used up, or the host is not accepting.
     Refused,
     /// The host could not be reached.
     Unreachable,
@@ -64,9 +64,10 @@ struct Inner {
     direct: Mutex<HashMap<PublicKey, Vec<SocketAddr>>>,
     options: Options,
     name: String,
+    _lock: Arc<DirLock>,
 }
 
-/// This device's endpoint for operating hosts.
+/// The side of a [`crate::Device`] that operates hosts. Cloned freely.
 #[derive(Clone)]
 pub struct Guest {
     inner: Arc<Inner>,
@@ -85,35 +86,26 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Guest {
-    /// Makes the endpoint. With `remote.preview` off this returns [`LinkError::Disabled`] before
-    /// the key, the folder or any socket is made. `name` is sent to hosts when pairing.
-    pub async fn start(
-        settings: &Settings,
+    /// `name` is sent to hosts when pairing.
+    pub(crate) fn new(
+        endpoint: Endpoint,
         store: Store,
-        name: &str,
+        hosts: PeerList,
         options: Options,
-    ) -> Result<Guest, LinkError> {
-        if !settings.enabled {
-            return Err(LinkError::Disabled);
-        }
-        let key = store.device_key_or_create()?;
-        let hosts = store.hosts()?;
-        let endpoint = net::bind(settings, key, Vec::new(), None::<NoHooks>).await?;
-        Ok(Guest {
+        name: String,
+        lock: Arc<DirLock>,
+    ) -> Guest {
+        Guest {
             inner: Arc::new(Inner {
                 endpoint,
                 store,
                 hosts: Mutex::new(hosts),
                 direct: Mutex::new(HashMap::new()),
                 options,
-                name: crate::store::clean_name(name),
+                name,
+                _lock: lock,
             }),
-        })
-    }
-
-    /// This device's key.
-    pub fn id(&self) -> PublicKey {
-        self.inner.endpoint.id()
+        }
     }
 
     /// The hosts this device can operate.
@@ -163,11 +155,13 @@ impl Guest {
         match answer {
             Ok(Ok(Some(PairReply::Accepted { name }))) => {
                 let mut hosts = lock(&inner.hosts);
-                if !hosts.add(code.host(), &name, code.relay().cloned()) {
-                    return Err(PairError::Refused);
+                let before = hosts.clone();
+                let peer = hosts.add(code.host(), &name, code.relay().cloned()).clone();
+                if let Err(e) = inner.store.save_hosts(&hosts) {
+                    *hosts = before;
+                    return Err(LinkError::from(e).into());
                 }
-                inner.store.save_hosts(&hosts).map_err(LinkError::from)?;
-                Ok(hosts.get(&code.host()).cloned().ok_or(PairError::Refused)?)
+                Ok(peer)
             }
             Ok(Ok(Some(PairReply::Refused))) => Err(PairError::Refused),
             _ => match closed_by_host {
@@ -189,11 +183,6 @@ impl Guest {
             sessions: session_rx,
             stop: stop_tx,
         }
-    }
-
-    /// Closes every link and the endpoint.
-    pub async fn close(&self) {
-        self.inner.endpoint.close().await;
     }
 }
 
@@ -378,6 +367,9 @@ async fn run(
                     Closed::By(CloseCode::Replaced) => {
                         break LinkState::Offline(OfflineReason::Replaced);
                     }
+                    Closed::By(CloseCode::NotAccepting) => {
+                        break LinkState::Offline(OfflineReason::NotAccepting);
+                    }
                     Closed::Locally => break LinkState::Offline(OfflineReason::Stopped),
                     _ => {}
                 }
@@ -390,6 +382,12 @@ async fn run(
                 };
             }
             Attempt::Busy => break LinkState::Offline(OfflineReason::Busy),
+            // A host not accepting offers no protocol, which looks like any failed attempt:
+            // it is tried again, and connects once the host accepts again. Only a link that
+            // was open is told the host stopped accepting.
+            Attempt::Failed if inner.endpoint.is_closed() => {
+                break LinkState::Offline(OfflineReason::Stopped);
+            }
             Attempt::Failed => {}
         }
         attempt += 1;

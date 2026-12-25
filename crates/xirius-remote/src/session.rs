@@ -1,5 +1,4 @@
-//! An open link between a host and a registered device, after `Hello` (remote-host design
-//! § 2-1).
+//! An open link between a host and a registered device, after `Hello`.
 //!
 //! - the operation stream: one bidirectional stream of frames, in order ([`Session::tx`],
 //!   [`Session::rx`]);
@@ -10,14 +9,18 @@
 //!
 //! What the frames hold is left to the next work.
 
-use std::{fmt, time::Duration};
+use std::{fmt, sync::Arc, time::Duration};
 
 use bytes::Bytes;
 use iroh::{
     PublicKey,
     endpoint::{Connection, RecvStream, SendStream, VarInt},
 };
-use tokio::{sync::watch, task::JoinHandle};
+use tokio::{
+    sync::{Mutex, mpsc, watch},
+    task::{AbortHandle, JoinHandle},
+    time::timeout,
+};
 
 use crate::{
     frame::{FrameReader, FrameWriter, SESSION_LIMIT},
@@ -27,14 +30,34 @@ use crate::{
 
 const KIND_LATEST: u8 = 1;
 const KIND_BULK: u8 = 2;
-/// Unidirectional streams of another kind are stopped with this code.
-const STOP_UNKNOWN_KIND: u32 = 1;
+/// Unidirectional streams of another kind, without a kind in time, or broken, are stopped with
+/// this code.
+const STOP_UNREAD: u32 = 1;
+/// How long a new unidirectional stream may take to send its kind.
+const KIND_WAIT: Duration = Duration::from_secs(10);
+/// Streams sorted but not yet taken by [`Link::accept`].
+const INBOUND_QUEUE: usize = 16;
+
+/// The streams the other side opened, sorted by a task of the link's own so that one stream
+/// slow to send its kind holds up no other.
+struct Incoming {
+    rx: Mutex<mpsc::Receiver<Inbound>>,
+    sorter: AbortHandle,
+}
+
+impl Drop for Incoming {
+    fn drop(&mut self) {
+        // The sorter holds the connection; once no link is left it must let go of it.
+        self.sorter.abort();
+    }
+}
 
 /// The connection under a session. Cloned freely; the link stays open while any clone or the
 /// session exists, until [`Link::close`].
 #[derive(Clone)]
 pub struct Link {
     conn: Connection,
+    incoming: Arc<Incoming>,
 }
 
 impl fmt::Debug for Link {
@@ -45,9 +68,39 @@ impl fmt::Debug for Link {
     }
 }
 
+async fn sort_streams(conn: Connection, tx: mpsc::Sender<Inbound>) {
+    while let Ok(mut recv) = conn.accept_uni().await {
+        let tx = tx.clone();
+        tokio::spawn(async move {
+            let mut kind = [0u8; 1];
+            let inbound = match timeout(KIND_WAIT, recv.read_exact(&mut kind)).await {
+                Ok(Ok(())) if kind[0] == KIND_LATEST => Inbound::Latest(LatestReceiver {
+                    rx: FrameReader::new(recv, SESSION_LIMIT),
+                }),
+                Ok(Ok(())) if kind[0] == KIND_BULK => Inbound::Bulk(BulkReceiver {
+                    rx: FrameReader::new(recv, SESSION_LIMIT),
+                }),
+                _ => {
+                    let _ = recv.stop(VarInt::from_u32(STOP_UNREAD));
+                    return;
+                }
+            };
+            let _ = tx.send(inbound).await;
+        });
+    }
+}
+
 impl Link {
     pub(crate) fn new(conn: Connection) -> Self {
-        Link { conn }
+        let (tx, rx) = mpsc::channel(INBOUND_QUEUE);
+        let sorter = tokio::spawn(sort_streams(conn.clone(), tx)).abort_handle();
+        Link {
+            conn,
+            incoming: Arc::new(Incoming {
+                rx: Mutex::new(rx),
+                sorter,
+            }),
+        }
     }
 
     /// The other device's key.
@@ -97,6 +150,7 @@ impl Link {
     }
 
     /// Sends one large item (the whole song, a plug-in's state) on a stream of its own.
+    /// Not cancel-safe, like [`FrameWriter::write`]: call it from a task of its own.
     pub async fn send_bulk(&self, body: &[u8]) -> Result<(), LinkError> {
         let mut send = self.conn.open_uni().await.map_err(|_| LinkError::Closed)?;
         send.write_all(&[KIND_BULK])
@@ -109,40 +163,17 @@ impl Link {
     }
 
     /// The next stream the other side opened with [`Link::latest`] or [`Link::send_bulk`].
-    /// Streams of an unknown kind are stopped and skipped.
+    /// Returns as soon as the stream's kind is known; a large item is read afterwards with
+    /// [`BulkReceiver::read`]. Streams of an unknown kind are stopped and skipped.
+    /// Cancel-safe.
     pub async fn accept(&self) -> Result<Inbound, LinkError> {
-        loop {
-            let mut recv = self
-                .conn
-                .accept_uni()
-                .await
-                .map_err(|_| LinkError::Closed)?;
-            let mut kind = [0u8; 1];
-            if recv.read_exact(&mut kind).await.is_err() {
-                continue;
-            }
-            match kind[0] {
-                KIND_LATEST => {
-                    return Ok(Inbound::Latest(LatestReceiver {
-                        rx: FrameReader::new(recv, SESSION_LIMIT),
-                    }));
-                }
-                KIND_BULK => {
-                    let mut r = FrameReader::new(recv, SESSION_LIMIT);
-                    match r.read().await {
-                        Ok(Some(body)) => return Ok(Inbound::Bulk(body)),
-                        Ok(None) => continue,
-                        Err(e) => {
-                            let _ = r.get_mut().stop(VarInt::from_u32(STOP_UNKNOWN_KIND));
-                            return Err(e.into());
-                        }
-                    }
-                }
-                _ => {
-                    let _ = recv.stop(VarInt::from_u32(STOP_UNKNOWN_KIND));
-                }
-            }
-        }
+        self.incoming
+            .rx
+            .lock()
+            .await
+            .recv()
+            .await
+            .ok_or(LinkError::Closed)
     }
 
     /// Waits until the link closes, and says why.
@@ -204,7 +235,8 @@ pub struct LatestReceiver {
 }
 
 impl LatestReceiver {
-    /// The next value, or `None` once the sender ended the stream.
+    /// The next value, or `None` once the sender ended the stream. Cancel-safe: a value read
+    /// halfway is finished by the next call.
     pub async fn next(&mut self) -> Result<Option<Vec<u8>>, LinkError> {
         Ok(self.rx.read().await?)
     }
@@ -214,7 +246,28 @@ impl LatestReceiver {
 #[derive(Debug)]
 pub enum Inbound {
     Latest(LatestReceiver),
-    Bulk(Vec<u8>),
+    Bulk(BulkReceiver),
+}
+
+/// One large item on its way. [`BulkReceiver::read`] takes as long as up to 64 MiB takes to
+/// arrive: call it from a task of its own, not from the loop that reads the operation stream.
+#[derive(Debug)]
+pub struct BulkReceiver {
+    rx: FrameReader<RecvStream>,
+}
+
+impl BulkReceiver {
+    /// The whole item.
+    pub async fn read(mut self) -> Result<Vec<u8>, LinkError> {
+        match self.rx.read().await {
+            Ok(Some(body)) => Ok(body),
+            Ok(None) => Err(LinkError::Closed),
+            Err(e) => {
+                let _ = self.rx.get_mut().stop(VarInt::from_u32(STOP_UNREAD));
+                Err(e.into())
+            }
+        }
+    }
 }
 
 /// A link that passed `Hello`: the other device is registered and runs the same versions.

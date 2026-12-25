@@ -1,4 +1,4 @@
-//! What the screen shows about a link (remote-host design § 2-6, § 6 W3).
+//! What the screen shows about a link.
 
 use crate::hello::Hello;
 
@@ -28,6 +28,8 @@ pub enum OfflineReason {
     Busy,
     /// This device connected to the host again from another link.
     Replaced,
+    /// The host stopped accepting remote links.
+    NotAccepting,
 }
 
 impl LinkState {
