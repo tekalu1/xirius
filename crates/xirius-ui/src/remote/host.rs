@@ -810,7 +810,18 @@ pub(crate) fn scrub_paths(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while !rest.is_empty() {
-        let end = rest.find(ENDS).unwrap_or(rest.len());
+        let mut end = rest.find(ENDS).unwrap_or(rest.len());
+        if is_path(&rest[..end]) {
+            // A folder with a space in its name: the path goes on while a separator follows.
+            while rest[end..].starts_with(' ') {
+                let after = &rest[end + 1..];
+                let part = &after[..after.find(ENDS).unwrap_or(after.len())];
+                if !part.contains(['/', '\\']) || is_path(part) {
+                    break;
+                }
+                end += 1 + part.len();
+            }
+        }
         let (word, tail) = rest.split_at(end);
         if is_path(word) {
             let name = word
@@ -859,6 +870,21 @@ mod tests {
             (r"\\server\share\c.wav: 読めません", "c.wav: 読めません"),
             ("~/Music/d.wav と /e", "d.wav と /e"),
             ("トラック 3 がありません", "トラック 3 がありません"),
+            // Spaces in the folders' names: none of them is left.
+            (
+                r"C:\Users\Some One\Music\a.wav を開けません",
+                "a.wav を開けません",
+            ),
+            (
+                "「/home/Some One/My Songs/b c.wav」がありません",
+                "「b c.wav」がありません",
+            ),
+            (
+                r"\\server\Some Share\c.wav: 読めません",
+                "c.wav: 読めません",
+            ),
+            (r"C:\a b\c.wav と D:\e f\g.wav", "c.wav と g.wav"),
+            (r"C:\x\y.wav D:\Some One\z.wav", "y.wav z.wav"),
         ];
         for (from, to) in cases {
             assert_eq!(scrub_paths(from), to);

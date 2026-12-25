@@ -91,11 +91,13 @@ fn stray_found() {
 }
 
 /// What the screen shows of the near side, to tell whether a step moved it.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub(crate) struct Seen {
     pub(crate) heard: u64,
     pub(crate) playhead: xirius_core::time::Tick,
     pub(crate) playing: bool,
+    /// The host's play state as it told it last.
+    pub(crate) told: Option<proto::Playing>,
 }
 
 /// The near side's end of a session.
@@ -220,15 +222,22 @@ impl Studio {
             // design-lint: allow(ui-blocking-io) ARC-063: takes what the wire's threads queued, without waiting.
             && let Some(event) = link.wire.recv(now)
         {
-            link.heard += 1;
             match event {
                 Event::Closed => {
+                    link.heard += 1;
                     link.closed = true;
                     self.near_lost(link);
                     break;
                 }
                 Event::Frame(Frame::Op(body)) => {
-                    self.near_op(link, proto::decode::<ToNear>(&body)?, now);
+                    let message = proto::decode::<ToNear>(&body)?;
+                    // Said again now and then while no sound comes: what it changes is in
+                    // what is seen.
+                    let again = matches!(message, ToNear::Playing(_));
+                    self.near_op(link, message, now);
+                    if again {
+                        continue;
+                    }
                 }
                 Event::Frame(Frame::Bulk { body, .. }) => {
                     self.near_bulk_in(link, proto::decode::<Bulk>(&body)?, now);
@@ -247,6 +256,7 @@ impl Studio {
                 }
                 Event::Frame(Frame::Latest(_)) => return Err(Malformed),
             }
+            link.heard += 1;
         }
         self.near_send(link, now);
         Ok(())
