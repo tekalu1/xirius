@@ -362,6 +362,20 @@ impl Studio {
             self.remote_view.code_end = Some(CodeEnd::Used);
             changed = true;
         }
+        // A list of PCs changed on the link's threads: it shows as it is now, and one that
+        // could not be saved says so.
+        while self.remote_view.stage.is_none()
+            && let Some(done) = self.remote.take_saved()
+        {
+            changed = true;
+            if let Err((list, e)) = done {
+                if list == super::net::List::Allowed && self.settings.is_some() {
+                    self.remote_settings_tell(e.to_string());
+                } else {
+                    self.warn(e.to_string(), None);
+                }
+            }
+        }
         // A code pasted on the start screen was taken or refused.
         if let Some(result) = self.remote_src_mut().take_paired() {
             self.remote_paired(result);

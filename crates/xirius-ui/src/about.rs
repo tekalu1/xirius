@@ -2027,6 +2027,7 @@ impl Studio {
         if let Err(e) = self.finish_window_io() {
             crate::ancillary_io::log!("注意: {e}");
         }
+        self.remote_window_closed();
         AfterClose {
             recent_since,
             launched: self.update.launched.clone(),

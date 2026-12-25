@@ -165,6 +165,24 @@ fn a_pasted_code_replaces_the_field_whole_without_its_line_breaks() {
     assert!(!shown.contains("ZZY"), "{shown}");
 }
 
+/// A request from outside while a code is being typed in the card (PRJ-031): a change is
+/// refused, a look is answered, and the code typed, the letters not yet made too, stays.
+#[test]
+fn a_request_from_outside_keeps_a_code_half_typed_in_the_card() {
+    let (_folder, mut s, _g) = start(true);
+    s.remote_home_press(Part::Add);
+    assert_eq!(s.ime_target(), Some(ImeTarget::Remote));
+    s.ime_replace(None, "xirius-pair:1:AB", false);
+    s.ime_replace(None, "CD", true);
+    let before = s.ime_field().cloned().unwrap();
+    assert_eq!(before.marked, "CD");
+    s.bind_window_io();
+    crate::review_io_tests::held(&mut s);
+    assert_eq!(s.ime_field().cloned().unwrap(), before);
+    s.remote_view.add = None;
+    assert!(!s.human_interaction_active());
+}
+
 /// The card's keys: Tab walks the field, 「やめる」 and 「追加」; Enter adds; Esc closes it.
 #[test]
 fn the_card_walks_with_tab_adds_with_enter_and_closes_with_escape() {

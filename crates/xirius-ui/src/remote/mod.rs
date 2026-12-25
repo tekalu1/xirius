@@ -222,7 +222,7 @@ impl Remote {
     fn device(&self) -> Result<&xirius_remote::Device, RemoteError> {
         self.net
             .as_ref()
-            .and_then(|n| n.device.as_ref())
+            .and_then(|n| n.device.as_deref())
             .ok_or(RemoteError::Off)
     }
 
@@ -302,13 +302,23 @@ impl Remote {
         }
     }
 
-    /// Stops a device from operating this one, closing its link if it is connected.
+    /// Stops a device from operating this one, closing its link if it is connected. The list is
+    /// saved on the link's threads; [`Remote::take_saved`] says if it could not be.
     pub fn revoke(&mut self, id: DeviceId) -> Result<(), RemoteError> {
-        match self.within(|d| d.host().revoke(&id.0))? {
-            Ok(true) => Ok(()),
-            Ok(false) => Err(RemoteError::Unknown),
-            Err(e) => Err(RemoteError::Link(e)),
+        if self.device()?.host().allowed().get(&id.0).is_none() {
+            return Err(RemoteError::Unknown);
         }
+        if let Some(net) = &self.net {
+            net.save(net::List::Allowed, move |d| d.host().revoke(&id.0));
+        }
+        Ok(())
+    }
+
+    /// How a change of a list of PCs ended, once each: `Err` with the list and why when it
+    /// could not be saved.
+    pub(crate) fn take_saved(&mut self) -> Option<Result<(), (net::List, RemoteError)>> {
+        let done = self.net.as_ref()?.take_saved()?;
+        Some(done.map_err(|(list, e)| (list, RemoteError::Link(e))))
     }
 
     /// The devices registered since the last call, to tell the user.
@@ -351,17 +361,19 @@ impl Remote {
         }
     }
 
-    /// Removes a host from the list, closing the link to it.
+    /// Removes a host from the list, closing the link to it. The list is saved on the link's
+    /// threads; [`Remote::take_saved`] says if it could not be (it is put back then).
     pub fn forget_host(&mut self, id: DeviceId) -> Result<(), RemoteError> {
-        self.device()?;
+        if self.device()?.guest().hosts().get(&id.0).is_none() {
+            return Err(RemoteError::Unknown);
+        }
         if self.view.as_ref().is_some_and(|v| v.host == id) {
             self.disconnect();
         }
-        match self.device()?.guest().forget(&id.0) {
-            Ok(true) => Ok(()),
-            Ok(false) => Err(RemoteError::Unknown),
-            Err(e) => Err(RemoteError::Link(e)),
+        if let Some(net) = &self.net {
+            net.save(net::List::Hosts, move |d| d.guest().forget(&id.0));
         }
+        Ok(())
     }
 
     /// Starts redeeming a pasted pairing code. A code that cannot be read is refused at once;
@@ -489,6 +501,12 @@ impl Remote {
 }
 
 impl crate::studio::Studio {
+    /// The window closed: the device closes on the application FIFO, which leaving waits for,
+    /// so the other PC is told the link ended.
+    pub(crate) fn remote_window_closed(&mut self) {
+        self.remote.net = None;
+    }
+
     /// Starts remote control when the settings file turns it on (`remote.preview`, written by
     /// hand): off, nothing is made (no key, no socket, no timer). True when on.
     pub(crate) fn start_remote(&mut self) -> bool {

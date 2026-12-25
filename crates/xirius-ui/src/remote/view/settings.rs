@@ -541,7 +541,7 @@ impl Studio {
         }
     }
 
-    fn remote_settings_tell(&mut self, text: String) {
+    pub(super) fn remote_settings_tell(&mut self, text: String) {
         if let Some(ui) = self.settings.as_mut() {
             ui.tell(text, None);
         }

@@ -219,6 +219,25 @@ crates/xirius-ui/src/rec_panel.rs	set	1
 crates/xirius-ui/src/recent_worker.rs	eprintln	1
 crates/xirius-ui/src/recent_worker.rs	lock	8
 crates/xirius-ui/src/recent_worker.rs	wait_timeout	1
+crates/xirius-ui/src/remote/host.rs	lock	2
+crates/xirius-ui/src/remote/host.rs	seek	1
+crates/xirius-ui/src/remote/host.rs	xirius_mcp :: persist :: run_and_persist	1
+crates/xirius-ui/src/remote/knobs/near.rs	run_command	1
+crates/xirius-ui/src/remote/knobs/view.rs	run_command	1
+crates/xirius-ui/src/remote/link.rs	recv	2
+crates/xirius-ui/src/remote/link.rs	run	1
+crates/xirius-ui/src/remote/mod.rs	lock	1
+crates/xirius-ui/src/remote/more/host.rs	run	1
+crates/xirius-ui/src/remote/near.rs	run_value	2
+crates/xirius-ui/src/remote/net.rs	read	2
+crates/xirius-ui/src/remote/net.rs	write	1
+crates/xirius-ui/src/remote/view/login.rs	Command :: new	2
+crates/xirius-ui/src/remote/view/login.rs	exists	1
+crates/xirius-ui/src/remote/view/login.rs	is_file	1
+crates/xirius-ui/src/remote/view/login.rs	std :: fs :: create_dir_all	1
+crates/xirius-ui/src/remote/view/login.rs	std :: fs :: read_to_string	1
+crates/xirius-ui/src/remote/view/login.rs	std :: fs :: remove_file	1
+crates/xirius-ui/src/remote/view/login.rs	std :: fs :: write	1
 crates/xirius-ui/src/roll/bridge.rs	arrange_run	2
 crates/xirius-ui/src/roll/bridge.rs	lock	3
 crates/xirius-ui/src/roll/bridge.rs	run	1
@@ -258,7 +277,7 @@ crates/xirius-ui/src/song.rs	disk_changed	1
 crates/xirius-ui/src/song.rs	flush_writes	1
 crates/xirius-ui/src/song.rs	lock	4
 crates/xirius-ui/src/song.rs	reload_from_disk	1
-crates/xirius-ui/src/song.rs	run_value	6
+crates/xirius-ui/src/song.rs	run_value	7
 crates/xirius-ui/src/song/files.rs	read	2
 crates/xirius-ui/src/start.rs	lock	2
 crates/xirius-ui/src/start.rs	run	4

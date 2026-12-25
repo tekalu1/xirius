@@ -358,6 +358,49 @@ fn the_list_comes_in_parts_is_searched_and_only_the_rows_that_show_are_watched()
     assert!(p.panel().row(99_999).is_none());
 }
 
+/// A request from outside while a person types in the list, in its search or in a value
+/// (PRJ-031): a change is refused, a look is answered, and what is typed, the letters not yet
+/// made too, stays as it was.
+#[test]
+fn a_request_from_outside_keeps_what_is_half_typed_in_the_list() {
+    use crate::interaction::ImeTarget;
+    let (mut p, t, far, _) = far_pair();
+    assert!(p.near.far_knobs_open(t, far));
+    p.host_tells(Told::List {
+        plugin: far.to_string(),
+        part: 0,
+        parts: 1,
+        knobs: vec![knob(1, "Gain", "dB", 0, false)],
+    });
+    p.until(|p| p.panel().phase == Phase::Ready);
+    for value in [false, true] {
+        if value {
+            p.near.knobs_type(1);
+        } else {
+            p.near.remote.far.knobs.as_mut().unwrap().focus = super::Focus::Search;
+        }
+        assert_eq!(p.near.ime_target(), Some(ImeTarget::Remote));
+        p.near.ime_replace(None, "12", false);
+        p.near.ime_replace(None, "未確定", true);
+        let before = p.near.ime_field().cloned().unwrap();
+        assert_eq!(before.marked, "未確定");
+        p.near.bind_window_io();
+        crate::review_io_tests::held(&mut p.near);
+        assert_eq!(p.near.ime_field().cloned().unwrap(), before);
+        assert_eq!(
+            p.panel().focus,
+            if value {
+                super::Focus::Value(1)
+            } else {
+                super::Focus::Search
+            }
+        );
+    }
+    // Once the keys left the field, nothing of the list holds a request back.
+    p.near.remote.far.knobs.as_mut().unwrap().focus = super::Focus::None;
+    assert!(!p.near.human_interaction_active());
+}
+
 #[test]
 fn switches_choices_and_steps_move_as_their_knobs_do() {
     let (mut p, t, far, _) = far_pair();

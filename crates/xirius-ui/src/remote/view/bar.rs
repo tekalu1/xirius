@@ -553,20 +553,30 @@ pub fn paint_tag(pen: &mut Pen, s: &Studio, l: &BarLayout) {
     pen.icon("chevron-down", chevron, ink);
 }
 
-/// The menu, the narrow mark's tip and the card, over the body.
-pub fn paint(pen: &mut Pen, s: &Studio, g: &Geometry) {
+fn hovered(s: &Studio) -> Option<Spot> {
+    match s.hover {
+        Hit::Remote(spot) => Some(spot),
+        _ => None,
+    }
+}
+
+/// The card that stops the screen, over everything (the settings too).
+pub fn paint_cards(pen: &mut Pen, s: &Studio, g: &Geometry) {
     if !s.remote_shown() {
         return;
     }
-    let c = pen.c;
-    let hover = match s.hover {
-        Hit::Remote(spot) => Some(spot),
-        _ => None,
-    };
     if let Some(card) = s.remote_card() {
-        paint_card(pen, s, g, &card, hover);
+        paint_card(pen, s, g, &card, hovered(s));
+    }
+}
+
+/// The mark's menu and the narrow mark's tip, over the body; nothing while a card shows.
+pub fn paint(pen: &mut Pen, s: &Studio, g: &Geometry) {
+    if !s.remote_shown() || s.remote_card().is_some() {
         return;
     }
+    let c = pen.c;
+    let hover = hovered(s);
     let Some(tag) = tag(s, &s.bar_layout(g.size.0)) else {
         return;
     };
