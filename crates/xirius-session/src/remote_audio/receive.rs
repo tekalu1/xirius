@@ -18,11 +18,16 @@ const SLOT: i64 = FRAME as i64;
 const MS: i64 = (RATE / 1000) as i64;
 /// What is buffered at the start, and where the target starts.
 pub const START_MS: i64 = 60;
-/// The target's range.
+/// The target's range: from MIN_MS up to a limit the caller sets by the path (see
+/// [`Receiver::set_max_ms`]), MAX_MS on a direct one.
 pub const MIN_MS: i64 = 40;
 pub const MAX_MS: i64 = 300;
+/// The limit through a relay, whose delays come as stalls of up to about 400 ms.
+pub const RELAY_MAX_MS: i64 = 600;
+/// The largest limit taken.
+const MOST_MS: i64 = 1_000;
 /// Slots ahead of the read head a packet may be kept for; one further away moves the head.
-const WINDOW: u64 = 32;
+const WINDOW: u64 = (MOST_MS * MS / SLOT) as u64 + 16;
 /// Slots beyond this (89,000 years) are refused, which keeps every frame count far inside i64.
 const MAX_SEQ: u64 = 1 << 47;
 /// Arrivals in a row that are all behind the read head: the sender started over.
@@ -35,11 +40,21 @@ const MAX_SPEED: f64 = 0.001;
 const GAIN: f64 = MAX_SPEED / (5 * MS) as f64;
 /// The level's long average follows over about 1 s.
 const AVERAGE_S: f64 = 1.0;
-/// The target follows the earliest a packet arrived before it was needed, over 2 s,
-/// updated every 0.5 s: below LOW it rises to give SAFE; above HIGH it falls, by 0.5 ms
-/// a second, slower than the speed can drain the buffer.
+/// What a packet's delay is measured against: the average's recent high, falling at most
+/// 20 ms a second, so that a stall, which drains the average as it goes, does not hide
+/// how much it used.
+const REFERENCE_FALL: f64 = (20 * MS) as f64;
+/// Each packet tells how much of the buffer its delay used: the reference level then, less
+/// how early it came (a late one, more than the level). Every 0.5 s the target follows the
+/// most any used: over the last 2 s, if that came within LOW of the target, it rises to
+/// leave SAFE; over the last 3 minutes, if all left more than HIGH, it falls, by 0.5 ms a
+/// second, slower than the speed can drain the buffer. A relay stalls every few minutes:
+/// a stall the buffer has grown to cover is still covered when the next one comes.
 const UPDATE_SLOTS: u32 = 25;
 const BUCKETS: usize = 4;
+/// The 3 minutes, as 6 buckets of 30 s.
+const PEAKS: usize = 6;
+const PEAK_UPDATES: u32 = 60;
 const LOW: i64 = 5 * MS;
 const SAFE: i64 = 10 * MS;
 const HIGH: i64 = 25 * MS;
@@ -138,10 +153,22 @@ pub struct Receiver {
     /// Slots in a row concealed with nothing after them yet.
     starving: u32,
     target: i64,
+    /// The caller's limit for the target.
+    limit: i64,
+    /// Above which slots are dropped: the limit, or, after the limit was lowered, 1,000 ms,
+    /// falling to the new limit slower than the speed drains the buffer.
+    ceiling: i64,
+    /// After a dropout, until a packet comes again: frames since the audio ran out.
+    dry: Option<i64>,
     level: f64,
+    reference: f64,
     speed: f64,
-    margins: [i64; BUCKETS],
+    /// The most of the buffer a packet used, by bucket: the last 2 s, the last 3 minutes.
+    needs: [i64; BUCKETS],
     bucket: usize,
+    peaks: [i64; PEAKS],
+    peak: usize,
+    updates: u32,
     slots_since_update: u32,
     gain: f32,
     // 48 kHz frames decoded and not yet resampled.
@@ -194,10 +221,17 @@ impl Receiver {
             late_streak: 0,
             starving: 0,
             target: START_MS * MS,
+            limit: MAX_MS * MS,
+            ceiling: MAX_MS * MS,
+            dry: None,
             level: (START_MS * MS) as f64,
+            reference: (START_MS * MS) as f64,
             speed: 1.0,
-            margins: [i64::MAX; BUCKETS],
+            needs: [i64::MIN; BUCKETS],
             bucket: 0,
+            peaks: [i64::MIN; PEAKS],
+            peak: 0,
+            updates: 0,
             slots_since_update: 0,
             gain: 1.0,
             fifo: [VecDeque::new(), VecDeque::new()],
@@ -248,6 +282,28 @@ impl Receiver {
         self.speed
     }
 
+    /// The most the buffer may hold, by the path: [`MAX_MS`] on a direct one (the default),
+    /// [`RELAY_MAX_MS`] through a relay; taken within [`MIN_MS`] to 1,000 ms. May change
+    /// while playing, and nothing is cut when it does: a lower limit lowers the target at
+    /// once and the speed drains what is over it, at most 1 ms a second; a higher one
+    /// lets the target rise as the path needs.
+    pub fn set_max_ms(&mut self, ms: i64) {
+        let limit = ms.clamp(MIN_MS, MOST_MS) * MS;
+        // Lower: what is buffered may be over it, and more may come at once (a direct path
+        // is quicker than the relay was), so nothing is dropped below the most taken.
+        self.ceiling = if limit < self.limit {
+            MOST_MS * MS
+        } else {
+            self.ceiling.max(limit)
+        };
+        self.limit = limit;
+        self.target = self.target.min(limit);
+    }
+
+    pub fn max_ms(&self) -> i64 {
+        self.limit / MS
+    }
+
     /// Counts up whenever a newer seek serial arrives; its older audio is muted from then.
     pub fn epoch(&self) -> u64 {
         self.epoch
@@ -270,6 +326,12 @@ impl Receiver {
             Some(next) if seq < next => {
                 self.stats.late += 1;
                 self.late_streak += 1;
+                // How much more buffer it needed; one later than any limit could cover is
+                // a stray, not the path's delay.
+                let margin = (seq * FRAME as u64) as i64 - self.read as i64;
+                if margin >= -self.limit {
+                    self.used(margin);
+                }
                 if self.late_streak >= LATE_RESET {
                     self.stats.restarts += 1;
                     self.restart(seq);
@@ -285,6 +347,7 @@ impl Receiver {
                 self.next = Some(to);
                 self.read = to * FRAME as u64;
                 self.holding = false;
+                self.dry = None;
             }
             Some(_) => {}
         }
@@ -294,7 +357,7 @@ impl Receiver {
             return;
         }
         let margin = (seq * FRAME as u64) as i64 - self.read as i64;
-        self.margins[self.bucket] = self.margins[self.bucket].min(margin);
+        self.used(margin);
         self.newest = self.newest.max(seq + 1);
         for m in &packet.marks {
             self.place(Placed {
@@ -331,8 +394,10 @@ impl Receiver {
         self.epoch += 1;
         self.quiet = true;
         self.holding = false;
+        self.dry = None;
         self.late_streak = 0;
-        self.margins = [i64::MAX; BUCKETS];
+        self.needs = [i64::MIN; BUCKETS];
+        self.peaks = [i64::MIN; PEAKS];
         let _ = self.decoder.reset_state();
         // Frames already decoded belong to the old numbering; they play muted.
         self.begin(seq);
@@ -404,6 +469,7 @@ impl Receiver {
         let seconds = chunk as f64 / (self.ratio * f64::from(RATE));
         let a = (seconds / AVERAGE_S).min(1.0);
         self.level += (self.level_now() as f64 - self.level) * a;
+        self.reference = self.level.max(self.reference - REFERENCE_FALL * seconds);
         self.speed = if self.holding {
             1.0
         } else {
@@ -425,15 +491,21 @@ impl Receiver {
             return;
         };
         if self.holding {
-            let resume =
-                self.waiting.range(k..).next().is_some() && self.level_now() >= self.target;
-            if !resume {
+            let arrived = self.waiting.range(k..).next().is_some();
+            if arrived && let Some(lacked) = self.dry.take() {
+                // As much more as was missing, and a margin: the next stall as long as
+                // this one finds it there. The wait goes on until it is.
+                let need = self.target + lacked;
+                self.note(need);
+                self.raise(need + 2 * SAFE);
+            }
+            if !(arrived && self.level_now() >= self.target) {
                 self.insert(short);
                 return;
             }
             self.holding = false;
         }
-        if self.level_now() > MAX_MS * MS + 2 * SLOT {
+        if self.level_now() > self.ceiling + 2 * SLOT {
             self.skip(k);
             return;
         }
@@ -472,10 +544,11 @@ impl Receiver {
             None => {
                 // Nothing came for a while: wait for the buffer to fill again.
                 self.holding = true;
+                // The audio ran out at the first of the slots concealed, and this one is next.
+                self.dry = Some(i64::from(self.starving + 1) * SLOT);
                 self.starving = 0;
                 if !self.quiet {
                     self.stats.dropouts += 1;
-                    self.target = (self.target + SAFE).min(MAX_MS * MS);
                     // Fade the concealment out, so the gap does not click.
                     self.conceal(&mut pcm);
                     for (i, pair) in pcm.as_chunks_mut::<2>().0.iter_mut().enumerate() {
@@ -513,18 +586,40 @@ impl Receiver {
             return;
         }
         self.slots_since_update = 0;
-        let earliest = self.margins.iter().copied().min().unwrap_or(i64::MAX);
-        if earliest != i64::MAX {
-            if earliest < LOW {
-                let wanted = self.level as i64 + SAFE - earliest;
-                self.target = self.target.max(wanted);
-            } else if earliest > HIGH {
-                self.target -= FALL;
+        let recent = self.needs.iter().copied().max().unwrap_or(i64::MIN);
+        let long = self.peaks.iter().copied().max().unwrap_or(i64::MIN);
+        if recent != i64::MIN {
+            if recent > self.target - LOW {
+                self.raise(recent + SAFE);
+            } else if long < self.target - HIGH {
+                self.target = (self.target - FALL).max(MIN_MS * MS);
             }
-            self.target = self.target.clamp(MIN_MS * MS, MAX_MS * MS);
+        }
+        if self.ceiling > self.limit {
+            self.ceiling = (self.ceiling - FALL).max(self.limit);
         }
         self.bucket = (self.bucket + 1) % BUCKETS;
-        self.margins[self.bucket] = i64::MAX;
+        self.needs[self.bucket] = i64::MIN;
+        self.updates += 1;
+        if self.updates.is_multiple_of(PEAK_UPDATES) {
+            self.peak = (self.peak + 1) % PEAKS;
+            self.peaks[self.peak] = i64::MIN;
+        }
+    }
+
+    /// A packet came `margin` frames before its slot was needed (late: negative).
+    fn used(&mut self, margin: i64) {
+        self.note(self.reference as i64 - margin);
+    }
+
+    fn note(&mut self, need: i64) {
+        self.needs[self.bucket] = self.needs[self.bucket].max(need);
+        self.peaks[self.peak] = self.peaks[self.peak].max(need);
+    }
+
+    /// The target is needed at least this high: it rises to it, within the limit.
+    fn raise(&mut self, wanted: i64) {
+        self.target = self.target.max(wanted.min(self.limit));
     }
 
     /// Decodes one slot; false if the packet did not decode to exactly one slot.
@@ -560,6 +655,9 @@ impl Receiver {
     }
 
     fn insert(&mut self, frames: usize) {
+        if let Some(lacked) = &mut self.dry {
+            *lacked += frames as i64;
+        }
         let at = self.read.saturating_sub(1);
         let run = Run {
             stream: self.stream_end,

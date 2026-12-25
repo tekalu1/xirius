@@ -66,6 +66,11 @@ impl Player {
         &self.receiver
     }
 
+    /// See [`Receiver::set_max_ms`].
+    pub fn set_max_ms(&mut self, ms: i64) {
+        self.receiver.set_max_ms(ms);
+    }
+
     pub fn stats(&self) -> Stats {
         self.receiver.stats()
     }
