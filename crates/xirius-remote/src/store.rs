@@ -285,7 +285,7 @@ impl PeerList {
 /// A device's name as shown: control and direction-override characters removed, trimmed, and
 /// at most [`NAME_LIMIT`] characters.
 pub fn clean_name(name: &str) -> String {
-    let bidi = |c: char| matches!(c, '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}');
+    let bidi = |c: char| matches!(c as u32, 0x200E | 0x200F | 0x202A..=0x202E | 0x2066..=0x2069);
     name.chars()
         .filter(|&c| !c.is_control() && !bidi(c))
         .collect::<String>()
