@@ -94,6 +94,11 @@ pub(crate) struct Operated {
     text_rate: u64,
     /// The newest drag's sound.
     heard: Option<Heard>,
+    /// An edit was sent back to be sent again ([`ToNear::Retry`]): this side's own changes are
+    /// told once it comes, or after [`RESEND_WAIT`], so that it can land on a song that keeps
+    /// changing.
+    retried: bool,
+    quiet_until: Option<Instant>,
     /// The output before the other device took over, to go back to: `Some` while the other
     /// device uses the song.
     output: Option<OutputMode>,
@@ -141,6 +146,9 @@ impl Operated {
     }
 }
 
+/// How long this side's own changes wait for an edit sent back to come again.
+const RESEND_WAIT: Duration = Duration::from_secs(1);
+
 fn bitrate(relayed: bool) -> remote_audio::Bitrate {
     if relayed {
         remote_audio::Bitrate::Kbps96
@@ -170,6 +178,8 @@ impl Studio {
             next_text: now,
             text_rate: 256 * 1024,
             heard: None,
+            retried: false,
+            quiet_until: None,
             output: None,
             opened: None,
             was_using: false,
@@ -232,8 +242,14 @@ impl Studio {
                 }
             }
         }
+        if std::mem::take(&mut op.retried) {
+            op.quiet_until = Some(now + RESEND_WAIT);
+        }
+        if op.quiet_until.is_some_and(|until| now >= until) {
+            op.quiet_until = None;
+        }
         if op.job.is_none() && !self.busy() {
-            if op.using() {
+            if op.using() && op.quiet_until.is_none() {
                 self.tell_changes(op);
             }
             while op.job.is_none()
@@ -298,9 +314,14 @@ impl Studio {
         }));
     }
 
+    /// The long texts a change names go after it, on the bulk streams at their pace: the
+    /// operation stream never carries megabytes of a plug-in's state ahead of the next edit.
     fn forget_had(&self, op: &mut Operated, delta: &mut SongDelta) {
-        delta.forget_blobs(|h| op.has.contains(h));
-        op.has.extend(delta.blobs.keys().cloned());
+        for (hash, text) in std::mem::take(&mut delta.blobs) {
+            if !op.has.contains(&hash) && !op.texts.iter().any(|(h, _)| *h == hash) {
+                op.texts.push_back((hash, text));
+            }
+        }
     }
 
     /// The whole song, its long texts to follow; `told`, its size is said first (the song
@@ -478,8 +499,11 @@ impl Studio {
         }
         if seen != op.foreign {
             op.out.push(Outgoing::Op(ToNear::Retry { seq }));
+            op.retried = true;
             return;
         }
+        // What was sent again came: this side's changes are told again from now on.
+        op.quiet_until = None;
         let registry = self.song.registry();
         let mut name = registry.canonical(name).to_string();
         let mark = registry.get(&name).and_then(|d| d.remote());

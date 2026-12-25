@@ -601,6 +601,73 @@ fn what_a_window_runs_on_a_worker_is_sent_and_what_is_this_pc_s_own_is_refused()
 }
 
 #[test]
+fn a_plug_in_state_of_megabytes_holds_back_neither_the_edits_nor_the_sound_on_a_slow_link() {
+    use xirius_session::output::OutputMode;
+    // About 1 Mbps each way.
+    let (mut p, heard) = Pair::start_heard(wire::pair_limited(ROUND_TRIP / 2, 125_000), |_| {});
+    p.near.transport.mode = OutputMode::Silent { paced: true };
+    let track = p.near.project().tracks.keys().nth(1).unwrap().to_string();
+    let eq = p
+        .near
+        .song
+        .run("plugin.add", json!({"track": track, "name": "EQ"}))
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    p.settle();
+    p.near.toggle_play();
+    p.until_heard(|p| p.host.transport.playing);
+    // The host's plug-in takes a state of 4 MB (as its own window would give it), and an edit
+    // comes from the other side right after.
+    let state: String = (0..4_000_000)
+        .map(|i| char::from(b'A' + (i * 7 % 26) as u8))
+        .collect();
+    p.host
+        .song
+        .run("plugin.state.set", json!({"id": eq, "state": state}))
+        .unwrap();
+    p.step();
+    p.near
+        .song
+        .run("track.volume.set", json!({"ids": [track], "db": -3.0}))
+        .unwrap();
+    let start = p.now;
+    let sound = heard.borrow().len();
+    p.until_heard(|p| {
+        p.near.song.shadow().is_some_and(|s| s.waiting() == 0)
+            && p.host.project().tracks[&track.parse().unwrap()].volume_db == -3.0
+    });
+    let took = p.now - start;
+    assert!(took < Duration::from_secs(2), "the edit took {took:?}");
+    assert!(heard.borrow().len() > sound, "the sound went on meanwhile");
+    // The state itself comes after, at its pace, and then the songs are the same.
+    p.until_heard(|p| {
+        p.near.song.shadow().is_some_and(|s| !s.waits())
+            && p.host.project().content_hash() == p.near.project().content_hash()
+    });
+    p.near.toggle_play();
+    p.until_heard(|p| !p.host.transport.playing);
+}
+
+#[test]
+fn an_edit_lands_while_the_host_s_song_keeps_changing() {
+    let mut p = Pair::new();
+    p.near
+        .song
+        .run("track.add.audio", json!({"name": "Lands"}))
+        .unwrap();
+    // The host's song changes by itself at every step (as a knob turned there would).
+    let mut at = 0;
+    p.until(|p| {
+        at += 10;
+        p.host.song.run("marker.add", json!({"at": at})).unwrap();
+        track_named(&p.host, "Lands").is_some()
+    });
+    p.settle();
+}
+
+#[test]
 #[should_panic(expected = "without going through Song::run")]
 fn a_change_of_the_copy_that_is_not_sent_fails_a_test() {
     let mut p = Pair::new();

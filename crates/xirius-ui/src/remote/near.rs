@@ -367,7 +367,15 @@ impl Shadow {
         self.texts
             .extend(delta.blobs.iter().map(|(h, t)| (h.clone(), t.clone())));
         let texts = &self.texts;
-        delta.apply_waiting(&self.base, |h| texts.get(h).cloned())
+        let missed = std::cell::Cell::new(false);
+        let song = delta.apply_waiting(&self.base, |h| {
+            let text = texts.get(h).cloned();
+            missed.set(missed.get() || text.is_none());
+            text
+        })?;
+        // A long text the host sends after the change: the song waits for it.
+        self.waits |= missed.get();
+        Ok(song)
     }
 
     /// The long texts the host sent after the song: they go into it, and into the copy.

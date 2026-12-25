@@ -146,11 +146,8 @@ impl NetWire {
                         });
                         true
                     }
-                    Frame::Datagram(body) => {
-                        // Lost on the way or not sent: the next one carries on.
-                        let _ = writer.send_datagram(body.into());
-                        true
-                    }
+                    // Sent at once by [`NetWire::send`], never queued here.
+                    Frame::Datagram(_) => true,
                 };
                 if !ok {
                     break;
@@ -221,6 +218,12 @@ impl NetWire {
 
 impl Wire for NetWire {
     fn send(&mut self, frame: Frame, _now: Instant) {
+        if let Frame::Datagram(body) = frame {
+            // The sound goes at once: it never waits behind what the operation stream writes.
+            // Lost on the way or not sent, the next one carries on.
+            let _ = self.link.send_datagram(body.into());
+            return;
+        }
         let _ = self.out.send(frame);
     }
 

@@ -52,6 +52,8 @@ struct Lane {
     closed: Option<Instant>,
     /// Why this side closed it.
     why: Option<CloseCode>,
+    /// When the operation stream has written what it was given, on a link of a set speed.
+    op_free: Option<Instant>,
 }
 
 /// Both ends of a session in memory: each frame arrives `one_way` after it was sent, by the
@@ -65,6 +67,19 @@ pub(crate) fn pair(one_way: Duration) -> (TestWire, TestWire) {
 /// sent after it, as over a network.
 #[cfg(test)]
 pub(crate) fn pair_with(one_way: Duration, slower: Duration) -> (TestWire, TestWire) {
+    pair_of(one_way, slower, None)
+}
+
+/// As [`pair`], over a link of `rate` bytes a second each way: a frame takes its size's time
+/// to go. The operation stream writes one frame after another; each bulk item and the
+/// latest-only stream go beside it; a datagram does not wait for either.
+#[cfg(test)]
+pub(crate) fn pair_limited(one_way: Duration, rate: u64) -> (TestWire, TestWire) {
+    pair_of(one_way, Duration::ZERO, Some(rate))
+}
+
+#[cfg(test)]
+fn pair_of(one_way: Duration, slower: Duration, rate: Option<u64>) -> (TestWire, TestWire) {
     let a = Rc::new(RefCell::new(Lane::default()));
     let b = Rc::new(RefCell::new(Lane::default()));
     (
@@ -73,6 +88,7 @@ pub(crate) fn pair_with(one_way: Duration, slower: Duration) -> (TestWire, TestW
             inn: b.clone(),
             one_way,
             slower,
+            rate,
             heard: Rc::default(),
         },
         TestWire {
@@ -80,6 +96,7 @@ pub(crate) fn pair_with(one_way: Duration, slower: Duration) -> (TestWire, TestW
             inn: a,
             one_way,
             slower,
+            rate,
             heard: Rc::default(),
         },
     )
@@ -93,6 +110,8 @@ pub(crate) struct TestWire {
     inn: Rc<RefCell<Lane>>,
     one_way: Duration,
     slower: Duration,
+    /// Bytes a second, when the link has a set speed.
+    rate: Option<u64>,
     /// A copy of every datagram this end received, for the test to look at.
     heard: Rc<RefCell<Vec<Vec<u8>>>>,
 }
@@ -121,11 +140,23 @@ impl Wire for TestWire {
             out.frames
                 .retain(|(at, f)| !matches!(f, Frame::Latest(_)) || *at <= now);
         }
-        let extra = match frame {
-            Frame::Bulk(_) => self.slower,
-            _ => Duration::ZERO,
+        let size = match &frame {
+            Frame::Op(b) | Frame::Latest(b) | Frame::Bulk(b) | Frame::Datagram(b) => b.len(),
         };
-        out.frames.push_back((now + self.one_way + extra, frame));
+        let takes = self.rate.map_or(Duration::ZERO, |r| {
+            Duration::from_secs_f64(size as f64 / r.max(1) as f64)
+        });
+        let written = match frame {
+            Frame::Op(_) => {
+                let done = out.op_free.map_or(now, |f| f.max(now)) + takes;
+                out.op_free = Some(done);
+                done
+            }
+            Frame::Bulk(_) => now + takes + self.slower,
+            Frame::Latest(_) => now + takes,
+            Frame::Datagram(_) => now,
+        };
+        out.frames.push_back((written + self.one_way, frame));
     }
 
     fn recv(&mut self, now: Instant) -> Option<Event> {
