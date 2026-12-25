@@ -362,3 +362,24 @@ fn the_copy_follows_an_undo_and_hands_out_the_same_ids() {
     );
     let _ = a;
 }
+
+#[test]
+fn a_song_shows_before_its_long_texts_and_is_whole_once_they_arrive() {
+    let (s, ..) = song();
+    let p = s.project_arc();
+    let mut whole = SongDelta::between(&Project::new(""), &p).unwrap();
+    let texts = std::mem::take(&mut whole.blobs);
+    assert_eq!(texts.len(), 1, "the plug-in's state is the long text");
+    // Without its texts the song cannot be made whole, but it can be shown.
+    assert!(whole.apply(&Project::new("")).is_err());
+    let shown = whole.apply_waiting(&Project::new(""), |_| None).unwrap();
+    let waits = xirius_core::delta::waiting_in(&shown).unwrap();
+    assert_eq!(waits, texts.keys().cloned().collect());
+    assert_eq!(shown.tracks.len(), p.tracks.len());
+    // A text that is not the one named is not taken.
+    let wrong = xirius_core::delta::fill_waiting(&shown, |_| Some("x".into())).unwrap();
+    assert_eq!(xirius_core::delta::waiting_in(&wrong).unwrap(), waits);
+    let filled = xirius_core::delta::fill_waiting(&shown, |h| texts.get(h).cloned()).unwrap();
+    assert!(xirius_core::delta::waiting_in(&filled).unwrap().is_empty());
+    assert_eq!(filled.content_hash(), p.content_hash());
+}

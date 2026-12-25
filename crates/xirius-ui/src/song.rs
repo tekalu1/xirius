@@ -136,6 +136,8 @@ pub struct Song {
     /// The screen's commands (`screen_ops`) a run over the session asked for (KEY-012): an AI's
     /// over MCP. The window runs them on its next frame ([`crate::studio::Studio::run_asked`]).
     asked: Arc<Mutex<Asked>>,
+    /// Whose song this is: this device's, or a host's this device operates (ARC-064).
+    owner: Owner,
     /// A test's folder for the song's places, presets, app files and peaks: last, so it is
     /// removed after the session that writes there is put away.
     #[cfg(test)]
@@ -143,6 +145,13 @@ pub struct Song {
 }
 
 mod files;
+
+/// Who has the song. Without a host there is only one more branch to pass.
+pub(crate) enum Owner {
+    Here,
+    /// A host's song: the session is its copy, and the edits go to the host too.
+    Remote(Box<crate::remote::near::Shadow>),
+}
 
 /// The screen's commands asked of the session, waiting for the window.
 #[derive(Default)]
@@ -262,6 +271,13 @@ impl Song {
     }
 
     fn toggle(&mut self, command: &str, id: TrackId) -> Result<(), String> {
+        if let Owner::Remote(shadow) = &mut self.owner {
+            let args = json!({ "ids": [id.to_string()] });
+            let now = std::time::Instant::now();
+            if let Some(r) = shadow.run(&mut self.session, command, &args, now) {
+                return r.map(|_| ());
+            }
+        }
         self.session
             // design-lint: allow(ui-blocking-io) PRJ-031 review: common Song boundary; window Session handlers are refused except reviewed memory/cache operations; worker forks use Session directly.
             .run_value(
@@ -275,12 +291,33 @@ impl Song {
 
     /// Runs one core command as a person (one history step) and returns its data.
     pub fn run(&mut self, command: &str, args: Value) -> Result<Value, String> {
+        if let Owner::Remote(shadow) = &mut self.owner {
+            let now = std::time::Instant::now();
+            if let Some(r) = shadow.run(&mut self.session, command, &args, now) {
+                return r;
+            }
+        }
         self.ensure_inline(command, &args)?;
         self.session
             // design-lint: allow(ui-blocking-io) PRJ-031 review: common Song boundary; window Session handlers are refused except reviewed memory/cache operations; worker forks use Session directly.
             .run_value(command, args, &RunOptions::human())
             .map(|r| r.data)
             .map_err(|e| e.to_string())
+    }
+
+    /// Runs a command another device asked for with its arguments filled there (ARC-063):
+    /// nothing is filled here, so it makes the change it made there.
+    pub(crate) fn run_filled(
+        &mut self,
+        command: &str,
+        args: Map<String, Value>,
+    ) -> Result<xirius_core::session::RunResult, CmdError> {
+        let args = Value::Object(args);
+        self.ensure_inline(command, &args)
+            .map_err(CmdError::conflict)?;
+        self.session
+            // design-lint: allow(ui-blocking-io) PRJ-031 review: common Song boundary; window Session handlers are refused except reviewed memory/cache operations; worker forks use Session directly.
+            .run_value(command, args, &RunOptions::human().filled())
     }
 
     /// Fail closed at the common helper, including future Session extensions.
@@ -369,12 +406,18 @@ impl Song {
     }
 
     pub fn can_undo(&self) -> bool {
-        self.session.can_undo()
+        match &self.owner {
+            Owner::Here => self.session.can_undo(),
+            Owner::Remote(shadow) => shadow.head().can_undo,
+        }
     }
 
     /// The step of the history the song stands on.
     pub fn cursor(&self) -> u64 {
-        self.session.cursor()
+        match &self.owner {
+            Owner::Here => self.session.cursor(),
+            Owner::Remote(shadow) => shadow.head().cursor,
+        }
     }
 
     /// The newest step of the history.
@@ -384,7 +427,10 @@ impl Song {
 
     /// Is there anything an explicit save would keep (PRJ-033)?
     pub fn unsaved(&self) -> bool {
-        self.session.unsaved()
+        match &self.owner {
+            Owner::Here => self.session.unsaved(),
+            Owner::Remote(shadow) => shadow.head().unsaved,
+        }
     }
 
     /// Plugin changes that need an explicit save even when the recovery record is current.
@@ -394,7 +440,10 @@ impl Song {
 
     /// Does the song differ from what is saved?
     pub fn is_dirty(&self) -> bool {
-        self.session.is_dirty()
+        match &self.owner {
+            Owner::Here => self.session.is_dirty(),
+            Owner::Remote(shadow) => shadow.head().unsaved,
+        }
     }
 
     /// Has the interval of the automatic save point passed at `now` (PRJ-034)?
@@ -479,7 +528,10 @@ impl Song {
     }
 
     pub fn can_redo(&self) -> bool {
-        self.session.can_redo()
+        match &self.owner {
+            Owner::Here => self.session.can_redo(),
+            Owner::Remote(shadow) => shadow.head().can_redo,
+        }
     }
 
     /// Returns whether anything was undone.
@@ -520,6 +572,9 @@ impl Song {
 
     /// Runs a core command as the person, whatever it returns.
     fn run_human(&mut self, command: &str, args: Value) -> Result<(), String> {
+        if matches!(self.owner, Owner::Remote(_)) {
+            return self.run(command, args).map(|_| ());
+        }
         self.ensure_inline(command, &args)?;
         self.session
             // design-lint: allow(ui-blocking-io) PRJ-031 review: common Song boundary; window Session handlers are refused except reviewed memory/cache operations; worker forks use Session directly.
@@ -1179,6 +1234,7 @@ impl Song {
             sample: false,
             trash,
             asked,
+            owner: Owner::Here,
             #[cfg(test)]
             test_folder,
         }
@@ -1186,6 +1242,29 @@ impl Song {
 
     /// The screen's commands asked of the session since the last call, and whether the window
     /// runs them now (while it does, the session refuses another).
+    /// The host's song this one shows, while it shows one.
+    pub(crate) fn shadow(&self) -> Option<&crate::remote::near::Shadow> {
+        match &self.owner {
+            Owner::Here => None,
+            Owner::Remote(shadow) => Some(shadow),
+        }
+    }
+
+    /// The host's song and the copy the screen draws, while it shows one.
+    pub(crate) fn shadow_mut(
+        &mut self,
+    ) -> Option<(&mut crate::remote::near::Shadow, &mut Session)> {
+        match &mut self.owner {
+            Owner::Here => None,
+            Owner::Remote(shadow) => Some((shadow, &mut self.session)),
+        }
+    }
+
+    /// From now on this song shows a host's song, which arrives whole first.
+    pub(crate) fn show_remote(&mut self, now: std::time::Instant) {
+        self.owner = Owner::Remote(Box::new(crate::remote::near::Shadow::new(now)));
+    }
+
     pub(crate) fn asked(&self) -> &Arc<Mutex<Asked>> {
         &self.asked
     }

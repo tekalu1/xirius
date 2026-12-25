@@ -26,6 +26,7 @@ pub mod guest;
 pub mod hello;
 pub mod host;
 pub mod net;
+pub mod proto;
 pub mod session;
 pub mod state;
 pub mod store;

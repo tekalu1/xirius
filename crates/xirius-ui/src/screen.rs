@@ -1294,6 +1294,36 @@ fn watch_editor_bar(window: &Window, cx: &mut Context<Screen>) {
     .detach();
 }
 
+/// While remote control is on (ARC-063, ARC-064): the song, the commands and the sound move on
+/// every [`crate::remote::STEP`] while a session is open, whether the window draws or not (a
+/// minimized or locked window draws nothing); between sessions it looks for one ten times a
+/// second. Never started while remote control is off.
+fn drive_remote(window: &Window, cx: &mut Context<Screen>) {
+    cx.spawn_in(window, async move |this, cx| {
+        loop {
+            let active = this.update(cx, |this, cx| {
+                let Ok(mut studio) = this.studio.try_borrow_mut() else {
+                    return true;
+                };
+                if studio.remote_step(std::time::Instant::now(), false) {
+                    cx.notify();
+                }
+                studio.remote.active()
+            });
+            let Ok(active) = active else {
+                break;
+            };
+            let wait = if active {
+                crate::remote::STEP
+            } else {
+                std::time::Duration::from_millis(100)
+            };
+            cx.background_executor().timer(wait).await;
+        }
+    })
+    .detach();
+}
+
 /// Sample the scan and resume editor placement after native input or window removal,
 /// even when no frame is otherwise needed.
 fn watch_plugin_status(window: &Window, cx: &mut Context<Screen>) {
@@ -2720,6 +2750,9 @@ pub fn run(opts: Options) {
                         watch(window, cx, !scripted);
                         watch_editor_bar(window, cx);
                         watch_plugin_status(window, cx);
+                        if !scripted && studio.borrow_mut().start_remote() {
+                            drive_remote(window, cx);
+                        }
                         let _activation =
                             Some(cx.observe_window_activation(window, |this, window, cx| {
                                 if !window.is_window_active() {

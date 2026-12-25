@@ -228,6 +228,8 @@ impl Studio {
             || self.update.preparing()
             || self.update.launched()
             || self.inserts_wait.is_some()
+            // Another device operates this one (ARC-063): its edits come in, this screen's do not.
+            || self.remote.operated()
     }
     /// Whether something short holds the window's input, and whether what comes meanwhile
     /// waits for it (`Some(true)`) or goes (`Some(false)`): a save until its veil (PRJ-031), a

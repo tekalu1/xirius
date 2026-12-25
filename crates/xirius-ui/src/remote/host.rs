@@ -1,0 +1,677 @@
+//! The host side (ARC-063): the device that has the song, operated from another.
+//!
+//! What the other device asks is run here on the screen's thread, one after another, and
+//! answered with the change it made and the history after. Nothing it says is trusted: the
+//! command's mark and every path it names are checked here again
+//! ([`xirius_core::commands::remote::check_incoming`]); a command the song's own PC alone may
+//! run (opening a file, recording, exporting) is refused, and no path of this device goes back,
+//! in a list or in an error.
+//!
+//! While operated, the sound goes to no device here (it is sent instead), this screen takes no
+//! edits, and the song, the commands and the sound move on with nothing drawn.
+
+use std::collections::{BTreeSet, VecDeque};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::{Duration, Instant};
+
+use serde_json::{Map, Value};
+use xirius_core::command::Remote as Mark;
+use xirius_core::delta::SongDelta;
+use xirius_core::model::Project;
+use xirius_core::session::{RunOptions, RunResult};
+use xirius_core::{CmdError, ErrorCode};
+use xirius_engine::tap::HeardTap;
+use xirius_remote::proto::{
+    self, Bulk, Head, Heard, Play, Playing, Seq, SongEntry, Stage, ToHost, ToNear,
+};
+use xirius_session::output::OutputMode;
+use xirius_session::remote_audio;
+
+use crate::studio::Studio;
+
+/// The position is told this often while no sound carries it.
+const TELL_EVERY: Duration = Duration::from_millis(500);
+
+/// What goes to the operating device.
+#[derive(Debug)]
+pub(crate) enum Outgoing {
+    Op(ToNear),
+    Bulk(Bulk),
+    /// A bulk message already encoded (to know its size).
+    Encoded(Vec<u8>),
+    Datagram(Vec<u8>),
+}
+
+/// Where the host engine's heard audio is handed over when the player starts: the transport
+/// fills it, the sender takes it.
+pub(crate) type TapSlot = Arc<Mutex<Option<HeardTap>>>;
+
+/// The heard audio's ring: a second of frames, in up to this many spans.
+const TAP_FRAMES: usize = 48_000;
+const TAP_SPANS: usize = 1_024;
+
+/// Gives a player's engine a heard tap for the sender, while another device operates this one.
+pub(crate) fn hand_tap(slot: &Option<TapSlot>, audio: &mut xirius_engine::AudioEngine) {
+    if let Some(slot) = slot {
+        let tap = audio.set_heard_tap(TAP_FRAMES, TAP_SPANS);
+        // design-lint: allow(ui-blocking-io) ARC-063: the slot is memory only and held for a swap.
+        *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(tap);
+    }
+}
+
+/// The host's state while another device operates it.
+pub(crate) struct Operated {
+    /// The song as last told.
+    sent: Arc<Project>,
+    /// The host's own changes told.
+    foreign: u64,
+    /// The whole songs sent.
+    wholes: u64,
+    asks: VecDeque<ToHost>,
+    /// The command the session's owner runs now, and its answer to come.
+    job: Option<(Seq, mpsc::Receiver<Result<RunResult, CmdError>>)>,
+    out: Vec<Outgoing>,
+    told: Option<(Playing, Instant)>,
+    /// The recent songs as numbered in the last list sent.
+    songs: Vec<PathBuf>,
+    /// A song is being opened for the other device.
+    opening: bool,
+    /// The question 「変更を保存しますか」 was sent.
+    asked: bool,
+    /// The fingerprint the other device sent, and this side's being worked out.
+    check: Option<(String, mpsc::Receiver<String>)>,
+    /// The long texts the other device has.
+    has: BTreeSet<String>,
+    /// The long texts still to send, at a pace that leaves the sound and the edits room.
+    texts: VecDeque<(String, String)>,
+    next_text: Instant,
+    /// Bytes a second for the long texts.
+    text_rate: u64,
+    /// The newest drag's sound.
+    heard: Option<Heard>,
+    /// The output before the other device took over, to go back to.
+    output: OutputMode,
+    tap: TapSlot,
+    sender: Option<(HeardTap, remote_audio::Sender)>,
+}
+
+impl Operated {
+    pub(crate) fn take_out(&mut self) -> Vec<Outgoing> {
+        std::mem::take(&mut self.out)
+    }
+
+    /// Takes a message of the operation stream, to run on the next step.
+    pub(crate) fn ask(&mut self, ask: ToHost) {
+        self.asks.push_back(ask);
+    }
+
+    /// The newest drag's sound (the latest-only stream).
+    pub(crate) fn hear(&mut self, heard: Heard) {
+        self.heard = Some(heard);
+    }
+
+    /// Whether everything asked is answered.
+    #[cfg(test)]
+    pub(crate) fn idle(&self) -> bool {
+        self.asks.is_empty() && self.job.is_none()
+    }
+
+    /// The pace of the long texts: slow through a relay.
+    pub(crate) fn set_relayed(&mut self, relayed: bool) {
+        self.text_rate = if relayed { 8 * 1024 } else { 256 * 1024 };
+        if let Some((_, sender)) = &mut self.sender {
+            sender.set_bitrate(bitrate(relayed));
+        }
+    }
+}
+
+fn bitrate(relayed: bool) -> remote_audio::Bitrate {
+    if relayed {
+        remote_audio::Bitrate::Kbps96
+    } else {
+        remote_audio::Bitrate::Kbps160
+    }
+}
+
+impl Studio {
+    /// Another device starts operating this one: the sound goes nowhere here from now on (it
+    /// is sent), and the whole song goes first.
+    pub(crate) fn begin_operated(&mut self, now: Instant) -> Operated {
+        if self.transport.playing {
+            self.transport.pause();
+        }
+        let tap: TapSlot = Arc::default();
+        let output = self
+            .transport
+            .switch_output(OutputMode::Silent { paced: true }, Some(tap.clone()));
+        let project = self.project();
+        let mut op = Operated {
+            sent: project,
+            foreign: 0,
+            wholes: 0,
+            asks: VecDeque::new(),
+            job: None,
+            out: Vec::new(),
+            told: None,
+            songs: Vec::new(),
+            opening: false,
+            asked: false,
+            check: None,
+            has: BTreeSet::new(),
+            texts: VecDeque::new(),
+            next_text: now,
+            text_rate: 256 * 1024,
+            heard: None,
+            output,
+            tap,
+            sender: None,
+        };
+        self.send_whole(&mut op);
+        op
+    }
+
+    /// The other device is gone: what it asked and was not run is dropped, the sound goes
+    /// back to the device it went to before, and this screen takes edits again.
+    pub(crate) fn end_operated(&mut self, op: Operated) {
+        if self.transport.playing {
+            self.transport.pause();
+        }
+        self.transport.switch_output(op.output, None);
+    }
+
+    /// One step: the answer of the command running, the host's own changes, what was asked,
+    /// the transport and the sound. Needs no window.
+    pub(crate) fn operated_step(&mut self, op: &mut Operated, now: Instant) {
+        if let Some((seq, rx)) = &op.job {
+            match rx.try_recv() {
+                Ok(result) => {
+                    let seq = *seq;
+                    op.job = None;
+                    self.after_edit();
+                    self.answer(op, seq, result);
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    let seq = *seq;
+                    op.job = None;
+                    self.answer(op, seq, Err(CmdError::conflict("実行できませんでした")));
+                }
+            }
+        }
+        if op.job.is_none() && !self.busy() {
+            self.tell_changes(op);
+            while op.job.is_none()
+                && !self.busy()
+                && let Some(ask) = op.asks.pop_front()
+            {
+                self.take_ask(op, ask);
+            }
+        }
+        self.follow_open(op);
+        self.hear_drag(op);
+        self.tell_playing(op, now);
+        self.finish_check(op);
+        self.send_texts(op, now);
+        self.send_sound(op);
+    }
+
+    /// Whether the song is busy with something of its own (opening, saving, preparing).
+    pub(crate) fn busy(&self) -> bool {
+        self.opening.is_some()
+            || self.transport.finishing_take
+            || self.saving.is_some()
+            || self.sound_preparing()
+            || self.inserts_wait.is_some()
+    }
+
+    fn head(&self) -> Head {
+        Head {
+            cursor: self.song.cursor(),
+            can_undo: self.song.can_undo(),
+            can_redo: self.song.can_redo(),
+            label: self.song.current_label(),
+            unsaved: self.song.unsaved(),
+            name: self.project().name.clone(),
+        }
+    }
+
+    /// The song changed by itself (a plugin's state, a job that ended, an undo here).
+    fn tell_changes(&mut self, op: &mut Operated) {
+        let now = self.project();
+        if Arc::ptr_eq(&now, &op.sent) {
+            return;
+        }
+        let Ok(mut delta) = SongDelta::between(&op.sent, &now) else {
+            self.send_whole(op);
+            return;
+        };
+        op.sent = now;
+        if delta.is_empty() {
+            return;
+        }
+        op.foreign += 1;
+        self.forget_had(op, &mut delta);
+        let head = self.head();
+        op.out.push(Outgoing::Op(ToNear::Changed {
+            seen: op.foreign,
+            delta,
+            head,
+        }));
+    }
+
+    fn forget_had(&self, op: &mut Operated, delta: &mut SongDelta) {
+        delta.forget_blobs(|h| op.has.contains(h));
+        op.has.extend(delta.blobs.keys().cloned());
+    }
+
+    /// The whole song, its long texts to follow. Returns its size and the texts'.
+    fn send_whole(&mut self, op: &mut Operated) -> (u64, u64) {
+        let project = self.project();
+        let Ok(mut song) = proto::whole(&project) else {
+            op.out.push(Outgoing::Op(ToNear::Refused {
+                reason: "曲を送れませんでした".into(),
+            }));
+            return (0, 0);
+        };
+        let texts = std::mem::take(&mut song.blobs);
+        let later: Vec<String> = texts
+            .keys()
+            .filter(|h| !op.has.contains(*h))
+            .cloned()
+            .collect();
+        op.texts.retain(|(h, _)| texts.contains_key(h));
+        for (hash, text) in texts {
+            if !op.has.contains(&hash) && !op.texts.iter().any(|(h, _)| *h == hash) {
+                op.texts.push_back((hash, text));
+            }
+        }
+        op.sent = project;
+        op.wholes += 1;
+        let serial = op.wholes;
+        let head = self.head();
+        let body = proto::encode(&Bulk::Song {
+            serial,
+            seen: op.foreign,
+            song,
+            later,
+            head,
+        });
+        let size = body.len() as u64;
+        op.out.push(Outgoing::Op(ToNear::Whole { serial }));
+        op.out.push(Outgoing::Encoded(body));
+        (size, op.texts.iter().map(|(_, t)| t.len() as u64).sum())
+    }
+
+    fn send_texts(&mut self, op: &mut Operated, now: Instant) {
+        if now < op.next_text {
+            return;
+        }
+        let Some((hash, text)) = op.texts.pop_front() else {
+            return;
+        };
+        let len = text.len() as u64;
+        op.has.insert(hash.clone());
+        op.out.push(Outgoing::Bulk(Bulk::Texts {
+            texts: vec![(hash, text)],
+        }));
+        op.next_text = now + Duration::from_millis(len * 1000 / op.text_rate.max(1));
+    }
+
+    fn take_ask(&mut self, op: &mut Operated, ask: ToHost) {
+        match ask {
+            ToHost::Run {
+                seq,
+                seen,
+                name,
+                args,
+            } => self.run_remote(op, seq, seen, &name, args),
+            ToHost::Play(play) => self.play_asked(play),
+            ToHost::Songs => {
+                let recent = self.keep.recent();
+                op.songs = recent.iter().map(|r| r.dir.clone()).collect();
+                let songs = recent
+                    .iter()
+                    .zip(0u32..)
+                    .map(|(r, number)| SongEntry {
+                        number,
+                        name: r.name.clone(),
+                        saved: r.at_ms / 1000,
+                    })
+                    .collect();
+                op.out.push(Outgoing::Op(ToNear::Songs { songs }));
+            }
+            ToHost::Open { number } => match op.songs.get(number as usize).cloned() {
+                Some(dir) => {
+                    let request =
+                        crate::opening::Request::File(crate::studio::FileRequest::Open, dir);
+                    self.open_asked(op, request);
+                }
+                None => refuse(op, "その曲は一覧にありません"),
+            },
+            ToHost::New => self.open_asked(op, crate::opening::Request::New),
+            ToHost::Answer { choice } => {
+                if op.asked {
+                    op.asked = false;
+                    self.answer_save(match choice {
+                        proto::Answer::Cancel => crate::unsaved::Choice::Cancel,
+                        proto::Answer::Discard => crate::unsaved::Choice::Discard,
+                        proto::Answer::Save => crate::unsaved::Choice::Save,
+                    });
+                    if self.save_question().is_none() && self.opening.is_none() {
+                        op.opening = false;
+                    }
+                }
+            }
+            ToHost::Peaks { .. } => refuse(op, "波形はまだ送れません"),
+            ToHost::Check { seen, hash } => {
+                // A change on its way to the other side is compared once it has it.
+                if seen == op.foreign && op.check.is_none() {
+                    let song = self.project();
+                    let (tx, rx) = mpsc::channel();
+                    std::thread::spawn(move || {
+                        let _ = tx.send(song.content_hash());
+                    });
+                    op.check = Some((hash, rx));
+                }
+            }
+            ToHost::Here => {}
+            ToHost::Resend => {
+                self.send_whole(op);
+            }
+        }
+    }
+
+    fn finish_check(&mut self, op: &mut Operated) {
+        let Some((theirs, rx)) = &op.check else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok(ours) => {
+                let differ = ours != *theirs;
+                op.check = None;
+                if differ {
+                    self.send_whole(op);
+                }
+            }
+            Err(mpsc::TryRecvError::Empty) => {}
+            Err(mpsc::TryRecvError::Disconnected) => op.check = None,
+        }
+    }
+
+    fn run_remote(
+        &mut self,
+        op: &mut Operated,
+        seq: Seq,
+        seen: u64,
+        name: &str,
+        args: Map<String, Value>,
+    ) {
+        let project = self.project();
+        let checked = xirius_core::commands::remote::check_incoming(
+            self.song.registry(),
+            name,
+            &args,
+            &project,
+        );
+        if let Err(e) = checked {
+            self.answer(op, seq, Err(e));
+            return;
+        }
+        if seen != op.foreign {
+            op.out.push(Outgoing::Op(ToNear::Retry { seq }));
+            return;
+        }
+        let registry = self.song.registry();
+        let name = registry.canonical(name).to_string();
+        let mark = registry.get(&name).and_then(|d| d.remote());
+        let opts = RunOptions::human().filled();
+        if mark == Some(Mark::Far) && self.transport.is_windowed() {
+            let (job, answer) = xirius_mcp::Job::new(&name, args, opts);
+            self.io_command_for_mcp(job);
+            op.job = Some((seq, answer));
+            return;
+        }
+        let result = if mark == Some(Mark::Far) {
+            // design-lint: allow(ui-blocking-io) ARC-063: a headless host (no window) runs the session's command in place, as for the AI.
+            xirius_mcp::persist::run_and_persist(self.song.session_mut(), &name, &args, &opts)
+        } else {
+            self.song.run_filled(&name, args)
+        };
+        self.after_edit();
+        self.answer(op, seq, result);
+    }
+
+    fn answer(&mut self, op: &mut Operated, seq: Seq, result: Result<RunResult, CmdError>) {
+        let now = self.project();
+        let mut delta = SongDelta::between(&op.sent, &now).unwrap_or_default();
+        op.sent = now;
+        self.forget_had(op, &mut delta);
+        let head = self.head();
+        op.out.push(Outgoing::Op(ToNear::Done {
+            seq,
+            result: result.map(|r| r.data).map_err(scrub),
+            delta,
+            head,
+        }));
+    }
+
+    fn play_asked(&mut self, play: Play) {
+        match play {
+            Play::Play { at } => {
+                if !self.transport.playing {
+                    self.playhead = at.max(0);
+                    self.toggle_play();
+                }
+            }
+            Play::Pause => {
+                if self.transport.playing {
+                    self.toggle_play();
+                }
+            }
+            // design-lint: allow(ui-blocking-io) PRJ-031: transport playhead seek updates memory and submits an engine command.
+            Play::Seek { at } => self.seek(at),
+            Play::Loop { on } => {
+                if self.transport.looping != on {
+                    self.toggle_loop();
+                }
+            }
+            Play::Metronome { on } => {
+                if self.transport.metronome != on {
+                    self.toggle_metronome();
+                }
+            }
+        }
+    }
+
+    fn open_asked(&mut self, op: &mut Operated, request: crate::opening::Request) {
+        op.opening = true;
+        op.out.push(Outgoing::Op(ToNear::Opening {
+            stage: Stage::Opening,
+        }));
+        if !self.request_open(request) && self.save_question().is_none() {
+            op.opening = false;
+            op.out.push(Outgoing::Op(ToNear::Opening {
+                stage: Stage::Failed,
+            }));
+        }
+    }
+
+    /// The question before the song is replaced goes to the other side; the song opened goes
+    /// whole.
+    fn follow_open(&mut self, op: &mut Operated) {
+        if !op.opening {
+            return;
+        }
+        if let Some(ask) = self.save_question() {
+            if !op.asked {
+                op.asked = true;
+                op.out.push(Outgoing::Op(ToNear::Question {
+                    name: ask.name.clone(),
+                    new_song: ask.new_song,
+                }));
+            }
+            return;
+        }
+        if self.busy() {
+            return;
+        }
+        op.opening = false;
+        let (bytes, extras) = self.send_whole(op);
+        op.out.push(Outgoing::Op(ToNear::Opening {
+            stage: Stage::Sending { bytes },
+        }));
+        op.out.push(Outgoing::Op(ToNear::Opening {
+            stage: if extras > 0 {
+                Stage::Extras { bytes: extras }
+            } else {
+                Stage::Done
+            },
+        }));
+    }
+
+    /// A drag on the other side sounds here as it goes, without a step of the history.
+    fn hear_drag(&mut self, op: &mut Operated) {
+        let Some(heard) = op.heard.take() else {
+            return;
+        };
+        if heard.seen != op.foreign || op.job.is_some() {
+            return;
+        }
+        if let Ok(song) = heard.delta.apply(&self.project()) {
+            let dir = self.song.dir();
+            self.transport.sync(&song, dir);
+        }
+    }
+
+    fn tell_playing(&mut self, op: &mut Operated, now: Instant) {
+        let playing = Playing {
+            playing: self.transport.playing,
+            looping: self.transport.looping,
+            metronome: self.transport.metronome,
+            at: self.playhead,
+            unavailable: self
+                .transport
+                .readings()
+                .unavailable
+                .iter()
+                .map(|(id, why)| (id.to_string(), why.clone()))
+                .collect(),
+            refused: None,
+        };
+        let due = match &op.told {
+            None => true,
+            Some((told, at)) => {
+                *told != playing
+                    || (op.sender.is_none() && now.saturating_duration_since(*at) >= TELL_EVERY)
+            }
+        };
+        if due {
+            op.told = Some((playing.clone(), now));
+            op.out.push(Outgoing::Op(ToNear::Playing(playing)));
+        }
+    }
+
+    /// The heard sound of the player, as packets for the datagrams.
+    fn send_sound(&mut self, op: &mut Operated) {
+        // design-lint: allow(ui-blocking-io) ARC-063: the slot is filled once when a player starts; held for a swap only.
+        let fresh = op.tap.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(tap) = fresh
+            && let Some(rate) = self.transport.readings().rate
+            && let Ok(sender) = remote_audio::Sender::new(rate)
+        {
+            op.sender = Some((tap, sender));
+        }
+        let Some((tap, sender)) = &mut op.sender else {
+            return;
+        };
+        let out = &mut op.out;
+        sender.pump(tap, &mut |packet| {
+            let mut d = Vec::with_capacity(packet.len() + 1);
+            d.push(proto::Datagram::Sound as u8);
+            d.extend_from_slice(packet);
+            out.push(Outgoing::Datagram(d));
+        });
+    }
+}
+
+fn refuse(op: &mut Operated, reason: &str) {
+    op.out.push(Outgoing::Op(ToNear::Refused {
+        reason: reason.into(),
+    }));
+}
+
+/// An error as the other side may read it: a path of this device is cut to its file's name.
+pub(crate) fn scrub(mut e: CmdError) -> CmdError {
+    e.message = scrub_paths(&e.message);
+    e.os_message = None;
+    if e.code == ErrorCode::Io {
+        e.io_kind = None;
+    }
+    e
+}
+
+/// `text` with every absolute path in it cut to its last part.
+pub(crate) fn scrub_paths(text: &str) -> String {
+    const ENDS: &[char] = &[
+        ' ', '\t', '\n', '"', '\'', '`', '「', '」', '『', '』', '(', ')', '（', '）', '<', '>',
+        ',', '、', '。',
+    ];
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while !rest.is_empty() {
+        let end = rest.find(ENDS).unwrap_or(rest.len());
+        let (word, tail) = rest.split_at(end);
+        if is_path(word) {
+            let name = word
+                .trim_end_matches(['/', '\\'])
+                .rsplit(['/', '\\'])
+                .next()
+                .unwrap_or_default();
+            out.push_str(name);
+        } else {
+            out.push_str(word);
+        }
+        let mut chars = tail.chars();
+        if let Some(c) = chars.next() {
+            out.push(c);
+        }
+        rest = chars.as_str();
+    }
+    out
+}
+
+fn is_path(word: &str) -> bool {
+    let b = word.as_bytes();
+    let drive =
+        b.len() > 2 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'\\' | b'/');
+    let unc = word.starts_with("\\\\");
+    let unix = word.starts_with('/') && word[1..].contains('/');
+    let home = word.starts_with("~/");
+    drive || unc || unix || home
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_path_in_an_error_goes_as_its_file_name() {
+        let cases = [
+            (
+                r"C:\Users\someone\Music\song\a.wav を開けません",
+                "a.wav を開けません",
+            ),
+            (
+                "「/home/someone/song/b.wav」がありません",
+                "「b.wav」がありません",
+            ),
+            (r"\\server\share\c.wav: 読めません", "c.wav: 読めません"),
+            ("~/Music/d.wav と /e", "d.wav と /e"),
+            ("トラック 3 がありません", "トラック 3 がありません"),
+        ];
+        for (from, to) in cases {
+            assert_eq!(scrub_paths(from), to);
+        }
+    }
+}

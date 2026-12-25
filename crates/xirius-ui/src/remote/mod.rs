@@ -16,6 +16,18 @@ use std::time::{Duration, Instant};
 
 pub use xirius_remote::{LinkState, OfflineReason};
 
+use wire::Wire as _;
+
+pub(crate) mod awake;
+pub(crate) mod far;
+pub(crate) mod host;
+pub(crate) mod link;
+pub(crate) mod near;
+pub(crate) mod net;
+#[cfg(test)]
+mod tests;
+pub(crate) mod wire;
+
 /// A registered device: one that may operate this one, or one this one may operate. Its
 /// public key; shown short.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -146,130 +158,463 @@ pub enum Question {
 }
 
 /// Remote control on this device: the host side and the near side. See the module.
-#[derive(Debug, Default)]
-pub struct Remote {}
+#[derive(Default)]
+pub struct Remote {
+    /// The device and its links; `None` while remote control is off.
+    net: Option<Box<net::Net>>,
+    /// Why remote control could not start.
+    failed: Option<String>,
+    /// Another device operates this one.
+    pub(crate) host: Option<link::HostLink>,
+    /// This device operates another.
+    pub(crate) near: Option<link::NearLink>,
+    /// 「ここで操作する」 was pressed: the next step ends the session.
+    take_back: bool,
+    /// When the song last moved on, from a frame or from the timer: they never both move it
+    /// on within [`STEP`].
+    advanced_at: Option<Instant>,
+    code: Option<OpenCode>,
+    new_devices: Vec<PeerRow>,
+    paired: Option<Result<PeerRow, RemoteError>>,
+    view: Option<LinkView>,
+    /// The computer does not sleep by itself while it is operated.
+    awake: Option<awake::Awake>,
+}
+
+impl fmt::Debug for Remote {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Remote")
+            .field("on", &self.net.is_some())
+            .field("operated", &self.host.is_some())
+            .field("operating", &self.near.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+/// How often the song, the commands and the sound move on while a session is open, drawn or
+/// not (a minimized or locked window draws nothing).
+pub(crate) const STEP: Duration = Duration::from_millis(10);
+
+fn row(p: &xirius_remote::Peer) -> PeerRow {
+    PeerRow {
+        id: DeviceId(p.key),
+        name: p.name.clone(),
+        added: p.added,
+        last_seen: p.last_seen,
+    }
+}
 
 impl Remote {
+    fn device(&self) -> Result<&xirius_remote::Device, RemoteError> {
+        self.net
+            .as_ref()
+            .and_then(|n| n.device.as_ref())
+            .ok_or(RemoteError::Off)
+    }
+
     /// Whether remote control is on and running on this device.
     pub fn available(&self) -> bool {
-        false
+        self.device().is_ok()
+    }
+
+    /// Why remote control is on but could not start (another Xirius holds its folder, no
+    /// network).
+    pub fn failure(&self) -> Option<&str> {
+        self.failed.as_deref()
     }
 
     // ---- This device as a host ----
 
     /// Whether registered devices may connect.
     pub fn accepting(&self) -> bool {
-        false
+        self.device().is_ok_and(|d| d.host().is_accepting())
     }
 
     /// Lets registered devices connect, or turns them away (closing the one connected).
-    pub fn set_accepting(&mut self, _on: bool) -> Result<(), RemoteError> {
-        Err(RemoteError::Off)
+    pub fn set_accepting(&mut self, on: bool) -> Result<(), RemoteError> {
+        self.device()?.host().set_accepting(on);
+        Ok(())
     }
 
     /// Opens a new pairing code, replacing the one open.
     pub fn open_code(&mut self) -> Result<(), RemoteError> {
-        Err(RemoteError::Off)
+        let code = self
+            .device()?
+            .host()
+            .open_pairing()
+            .map_err(RemoteError::Link)?;
+        self.code = Some(OpenCode {
+            text: code.to_text(),
+            until: Instant::now() + xirius_remote::code::CODE_LIFETIME,
+        });
+        Ok(())
     }
 
     /// The pairing code open now.
     pub fn code(&self) -> Option<&OpenCode> {
-        None
+        self.code
+            .as_ref()
+            .filter(|c| !c.left(Instant::now()).is_zero())
     }
 
     /// Throws the open pairing code away.
-    pub fn close_code(&mut self) {}
+    pub fn close_code(&mut self) {
+        if let Ok(d) = self.device() {
+            d.host().close_pairing();
+        }
+        self.code = None;
+    }
 
     /// The devices that may operate this one.
     pub fn devices(&self) -> Vec<PeerRow> {
-        Vec::new()
+        match self.device() {
+            Ok(d) => d
+                .host()
+                .allowed()
+                .peers()
+                .iter()
+                .filter(|p| !p.revoked)
+                .map(row)
+                .collect(),
+            Err(_) => Vec::new(),
+        }
     }
 
     /// Stops a device from operating this one, closing its link if it is connected.
-    pub fn revoke(&mut self, _id: DeviceId) -> Result<(), RemoteError> {
-        Err(RemoteError::Off)
+    pub fn revoke(&mut self, id: DeviceId) -> Result<(), RemoteError> {
+        match self.device()?.host().revoke(&id.0) {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(RemoteError::Unknown),
+            Err(e) => Err(RemoteError::Link(e)),
+        }
     }
 
     /// The devices registered since the last call, to tell the user.
     pub fn take_new_devices(&mut self) -> Vec<PeerRow> {
-        Vec::new()
+        std::mem::take(&mut self.new_devices)
     }
 
     /// The name of the device operating this one now.
     pub fn operator(&self) -> Option<String> {
-        None
+        self.host.as_ref()?;
+        let named = self.device().ok().and_then(|d| d.host().operator());
+        Some(named.map_or_else(|| "ほかの端末".to_string(), |p| p.name))
     }
 
     /// 「ここで操作する」: answers what the operating device is waiting for, closes its link and
     /// gives the song, the sound output and the input back to this device.
-    pub fn take_back(&mut self) {}
+    pub fn take_back(&mut self) {
+        if self.host.is_some() {
+            self.take_back = true;
+        }
+    }
 
     // ---- This device operating a host ----
 
     /// The hosts this device may operate.
     pub fn hosts(&self) -> Vec<PeerRow> {
-        Vec::new()
+        match self.device() {
+            Ok(d) => d.guest().hosts().peers().iter().map(row).collect(),
+            Err(_) => Vec::new(),
+        }
     }
 
     /// Removes a host from the list, closing the link to it.
-    pub fn forget_host(&mut self, _id: DeviceId) -> Result<(), RemoteError> {
-        Err(RemoteError::Off)
+    pub fn forget_host(&mut self, id: DeviceId) -> Result<(), RemoteError> {
+        self.device()?;
+        if self.view.as_ref().is_some_and(|v| v.host == id) {
+            self.disconnect();
+        }
+        match self.device()?.guest().forget(&id.0) {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(RemoteError::Unknown),
+            Err(e) => Err(RemoteError::Link(e)),
+        }
     }
 
     /// Starts redeeming a pasted pairing code. A code that cannot be read is refused at once;
     /// otherwise the outcome comes from [`Remote::take_paired`].
-    pub fn pair(&mut self, _text: &str) -> Result<(), RemoteError> {
-        Err(RemoteError::Off)
+    pub fn pair(&mut self, text: &str) -> Result<(), RemoteError> {
+        self.device()?;
+        let code = xirius_remote::PairCode::parse(text).map_err(RemoteError::Code)?;
+        if let Some(net) = &mut self.net {
+            net.pair(code);
+        }
+        Ok(())
     }
 
     /// Whether a code is being redeemed.
     pub fn pairing(&self) -> bool {
-        false
+        self.net.as_ref().is_some_and(|n| n.pairing.is_some())
     }
 
     /// The outcome of the code redeemed last, once.
     pub fn take_paired(&mut self) -> Option<Result<PeerRow, RemoteError>> {
-        None
+        self.paired.take()
     }
 
     /// Starts operating a host, closing the link to another.
-    pub fn connect(&mut self, _id: DeviceId) -> Result<(), RemoteError> {
-        Err(RemoteError::Off)
+    pub fn connect(&mut self, id: DeviceId) -> Result<(), RemoteError> {
+        self.device()?;
+        self.disconnect();
+        if let Some(net) = &mut self.net {
+            net.connect(id.0);
+        }
+        self.view = Some(LinkView {
+            host: id,
+            state: LinkState::Connecting,
+            retry_at: None,
+            route: None,
+            dropped: 0,
+        });
+        Ok(())
     }
 
     /// Stops operating the host.
-    pub fn disconnect(&mut self) {}
+    pub fn disconnect(&mut self) {
+        if let Some(near) = &mut self.near {
+            near.wire.close();
+        }
+        if let Some(net) = &mut self.net
+            && let Some((_, handle)) = net.link.take()
+        {
+            handle.stop();
+        }
+        self.view = None;
+    }
 
     /// The link to the host, while there is one.
     pub fn link(&self) -> Option<&LinkView> {
-        None
+        self.view.as_ref()
     }
 
     /// The host's recent songs.
     pub fn songs(&self) -> &[SongRow] {
-        &[]
+        self.near.as_ref().map_or(&[], |n| n.songs.as_slice())
     }
 
     /// Asks the host to open a song of its recent list.
-    pub fn open_song(&mut self, _number: u32) -> Result<(), RemoteError> {
-        Err(RemoteError::Off)
+    pub fn open_song(&mut self, number: u32) -> Result<(), RemoteError> {
+        self.ask(xirius_remote::proto::ToHost::Open { number })
     }
 
     /// Asks the host to open a new song.
     pub fn new_song(&mut self) -> Result<(), RemoteError> {
-        Err(RemoteError::Off)
+        self.ask(xirius_remote::proto::ToHost::New)
+    }
+
+    fn ask(&mut self, ask: xirius_remote::proto::ToHost) -> Result<(), RemoteError> {
+        let near = self.near.as_mut().ok_or(RemoteError::Off)?;
+        near.asks.push(ask);
+        Ok(())
     }
 
     /// How far opening a song has come, while it opens.
     pub fn opening(&self) -> Option<Opening> {
-        None
+        self.near.as_ref().and_then(|n| n.opening)
     }
 
     /// What the host asks before it replaces its song.
     pub fn question(&self) -> Option<&Question> {
-        None
+        self.near.as_ref().and_then(|n| n.question.as_ref())
     }
 
     /// Answers [`Remote::question`].
-    pub fn answer(&mut self, _choice: crate::unsaved::Choice) {}
+    pub fn answer(&mut self, choice: crate::unsaved::Choice) {
+        use xirius_remote::proto::Answer;
+        let Some(near) = &mut self.near else {
+            return;
+        };
+        if near.question.take().is_some() {
+            near.asks.push(xirius_remote::proto::ToHost::Answer {
+                choice: match choice {
+                    crate::unsaved::Choice::Cancel => Answer::Cancel,
+                    crate::unsaved::Choice::Discard => Answer::Discard,
+                    crate::unsaved::Choice::Save => Answer::Save,
+                },
+            });
+        }
+    }
+
+    /// Whether a session is open, either way: the song moves on every [`STEP`].
+    pub(crate) fn active(&self) -> bool {
+        self.host.is_some() || self.near.is_some()
+    }
+
+    /// Whether another device operates this one: this screen takes no edits.
+    pub(crate) fn operated(&self) -> bool {
+        self.host.is_some()
+    }
+}
+
+impl crate::studio::Studio {
+    /// Starts remote control when the settings file turns it on (`remote.preview`, written by
+    /// hand): off, nothing is made (no key, no socket, no timer). True when on.
+    pub(crate) fn start_remote(&mut self) -> bool {
+        let (on, relay) = {
+            let settings = self
+                .song
+                .settings()
+                // design-lint: allow(ui-blocking-io) ARC-063: the settings in memory, read once as the window opens.
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            (
+                settings.prefs.bool(xirius_remote::net::PREF_PREVIEW),
+                settings.prefs.text(xirius_remote::net::PREF_RELAY),
+            )
+        };
+        if !on {
+            return false;
+        }
+        let started = xirius_remote::Settings::from_values(true, &relay)
+            .map_err(|e| e.to_string())
+            .and_then(|settings| {
+                let dir = xirius_remote::store::default_dir().map_err(|e| e.to_string())?;
+                net::Net::start(settings, xirius_remote::Store::new(dir), device_name())
+                    .map_err(|e| e.to_string())
+            });
+        match started {
+            Ok(net) => self.remote.net = Some(Box::new(net)),
+            Err(e) => self.remote.failed = Some(e),
+        }
+        true
+    }
+
+    /// What the network side has for the screen: the device started, a device registered, a
+    /// device connecting to operate this one, a code redeemed, the link to a host.
+    fn poll_net(&mut self, now: Instant) {
+        let Some(net) = self.remote.net.as_mut() else {
+            return;
+        };
+        if let Err(e) = net.poll_start() {
+            self.remote.failed = Some(e.to_string());
+            self.remote.net = None;
+            return;
+        }
+        let Some(device) = &net.device else {
+            return;
+        };
+        let mut sessions = Vec::new();
+        while let Some(event) = device.host().try_event() {
+            match event {
+                xirius_remote::HostEvent::Paired(peer) => self.remote.new_devices.push(row(&peer)),
+                xirius_remote::HostEvent::Session(session) => sessions.push(net.wire(session)),
+            }
+        }
+        if let Some(rx) = &net.pairing
+            && let Ok(paired) = rx.try_recv()
+        {
+            net.pairing = None;
+            self.remote.paired = Some(paired.map(|p| row(&p)).map_err(RemoteError::Pair));
+        }
+        let news = net.link.as_mut().map(|(key, handle)| {
+            (
+                *key,
+                handle.state(),
+                handle.retry_at(),
+                handle.try_session(),
+            )
+        });
+        let mut near_wire = None;
+        if let Some((key, state, retry_at, session)) = news {
+            near_wire = session.map(|s| net.wire(s));
+            let relayed = match (&near_wire, &self.remote.near) {
+                (Some(w), _) => w.relayed(),
+                (None, Some(n)) => n.wire.relayed(),
+                (None, None) => false,
+            };
+            let route = (state == LinkState::Ready).then_some(if relayed {
+                Route::Relay
+            } else {
+                Route::Direct
+            });
+            let dropped = self.remote.near.as_ref().map_or(0, |n| n.dropped);
+            self.remote.view = Some(LinkView {
+                host: DeviceId(key),
+                state,
+                retry_at,
+                route,
+                dropped,
+            });
+        }
+        if let Some(wire) = near_wire {
+            // Linked again: the host sends the whole song, and what was dropped stays counted.
+            let dropped = self.remote.near.as_ref().map_or(0, |n| n.dropped);
+            if self.remote.near.is_none() {
+                self.begin_operating(now);
+            }
+            let mut link = link::NearLink::new(Box::new(wire));
+            link.dropped = dropped;
+            self.remote.near = Some(link);
+        }
+        for wire in sessions {
+            if self.remote.host.is_some() || self.remote.near.is_some() {
+                // One session at a time; the gate already turns a second device away.
+                drop(wire);
+                continue;
+            }
+            let op = self.begin_operated(now);
+            self.remote.host = Some(link::HostLink::new(Box::new(wire), op, now));
+            self.remote.awake = Some(awake::Awake::hold());
+        }
+    }
+
+    /// Moves the song on while a session is open: from the timer every [`STEP`] (`drawn`
+    /// false), and from each frame drawn. The song moves on once in a step, whichever comes.
+    /// True when something changed for the screen.
+    pub(crate) fn remote_step(&mut self, now: Instant, drawn: bool) -> bool {
+        self.poll_net(now);
+        if !self.remote.active() {
+            return false;
+        }
+        let recent = self
+            .remote
+            .advanced_at
+            .is_some_and(|at| now.saturating_duration_since(at) < STEP / 2);
+        if !drawn && !recent {
+            self.advance();
+        }
+        self.remote.advanced_at = Some(now);
+        let mut changed = false;
+        if let Some(mut link) = self.remote.host.take() {
+            let ok = self.host_step(&mut link, now).is_ok();
+            let back = std::mem::take(&mut self.remote.take_back);
+            if back {
+                link.wire.send(
+                    wire::Frame::Op(xirius_remote::proto::encode(
+                        &xirius_remote::proto::ToNear::TakenBack,
+                    )),
+                    now,
+                );
+            }
+            if ok && !link.closed && !back {
+                self.remote.host = Some(link);
+            } else {
+                link.wire.close();
+                self.end_operated(link.op);
+                self.remote.awake = None;
+                changed = true;
+            }
+        }
+        if let Some(mut link) = self.remote.near.take() {
+            for ask in std::mem::take(&mut link.asks) {
+                link.wire
+                    .send(wire::Frame::Op(xirius_remote::proto::encode(&ask)), now);
+            }
+            let ok = self.near_step(&mut link, now).is_ok();
+            if !ok {
+                link.wire.close();
+            }
+            changed = true;
+            self.remote.near = Some(link);
+        }
+        changed
+    }
+}
+
+/// This device's name, shown on the devices it pairs with.
+fn device_name() -> String {
+    std::env::var("COMPUTERNAME")
+        .or_else(|_| std::env::var("HOSTNAME"))
+        .unwrap_or_else(|_| "Xirius".into())
 }

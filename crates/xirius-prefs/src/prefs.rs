@@ -54,6 +54,14 @@ pub const INPUT_QUANTIZE: &[&str] = &["1/4", "1/8", "1/16", "1/8T"];
 /// Settings an older file may still hold; they are read and dropped without a word.
 const REMOVED: &[&str] = &["edit.arrow.alternative-tool"];
 
+/// Settings that take effect only when written into the settings file by hand: the settings
+/// screen does not show them. Operating Xirius from another device is one while it is tried out
+/// (ARC-063): off unless the file says otherwise, and off it makes no key and opens no socket.
+pub const HIDDEN: &[Pref] = &[
+    p("remote.preview", Kind::Bool, "false"),
+    p("remote.relay", Kind::Text, ""),
+];
+
 pub const PREFS: &[Pref] = &[
     p("ui.theme", Kind::Choice(THEMES), "dark"),
     p("app.update.check", Kind::Bool, "true"),
@@ -158,7 +166,7 @@ pub const PREFS: &[Pref] = &[
 
 /// The definition of `key` (a family's for a name in it).
 pub fn schema(key: &str) -> Option<&'static Pref> {
-    PREFS.iter().find(|p| {
+    PREFS.iter().chain(HIDDEN).find(|p| {
         if p.key.ends_with('.') {
             key.len() > p.key.len() && key.starts_with(p.key)
         } else {
@@ -382,7 +390,7 @@ impl Prefs {
     pub fn to_toml(&self) -> String {
         let mut s = String::from("# prefs.toml（既定から変えた値）\n");
         let mut groups: Vec<&str> = Vec::new();
-        for p in PREFS {
+        for p in PREFS.iter().chain(HIDDEN) {
             let g = p.key.split('.').next().unwrap_or("");
             if !groups.contains(&g) {
                 groups.push(g);
@@ -411,7 +419,11 @@ impl Prefs {
                         .collect::<Vec<_>>()
                         .join(".")
                 };
-                let order = PREFS.iter().position(|x| x.key == sc.key).unwrap_or(0);
+                let order = PREFS
+                    .iter()
+                    .chain(HIDDEN)
+                    .position(|x| x.key == sc.key)
+                    .unwrap_or(0);
                 lines.push((order, format!("{key} = {}\n", tomlw::value(v))));
             }
             if lines.is_empty() {
