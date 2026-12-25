@@ -51,7 +51,7 @@ impl Studio {
     /// nothing to ask. When the draft is due, the first beat asks and a later one answers.
     pub(crate) fn draft_states_ready(&mut self, now: u64) -> bool {
         if self.draft_pull.is_none() {
-            if !self.song.session().autosave_due(now) || self.transport.host().is_none() {
+            if !self.song.autosave_due(now) || !self.transport.has_player() {
                 return true;
             }
             if self.knob_held() {

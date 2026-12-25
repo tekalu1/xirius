@@ -891,7 +891,7 @@ impl Studio {
             return;
         }
         self.close_wheel_group();
-        self.song.session_mut().begin_turn();
+        self.song.begin_turn();
         self.wheel_group = Some(WheelGroup {
             field: key,
             at: now,
@@ -902,7 +902,7 @@ impl Studio {
     /// Ends a turn of the wheel's undo step, so the next command is a step of its own.
     pub(crate) fn close_wheel_group(&mut self) {
         if self.wheel_group.as_ref().is_some_and(|g| g.open) {
-            self.song.session_mut().end_group();
+            self.song.end_group();
         }
         self.wheel_group = None;
     }

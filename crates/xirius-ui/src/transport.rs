@@ -205,6 +205,32 @@ pub struct Transport {
     /// The next player started a little at a time cannot begin, with this.
     #[cfg(test)]
     pub(crate) fail_start: Option<String>,
+    /// What the screen reads of the player, as of the last [`Transport::poll`].
+    readings: Readings,
+}
+
+/// What the screen reads of the player every frame, as one copy. [`Transport::poll`] takes it
+/// from the player (and [`Transport::read_params`] the plugins' steps), so the screen never
+/// reads the player itself; with no player it is empty.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Readings {
+    /// The player's sample rate.
+    pub rate: Option<u32>,
+    /// The recording reached where the punch range or its post-roll ends.
+    pub record_due: bool,
+    /// The tracks that make no sound, and why. Copied only when it changes.
+    pub unavailable: BTreeMap<TrackId, String>,
+    /// The switches and lists the running VST3 and CLAP plugins of the song tell (AUT-016),
+    /// by plugin: only those that have any.
+    pub params: BTreeMap<PluginId, Params>,
+}
+
+/// A plugin's switches and lists: each parameter's number of steps, and the names of all its
+/// parameters, read again only when the steps change.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Params {
+    pub steps: Vec<(u32, u32)>,
+    pub titles: Vec<(u32, String)>,
 }
 
 impl Transport {
@@ -254,6 +280,7 @@ impl Transport {
             start_failed: false,
             #[cfg(test)]
             fail_start: None,
+            readings: Readings::default(),
         }
     }
 
@@ -294,6 +321,7 @@ impl Transport {
             } else {
                 drop(player);
             }
+            self.read_player();
         }
     }
 
@@ -687,6 +715,7 @@ impl Transport {
                 dir,
                 threaded: false,
             });
+            self.read_player();
         }
         Ok(self.player.as_mut().expect("started above"))
     }
@@ -1111,16 +1140,6 @@ impl Transport {
         self.output_pair
     }
 
-    /// The player's session, while one runs.
-    pub fn host(&self) -> Option<&SessionHost> {
-        self.player.as_ref().map(|pl| &pl.host)
-    }
-
-    /// The player's session, while one runs (a recording finishes on it).
-    pub fn host_mut(&mut self) -> Option<&mut SessionHost> {
-        self.player.as_mut().map(|pl| &mut pl.host)
-    }
-
     /// Plays the test tone once, the left and then the right (UI-260), starting the output if
     /// it is not running. Gives how long it sounds, in seconds.
     pub fn test_tone(&mut self, p: &Project, dir: Option<PathBuf>) -> Result<f64, String> {
@@ -1184,6 +1203,7 @@ impl Transport {
                 send_click(&mut pl.host, p, true);
             }
         }
+        self.read_player();
     }
 
     /// Does a little more of the mix a change of the song began (ENG-065), and gives what the
@@ -1202,6 +1222,8 @@ impl Transport {
             said.extend(report.warnings);
         }
         let busy = pl.host.swap_pending() || pl.host.plugins().late_pending();
+        // A new mix may leave other tracks without sound.
+        self.read_player();
         (busy, said)
     }
 
@@ -1338,7 +1360,10 @@ impl Transport {
     /// `None` while the engine has not answered the last command yet.
     pub fn poll(&mut self) -> Option<Tick> {
         self.retired.retain(|retired| !retired.finished());
-        let pl = self.player.as_mut()?;
+        let Some(pl) = self.player.as_mut() else {
+            self.read_player();
+            return None;
+        };
         let st = pl.host.poll();
         for (strip, r) in pl.host.take_levels() {
             let held = self.levels.entry(strip).or_default();
@@ -1353,6 +1378,8 @@ impl Transport {
             *held = held.max(now);
         }
         let rate = pl.host.rate();
+        self.read_player();
+        let pl = self.player.as_mut().expect("polled above");
         if let Some(e) = self.expect {
             let answered = st.playing == e.playing
                 && e.frame
@@ -1380,6 +1407,186 @@ impl Transport {
     /// The loudest level of each strip since the last call.
     pub fn take_levels(&mut self) -> BTreeMap<Strip, MeterReading> {
         std::mem::take(&mut self.levels)
+    }
+
+    /// What the screen reads of the player, as of the last [`Transport::poll`].
+    pub fn readings(&self) -> &Readings {
+        &self.readings
+    }
+
+    /// Copies what the screen reads every frame from the player into [`Readings`] (empty when
+    /// there is none). The tracks that make no sound are copied only when they changed.
+    fn read_player(&mut self) {
+        let r = &mut self.readings;
+        let Some(pl) = &self.player else {
+            r.rate = None;
+            r.record_due = false;
+            r.unavailable.clear();
+            r.params.clear();
+            return;
+        };
+        r.rate = Some(pl.host.rate());
+        r.record_due = pl.host.record_due();
+        if *pl.host.unavailable_tracks() != r.unavailable {
+            r.unavailable = pl.host.unavailable_tracks().clone();
+        }
+    }
+
+    /// Copies the steps the running VST3 and CLAP plugins of `p` tell into [`Readings`]
+    /// (AUT-016): once a frame, the names of their parameters only when the steps changed.
+    pub fn read_params(&mut self, p: &Project) {
+        let Some(pl) = &self.player else {
+            self.readings.params.clear();
+            return;
+        };
+        let plugins = pl.host.plugins();
+        let had = &self.readings.params;
+        let mut now = Vec::new();
+        let mut same = true;
+        for t in p.tracks.values() {
+            for x in t.inserts.iter().filter(|x| x.builtin().is_none()) {
+                let steps = plugins.param_steps(x.id);
+                if steps.is_empty() {
+                    continue;
+                }
+                same &= had.get(&x.id).is_some_and(|had| had.steps == steps);
+                now.push((x.id, steps));
+            }
+        }
+        if same && now.len() == had.len() {
+            return;
+        }
+        self.readings.params = now
+            .into_iter()
+            .map(|(id, steps)| {
+                let titles = plugins.param_titles(id);
+                (id, Params { steps, titles })
+            })
+            .collect();
+    }
+
+    /// Takes in what the running recording lost so far (`record.status`), while one runs.
+    pub fn receive_loss(&mut self, p: &Project) {
+        let Some(pl) = &self.player else {
+            return;
+        };
+        let (_, data) = pl.host.record_status();
+        self.loss.receive(&data, p, pl.host.rate());
+    }
+
+    /// A player runs, so plugins, samples and stretched clips have somewhere to be.
+    pub fn has_player(&self) -> bool {
+        self.player.is_some()
+    }
+
+    /// The names of all `id`'s parameters, asked when a list of them is made.
+    pub fn param_titles(&self, id: PluginId) -> Vec<(u32, String)> {
+        self.player
+            .as_ref()
+            .map(|pl| pl.host.plugins().param_titles(id))
+            .unwrap_or_default()
+    }
+
+    /// The names the instrument plugin `id` gives its keys (EDT-134), asked while the piano
+    /// roll shows them.
+    pub fn note_names(&self, id: PluginId) -> Vec<(u8, String)> {
+        self.player
+            .as_ref()
+            .map(|pl| pl.host.plugins().note_names(id))
+            .unwrap_or_default()
+    }
+
+    /// The keys held down on the instrument plugin `id`, asked while its window is open.
+    pub fn pressed_keys(&self, id: PluginId) -> Vec<u8> {
+        self.player
+            .as_ref()
+            .map(|pl| pl.host.plugins().pressed_keys(id))
+            .unwrap_or_default()
+    }
+
+    /// The keys held down on the multi-timbral instrument of `track`, asked while its window
+    /// is open.
+    pub fn multi_pressed_keys(&self, track: TrackId) -> Vec<u8> {
+        self.player
+            .as_ref()
+            .map(|pl| pl.host.plugins().multi_pressed_keys(track))
+            .unwrap_or_default()
+    }
+
+    /// What the built-in device `id` shows of its sound (its reduction, its levels), asked
+    /// while its window or its strip shows it.
+    pub fn stock_probe(&self, id: PluginId) -> Option<Arc<xirius_engine::stock::Probe>> {
+        self.player.as_ref()?.host.plugins().stock_probe(id)
+    }
+
+    /// How the stretched sound of `clip` is coming along, asked for the clips the screen
+    /// shows; `None` without a player or when it has none.
+    pub fn clip_state(
+        &self,
+        clip: &xirius_core::model::Clip,
+    ) -> Option<xirius_session::processed::State> {
+        self.player.as_ref()?.host.clip_state(clip)
+    }
+
+    /// How the samples of the instrument plugin `id` (of one pad) load, asked while its window
+    /// is open.
+    pub fn sample_status(
+        &self,
+        id: PluginId,
+        pad: Option<usize>,
+    ) -> Option<xirius_session::host::SampleStatus<'_>> {
+        self.player.as_ref()?.host.sample_status(id, pad)
+    }
+
+    /// The name of the sample that would not load in place of `sample`, asked while the
+    /// instrument's window shows it.
+    pub fn failed_sample_name(
+        &self,
+        id: PluginId,
+        pad: Option<usize>,
+        index: usize,
+        sample: &str,
+    ) -> Option<Option<&str>> {
+        self.player
+            .as_ref()?
+            .host
+            .failed_sample_name(id, pad, index, sample)
+    }
+
+    /// The plugin host has answered for `id` (it opened it, failed to, or went down).
+    pub fn plugin_answered(&self, id: PluginId) -> bool {
+        self.player
+            .as_ref()
+            .is_some_and(|pl| pl.host.plugins().answered(id))
+    }
+
+    /// The plugin host reports `id` running: it processed sound, failed, or went down.
+    pub fn plugin_reported(&self, id: PluginId) -> bool {
+        self.player.as_ref().is_some_and(|pl| {
+            pl.host.plugins().reports().iter().any(|r| {
+                r.id == id
+                    && (r.status.wet_blocks + r.status.dry_blocks > 0
+                        || r.status.error.is_some()
+                        || r.status.crashed)
+            })
+        })
+    }
+}
+
+/// The work only the computer that holds the song does: saving and taking in the plugins'
+/// states, starting their windows and ARA editors, restarting their hosts, the processor
+/// load. The screen reaches the player's session only here, and each place that does is
+/// counted in `design-lint.toml`; anything the screen only reads goes through
+/// [`Transport::readings`] or the functions above instead.
+impl Transport {
+    /// The player's session, while one runs.
+    pub fn host(&self) -> Option<&SessionHost> {
+        self.player.as_ref().map(|pl| &pl.host)
+    }
+
+    /// The player's session, while one runs (a recording finishes on it).
+    pub fn host_mut(&mut self) -> Option<&mut SessionHost> {
+        self.player.as_mut().map(|pl| &mut pl.host)
     }
 }
 
@@ -1426,9 +1633,7 @@ impl Drop for Transport {
 
 impl Studio {
     pub(crate) fn sound_unavailable(&self, track: TrackId) -> bool {
-        self.transport
-            .host()
-            .is_some_and(|h| h.unavailable_tracks().contains_key(&track))
+        self.transport.readings().unavailable.contains_key(&track)
     }
     // ---------------------------------------------------------- the buttons
 
@@ -1908,19 +2113,32 @@ impl Studio {
     /// while something moves (the playhead or a meter), so the screen asks
     /// for the next frame.
     pub fn tick(&mut self) -> bool {
+        let Some(moving) = self.advance() else {
+            return true;
+        };
+        let shown = self.tick_view();
+        moving || shown
+    }
+
+    /// Moves the song on: what was read from disk, the song opening and saving, the player's
+    /// position, levels and recording, the plugins and the jobs that ended. It needs neither
+    /// the window nor anything a frame being drawn holds, so it can run while nothing is
+    /// drawn. True while something moves; `None` while the song opens or saves or its sound
+    /// is being prepared, when the frames keep coming and the screen's own ticking waits.
+    pub fn advance(&mut self) -> Option<bool> {
         let view = self.poll_view();
         let opened = self.poll_opening();
         if self.opening.is_some() {
-            return true;
+            return None;
         }
         let saved = self.poll_saving();
         if self.saving.is_some() {
             self.poll_saving_transport();
-            return true;
+            return None;
         }
         if self.sound_preparing() {
             self.poll_preparing();
-            return true;
+            return None;
         }
         // What was said while the player started is over once it started (or gave up).
         if self.error.as_deref() == Some(PREPARING) {
@@ -1928,7 +2146,7 @@ impl Studio {
         }
         let continued = self.poll_macro();
         if self.saving.is_some() || self.opening.is_some() {
-            return true;
+            return None;
         }
         self.poll_finished_take();
         self.transport.park(self.playhead);
@@ -1937,15 +2155,12 @@ impl Studio {
             self.playhead = at;
         }
         // The song played to where the punch range or its post-roll ends: the take is over.
-        if self.transport.recording && self.transport.host().is_some_and(|h| h.record_due()) {
+        if self.transport.recording && self.transport.readings().record_due {
             self.finish_take();
         }
-        if self.transport.recording
-            && let Some(host) = self.transport.host()
-        {
-            let rate = host.rate();
-            let (_, data) = host.record_status();
-            self.transport.loss.receive(&data, &self.project(), rate);
+        if self.transport.recording {
+            let p = self.project();
+            self.transport.receive_loss(&p);
         }
         self.auto_settle();
         self.sync_param_steps();
@@ -1975,6 +2190,36 @@ impl Studio {
             | self.poll_probes()
             | self.poll_presets()
             | self.poll_chain_presets();
+        // The sound devices and the MIDI assignments follow the settings.
+        self.poll_io();
+        Some(
+            continued
+                || view
+                || saved
+                || opened
+                || self.save_mark() == crate::keep::SaveMark::Saving
+                || self.transport.playing
+                || midi
+                || meters
+                || inputs
+                || scan
+                || loading
+                || audition
+                || export
+                || job
+                || plugins
+                || editors
+                || inserts
+                || ai
+                || said
+                || device,
+        )
+    }
+
+    /// What only the screen's look follows, once a frame after [`Studio::advance`]: notices
+    /// and toasts that time out, the record button's shake, the settings' and the start
+    /// screen's own state, the update check. True while something on screen moves.
+    fn tick_view(&mut self) -> bool {
         self.expire_notice();
         let shaking = self
             .record_shake
@@ -1983,36 +2228,11 @@ impl Studio {
             self.record_shake = None;
         }
         let toast = self.expire_toast() | self.expire_gain_tip() | self.gain_tip.is_some();
-        let settings = self.settings_tick();
+        let settings = self.settings_step();
         let rig = self.rig_tick();
         let home = self.home_tick();
         let update = self.poll_update();
-        continued
-            || view
-            || saved
-            || opened
-            || self.save_mark() == crate::keep::SaveMark::Saving
-            || self.transport.playing
-            || midi
-            || meters
-            || inputs
-            || scan
-            || loading
-            || audition
-            || export
-            || job
-            || toast
-            || plugins
-            || editors
-            || inserts
-            || ai
-            || settings
-            || said
-            || shaking
-            || device
-            || rig
-            || home
-            || update
+        toast || settings || shaking || rig || home || update
     }
 
     /// Keeps the sound device in hand: when it stopped by itself (another program took it, it
@@ -2207,6 +2427,66 @@ mod tests {
             std::thread::sleep(Duration::from_millis(16));
         }
         false
+    }
+
+    /// What the screen reads of the player is the player's own: its rate, whether the take is
+    /// due, the tracks that make no sound; and nothing once the player is gone.
+    #[test]
+    fn the_readings_are_what_the_player_says() {
+        let mut s = studio(paced());
+        assert_eq!(*s.transport.readings(), Readings::default());
+        assert!(s.transport_key("space"));
+        assert!(until(&mut s, |s| s.playhead > 200), "{}", s.playhead);
+        let host = s.transport.host().expect("a player plays");
+        let r = s.transport.readings();
+        assert_eq!(r.rate, Some(host.rate()));
+        assert_eq!(r.record_due, host.record_due());
+        assert_eq!(&r.unavailable, host.unavailable_tracks());
+        for t in s.project().tracks.keys() {
+            assert_eq!(
+                s.sound_unavailable(*t),
+                host.unavailable_tracks().contains_key(t)
+            );
+        }
+        s.transport.reset();
+        assert!(!s.transport.has_player());
+        assert_eq!(*s.transport.readings(), Readings::default());
+    }
+
+    /// The song moves on with nothing drawn: the playhead follows the player and a job that
+    /// ends goes into the song through [`Studio::advance`] alone, as a timer would call it.
+    #[test]
+    fn advance_moves_the_playhead_and_ends_a_job_with_nothing_drawn() {
+        let _tmp = crate::shot::TestTemp::new();
+        let mut s = studio(paced());
+        let tracks = s.project().tracks.len();
+        let vocal = s
+            .project()
+            .tracks
+            .values()
+            .find(|t| t.name == "Vocal")
+            .map(|t| t.id.to_string())
+            .expect("the sample has a Vocal track");
+        let to = i64::from(s.project().ppq) * 4 * 2;
+        let args = json!({ "from": 0, "to": to, "tracks": [vocal], "tail": 0 });
+        assert!(s.job_start("range.bounce", args), "{:?}", s.error);
+        let start = s.playhead;
+        assert!(s.transport_key("space"));
+        let t = Instant::now();
+        while (s.playhead <= start + 200 || s.job.is_some())
+            && t.elapsed() < Duration::from_secs(60)
+        {
+            s.advance();
+            std::thread::sleep(Duration::from_millis(16));
+        }
+        assert!(s.playhead > start + 200, "{}", s.playhead);
+        assert!(s.job.is_none(), "{:?}", s.error);
+        assert_eq!(
+            s.project().tracks.len(),
+            tracks + 1,
+            "{:?}",
+            s.toast_shown()
+        );
     }
 
     #[test]

@@ -51,7 +51,7 @@ impl Studio {
     /// The item `name` of the list was used and its plugin `id` is on its way in. Built-in
     /// items load at once; with no player there is nothing to wait for.
     pub(crate) fn begin_loading(&mut self, name: &str, format: &str, id: PluginId) {
-        if format == "builtin" || self.transport.host().is_none() {
+        if format == "builtin" || !self.transport.has_player() {
             return;
         }
         self.browser.loading = Some(Loading {
@@ -70,14 +70,7 @@ impl Studio {
         let now = now_ms();
         self.browser.spin = self.spin();
         let l = self.browser.loading.clone().expect("checked above");
-        let reported = self.transport.host().is_some_and(|h| {
-            h.plugins().reports().iter().any(|r| {
-                r.id == l.id
-                    && (r.status.wet_blocks + r.status.dry_blocks > 0
-                        || r.status.error.is_some()
-                        || r.status.crashed)
-            })
-        });
+        let reported = self.transport.plugin_reported(l.id);
         if reported || now.saturating_sub(l.since) > GIVE_UP_MS {
             self.browser.loading = None;
         }
@@ -135,9 +128,7 @@ impl Studio {
         if let Some(fake) = &self.mixer.fake_load {
             return fake.loaded.contains(&id);
         }
-        self.transport
-            .host()
-            .is_some_and(|h| h.plugins().answered(id))
+        self.transport.plugin_answered(id)
     }
 
     /// Open each ready window once, dropping requests whose instance or host has gone.
@@ -150,7 +141,7 @@ impl Studio {
                 .tracks
                 .get(&w.track)
                 .is_some_and(|x| x.inserts.iter().any(|p| p.id == w.id));
-            if !here || (self.transport.start_failed && self.transport.host().is_none()) {
+            if !here || (self.transport.start_failed && !self.transport.has_player()) {
                 continue;
             }
             #[cfg(test)]
@@ -158,7 +149,7 @@ impl Studio {
             #[cfg(not(test))]
             let fake_host = false;
             let retry_without_host =
-                self.transport.host().is_none() && !self.transport.preparing() && !fake_host;
+                !self.transport.has_player() && !self.transport.preparing() && !fake_host;
             active = true;
             if !retry_without_host && self.loads_apart() && !self.has_loaded(w.id) {
                 self.mixer.open_later.push(w);

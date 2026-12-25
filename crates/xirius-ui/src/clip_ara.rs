@@ -218,7 +218,7 @@ impl Studio {
     fn ara_without_host(&self) -> bool {
         let t = &self.transport;
         self.ara.fake.is_none()
-            && t.host().is_none()
+            && !t.has_player()
             && !t.preparing()
             && (t.mode == OutputMode::None || t.down.is_some() || t.start_failed)
     }

@@ -8,6 +8,12 @@
 //! [[exempt]]
 //! crate = "xirius-ui"
 //! reason = "…"
+//!
+//! # 画面が再生機の中身に触ってよい、曲を持つ PC だけの仕事（owner-reads）。数はぴったり。
+//! [[host_only]]
+//! file = "crates/xirius-ui/src/saving.rs"
+//! count = 3
+//! reason = "…"
 //! ```
 
 use std::fs;
@@ -25,6 +31,8 @@ pub struct Config {
     pub include_tests: bool,
     #[serde(default)]
     pub exempt: Vec<Exempt>,
+    #[serde(default)]
+    pub host_only: Vec<HostOnly>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -32,6 +40,16 @@ pub struct Config {
 pub struct Exempt {
     #[serde(rename = "crate")]
     pub krate: String,
+    pub reason: String,
+}
+
+/// 画面のファイルのうち、再生機の中身（`host()`・`host_mut()`）に触ってよい所と、その数。
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HostOnly {
+    /// ワークスペースの根からのパス（`/` で区切る）。
+    pub file: String,
+    pub count: usize,
     pub reason: String,
 }
 
@@ -45,6 +63,7 @@ impl Default for Config {
             design_crates: default_design_crates(),
             include_tests: false,
             exempt: Vec::new(),
+            host_only: Vec::new(),
         }
     }
 }
@@ -55,6 +74,14 @@ impl Config {
         for e in &config.exempt {
             if e.reason.trim().is_empty() {
                 return Err(format!("exempt の `{}` に理由が無い", e.krate));
+            }
+        }
+        for h in &config.host_only {
+            if h.reason.trim().is_empty() {
+                return Err(format!("host_only の `{}` に理由が無い", h.file));
+            }
+            if h.count == 0 {
+                return Err(format!("host_only の `{}` の数が 0（消す）", h.file));
             }
         }
         Ok(config)

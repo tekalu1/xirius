@@ -150,8 +150,7 @@ impl Studio {
             self.other.heard = Some(self.other.heard.map_or(t, |h| h.max(t)));
         }
         if self.other.loaded.is_some()
-            && (!self.toast_is(Answer::UndoReload)
-                || self.other.loaded != Some(self.song.session().cursor()))
+            && (!self.toast_is(Answer::UndoReload) || self.other.loaded != Some(self.song.cursor()))
         {
             // Undone, or another edit came after it: the toast's button would take back
             // something else.
@@ -196,7 +195,7 @@ impl Studio {
         if [&self.other.refused, &self.other.asked].contains(&&Some(hash.clone())) {
             return false;
         }
-        if self.song.session().is_dirty() {
+        if self.song.is_dirty() {
             self.other.asked = Some(hash);
             self.toast = Some(Toast {
                 info: true,

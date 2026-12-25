@@ -87,14 +87,14 @@ impl Studio {
         &self,
         track: &xirius_core::model::Track,
     ) -> std::collections::BTreeMap<u8, String> {
-        let Some(host) = self.transport.host() else {
+        if !self.transport.has_player() {
             return Default::default();
-        };
+        }
         track
             .inserts
             .iter()
             .filter(|x| x.kind == xirius_core::model::PluginKind::Instrument && !x.deactivated)
-            .map(|x| host.plugins().note_names(x.id))
+            .map(|x| self.transport.note_names(x.id))
             .find(|names| !names.is_empty())
             .unwrap_or_default()
             .into_iter()
@@ -116,7 +116,7 @@ impl Studio {
         };
         if let Some(track) = &track
             && track.kind == xirius_core::model::TrackKind::Instrument
-            && self.transport.host().is_none()
+            && !self.transport.has_player()
             && !self.transport.is_windowed()
             && !self.sound_preparing()
             && self.roll.host_for != Some(track.id)
@@ -276,7 +276,7 @@ impl Studio {
         // macro the macro's group already holds them.
         let together = out.edits.len() > 1 && !self.macro_stepping;
         if together {
-            self.song.session_mut().begin_group();
+            self.song.begin_group();
         }
         for edit in out.edits {
             let args = if edit.command == "note.quantize" {
@@ -320,7 +320,7 @@ impl Studio {
             }
         }
         if together {
-            self.song.session_mut().end_group();
+            self.song.end_group();
         }
         if let Some(ctx) = self.roll_ctx(g) {
             self.roll.sync(&ctx);

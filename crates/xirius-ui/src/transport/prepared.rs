@@ -533,6 +533,7 @@ impl Transport {
         if let Some(result) = start.job.poll() {
             let result = result.map(|mut ready| {
                 self.player = ready.player.take();
+                self.read_player();
                 self.driver_notice = ready.notice.take();
                 self.down = None;
             });

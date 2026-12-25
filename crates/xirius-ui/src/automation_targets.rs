@@ -179,45 +179,36 @@ impl Studio {
     /// for the session to put the lanes it edits on their steps as it does a built-in
     /// device's. Once a frame: the titles are read again only when a plugin's steps change.
     pub(crate) fn sync_param_steps(&mut self) {
-        let Some(host) = self.transport.host() else {
+        if !self.transport.has_player() {
             return;
-        };
-        let p = self.project();
-        let known = &self.song.session().state.param_steps;
-        let mut now = Vec::new();
-        let mut same = true;
-        for t in p.tracks.values() {
-            for x in t.inserts.iter().filter(|x| x.builtin().is_none()) {
-                let steps = host.plugins().param_steps(x.id);
-                if steps.is_empty() {
-                    continue;
-                }
-                let had = known.list(x.id);
-                same &= had.len() == steps.len()
-                    && had
-                        .iter()
-                        .zip(&steps)
-                        .all(|(a, b)| a.0 == b.0 && a.2 == b.1);
-                now.push((x.id, steps));
-            }
         }
-        let count = now.iter().map(|(id, _)| id).collect::<HashSet<_>>().len();
-        if same && count == known.plugins() {
+        let p = self.project();
+        self.transport.read_params(&p);
+        let now = &self.transport.readings().params;
+        let known = &self.song.session().state.param_steps;
+        let same = now.iter().all(|(id, x)| {
+            let had = known.list(*id);
+            had.len() == x.steps.len()
+                && had
+                    .iter()
+                    .zip(&x.steps)
+                    .all(|(a, b)| a.0 == b.0 && a.2 == b.1)
+        });
+        if same && now.len() == known.plugins() {
             return;
         }
         let map = now
-            .into_iter()
-            .map(|(id, steps)| {
-                let titles = host.plugins().param_titles(id);
+            .iter()
+            .map(|(id, x)| {
                 let title = |n: u32| {
-                    titles
+                    x.titles
                         .iter()
-                        .find(|(x, _)| *x == n)
+                        .find(|(t, _)| *t == n)
                         .map(|(_, t)| t.clone())
                         .unwrap_or_default()
                 };
-                let list = steps.into_iter().map(|(n, v)| (n, title(n), v)).collect();
-                (id, list)
+                let list = x.steps.iter().map(|&(n, v)| (n, title(n), v)).collect();
+                (*id, list)
             })
             .collect();
         self.song.session_mut().state.param_steps = ParamSteps::new(map);
@@ -238,11 +229,7 @@ impl Studio {
             .inserts
             .iter()
             .flat_map(|x| {
-                let mut list = self
-                    .transport
-                    .host()
-                    .map(|h| h.plugins().param_titles(x.id))
-                    .unwrap_or_default();
+                let mut list = self.transport.param_titles(x.id);
                 if list.is_empty()
                     && let Some(e) = self.mixer.editors.iter().find(|e| e.id == x.id)
                 {
