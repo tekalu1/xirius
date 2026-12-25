@@ -296,6 +296,15 @@ impl Host {
         self.ctx.shared.lock().allowed.clone()
     }
 
+    /// The device operating this one now, while one is connected.
+    pub fn operator(&self) -> Option<Peer> {
+        let st = self.ctx.shared.lock();
+        match &st.active {
+            Some((key, w)) if alive(w) => st.allowed.get(key).cloned(),
+            _ => None,
+        }
+    }
+
     pub fn counts(&self) -> GateCounts {
         let s = &self.ctx.shared;
         GateCounts {
@@ -384,6 +393,11 @@ impl Host {
     /// The next pairing or session. `None` once the device is closed. Cancel-safe.
     pub async fn next_event(&self) -> Option<HostEvent> {
         self.events.lock().await.recv().await
+    }
+
+    /// The next event if one is waiting, without waiting (for a screen's timer).
+    pub fn try_event(&self) -> Option<HostEvent> {
+        self.events.try_lock().ok()?.try_recv().ok()
     }
 
     /// Stops accepting for good, before the endpoint is closed. Open links are left to the

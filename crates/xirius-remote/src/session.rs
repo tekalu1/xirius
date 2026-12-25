@@ -121,6 +121,15 @@ impl Link {
             .map_err(|_| LinkError::Closed)
     }
 
+    /// Whether the path used now goes through the relay server.
+    pub fn relayed(&self) -> bool {
+        self.conn
+            .paths()
+            .iter()
+            .find(|p| p.is_selected())
+            .is_some_and(|p| p.is_relay())
+    }
+
     /// The largest datagram the path takes now, if datagrams are possible.
     pub fn max_datagram_size(&self) -> Option<usize> {
         self.conn.max_datagram_size()

@@ -113,6 +113,20 @@ impl Guest {
         lock(&self.inner.hosts).clone()
     }
 
+    /// Takes a host off the list. `false` if it was not on it.
+    pub fn forget(&self, host: &PublicKey) -> Result<bool, LinkError> {
+        let mut hosts = lock(&self.inner.hosts);
+        let before = hosts.clone();
+        if !hosts.remove(host) {
+            return Ok(false);
+        }
+        if let Err(e) = self.inner.store.save_hosts(&hosts) {
+            *hosts = before;
+            return Err(e.into());
+        }
+        Ok(true)
+    }
+
     /// Adds a direct address to try for a host (same network, tests).
     pub fn add_direct_address(&self, host: PublicKey, addr: SocketAddr) {
         let mut direct = lock(&self.inner.direct);
@@ -177,9 +191,18 @@ impl Guest {
         let (state_tx, state_rx) = watch::channel(LinkState::Connecting);
         let (session_tx, session_rx) = mpsc::channel(1);
         let (stop_tx, stop_rx) = watch::channel(false);
-        tokio::spawn(run(self.inner.clone(), host, state_tx, session_tx, stop_rx));
+        let (retry_tx, retry_rx) = watch::channel(None);
+        tokio::spawn(run(
+            self.inner.clone(),
+            host,
+            state_tx,
+            retry_tx,
+            session_tx,
+            stop_rx,
+        ));
         LinkHandle {
             state: state_rx,
+            retry: retry_rx,
             sessions: session_rx,
             stop: stop_tx,
         }
@@ -287,6 +310,7 @@ impl Attempt {
 #[derive(Debug)]
 pub struct LinkHandle {
     state: watch::Receiver<LinkState>,
+    retry: watch::Receiver<Option<std::time::Instant>>,
     sessions: mpsc::Receiver<Session>,
     stop: watch::Sender<bool>,
 }
@@ -295,6 +319,11 @@ impl LinkHandle {
     /// The state now.
     pub fn state(&self) -> LinkState {
         self.state.borrow().clone()
+    }
+
+    /// When the next attempt starts, while [`LinkState::Reconnecting`] waits for it.
+    pub fn retry_at(&self) -> Option<std::time::Instant> {
+        *self.retry.borrow()
     }
 
     /// The state, to wait on changes.
@@ -306,6 +335,11 @@ impl LinkHandle {
     /// stopped trying.
     pub async fn next_session(&mut self) -> Option<Session> {
         self.sessions.recv().await
+    }
+
+    /// The next session if one is waiting, without waiting (for a screen's timer).
+    pub fn try_session(&mut self) -> Option<Session> {
+        self.sessions.try_recv().ok()
     }
 
     /// Stops trying and closes the link.
@@ -328,6 +362,7 @@ async fn run(
     inner: Arc<Inner>,
     host: PublicKey,
     state: watch::Sender<LinkState>,
+    retry: watch::Sender<Option<std::time::Instant>>,
     sessions: mpsc::Sender<Session>,
     mut stop: watch::Receiver<bool>,
 ) {
@@ -392,10 +427,12 @@ async fn run(
         }
         attempt += 1;
         state.send_replace(LinkState::Reconnecting { attempt });
+        retry.send_replace(Some(std::time::Instant::now() + delay));
         tokio::select! {
             _ = tokio::time::sleep(delay) => {}
             _ = stopped(&mut stop) => break LinkState::Offline(OfflineReason::Stopped),
         }
+        retry.send_replace(None);
         delay = (delay * 2).min(inner.options.retry_max);
     };
     state.send_replace(end);

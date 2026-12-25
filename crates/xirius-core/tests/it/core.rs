@@ -317,8 +317,10 @@ struct Rig {
 }
 
 impl Rig {
-    fn new(s: Session) -> Rig {
-        let copy = Session::from_project(s.project().clone());
+    fn new(mut s: Session) -> Rig {
+        let mut copy = Session::from_project(s.project().clone());
+        s.add_extension(Box::new(Leaning(true)));
+        copy.add_extension(Box::new(Leaning(false)));
         Rig {
             s,
             covered: BTreeSet::new(),
@@ -363,11 +365,38 @@ impl Rig {
                 .far(|s| s.run_value(name, args.clone(), &RunOptions::human()))
                 .unwrap_or_else(|e| panic!("{name} {args}: {e:?}"));
         }
-        let raw = args.as_object().cloned().unwrap_or_default();
+        let mut raw = args.as_object().cloned().unwrap_or_default();
+        // Each side has its own selection and the edit reads the copy's: the ids it names are
+        // selected on the copy and left out, while the song's PC has every track selected.
+        let ids = picked(&def, &mut raw);
+        if let Some(ids) = &ids {
+            self.copy
+                .run_value("select.set", json!({ "ids": ids }), &RunOptions::human())
+                .unwrap_or_else(|e| panic!("select on the copy for {name} {args}: {e:?}"));
+        }
+        let tracks: Vec<String> = self
+            .s
+            .project()
+            .tracks
+            .keys()
+            .map(ToString::to_string)
+            .collect();
+        if !tracks.is_empty() {
+            self.s
+                .run_value("select.set", json!({ "ids": tracks }), &RunOptions::human())
+                .unwrap();
+        }
         let filled = self
             .copy
             .filled_args(name, &raw)
             .unwrap_or_else(|e| panic!("fill {name} {args}: {e:?}"));
+        if let Some(ids) = ids {
+            assert_eq!(
+                filled.get("ids"),
+                Some(&ids),
+                "{name} {args}: the copy's selection"
+            );
+        }
         let opts = RunOptions::human().filled();
         let here = self
             .copy
@@ -477,8 +506,69 @@ impl Rig {
         assert_eq!(hash(&s), start.content_hash(), "{at}: undo after a reopen");
         s.jump(cursor).unwrap();
         assert_eq!(hash(&s), saved.content_hash(), "{at}: redo after a reopen");
+        s.add_extension(Box::new(Leaning(true)));
         self.s = s;
         self.same(at);
+    }
+}
+
+/// The `ids` an edit names, taken out of `raw` for the selection to give them.
+fn picked(
+    def: &xirius_core::CommandDef,
+    raw: &mut serde_json::Map<String, Value>,
+) -> Option<Value> {
+    use xirius_core::command::{ArgType, Handler};
+    let takes = matches!(def.handler, Handler::Edit(_))
+        && def
+            .args
+            .iter()
+            .any(|a| a.name == "ids" && matches!(a.ty, ArgType::Ids(_)));
+    match raw.get("ids") {
+        Some(Value::Array(ids)) if takes && !ids.is_empty() => raw.remove("ids"),
+        _ => None,
+    }
+}
+
+/// The edit settings of one PC, filled into what an edit leaves out as the preferences are:
+/// the song's PC leans one way and the copy the other, and the song ends the same as the
+/// copy's settings make it.
+struct Leaning(bool);
+
+impl xirius_core::Extension for Leaning {
+    fn answers(&self, _name: &str) -> bool {
+        false
+    }
+
+    fn run(
+        &mut self,
+        _cx: &xirius_core::ExtContext<'_>,
+        def: &xirius_core::CommandDef,
+        _args: &xirius_core::Args,
+        _dry: bool,
+    ) -> Result<xirius_core::command::Output, CmdError> {
+        unreachable!("{} is not answered here", def.name)
+    }
+
+    fn fill_args(
+        &mut self,
+        def: &xirius_core::CommandDef,
+        raw: &mut serde_json::Map<String, Value>,
+    ) -> Result<(), CmdError> {
+        use xirius_core::command::ArgType;
+        let on = self.0;
+        for a in &def.args {
+            if raw.get(a.name).is_some_and(|v| !v.is_null()) {
+                continue;
+            }
+            let value = match (a.name, &a.ty) {
+                ("ripple" | "no-overlap", ArgType::Bool) => json!(on),
+                ("automation", _) => json!(if on { "stay" } else { "follow" }),
+                ("overlap", ArgType::Choice(_)) => json!(if on { "trim" } else { "allow" }),
+                _ => continue,
+            };
+            raw.insert(a.name.into(), value);
+        }
+        Ok(())
     }
 }
 

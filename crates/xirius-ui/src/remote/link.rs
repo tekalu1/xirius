@@ -1,0 +1,373 @@
+//! Each side's step over a [`Wire`]: what arrived is taken, the side moves on, and what it
+//! has to say is sent. A frame that is not one of the protocol's closes the session.
+
+use std::collections::VecDeque;
+use std::sync::{Arc, mpsc};
+use std::time::Instant;
+
+use xirius_core::delta::SongDelta;
+use xirius_core::model::Project;
+use xirius_remote::proto::{self, Bulk, Heard, Malformed, ToHost, ToNear};
+use xirius_session::remote_audio::receive::{MAX_MS, RELAY_MAX_MS};
+
+use super::host::{Operated, Outgoing};
+use super::wire::{Event, Frame, Wire};
+use super::{Opening, Question, SongRow};
+use crate::studio::Studio;
+
+/// The host's end of a session.
+pub(crate) struct HostLink {
+    pub(crate) wire: Box<dyn Wire>,
+    pub(crate) op: Operated,
+    pub(crate) closed: bool,
+    /// When the other side last said anything.
+    pub(crate) heard_at: Instant,
+}
+
+impl HostLink {
+    pub(crate) fn new(wire: Box<dyn Wire>, op: Operated, now: Instant) -> HostLink {
+        HostLink {
+            wire,
+            op,
+            closed: false,
+            heard_at: now,
+        }
+    }
+}
+
+impl Studio {
+    /// One step of the host's side. `Err` when the other side said something that is not
+    /// the protocol's: the caller closes the session.
+    pub(crate) fn host_step(&mut self, link: &mut HostLink, now: Instant) -> Result<(), Malformed> {
+        link.op.set_relayed(link.wire.relayed());
+        // design-lint: allow(ui-blocking-io) ARC-063: takes what the wire's threads queued, without waiting.
+        while let Some(event) = link.wire.recv(now) {
+            link.heard_at = now;
+            match event {
+                Event::Closed => {
+                    link.closed = true;
+                    break;
+                }
+                Event::Frame(Frame::Op(body)) => link.op.ask(proto::decode::<ToHost>(&body)?),
+                Event::Frame(Frame::Latest(body)) => link.op.hear(proto::decode::<Heard>(&body)?),
+                Event::Frame(Frame::Bulk(_) | Frame::Datagram(_)) => return Err(Malformed),
+            }
+        }
+        if now.saturating_duration_since(link.heard_at) > proto::GONE_AFTER {
+            // Gone without a word: the song comes back here as when it says goodbye.
+            link.closed = true;
+            return Ok(());
+        }
+        self.operated_step(&mut link.op, now);
+        for out in link.op.take_out() {
+            let frame = match out {
+                Outgoing::Op(m) => Frame::Op(proto::encode(&m)),
+                Outgoing::Bulk(b) => Frame::Bulk(proto::encode(&b)),
+                Outgoing::Encoded(b) => Frame::Bulk(b),
+                Outgoing::Datagram(d) => Frame::Datagram(d),
+            };
+            link.wire.send(frame, now);
+        }
+        Ok(())
+    }
+}
+
+/// The near side's end of a session.
+pub(crate) struct NearLink {
+    pub(crate) wire: Box<dyn Wire>,
+    /// This side's fingerprint being worked out off the screen's thread.
+    check: Option<mpsc::Receiver<(u64, String)>>,
+    pub(crate) songs: Vec<SongRow>,
+    pub(crate) opening: Option<Opening>,
+    pub(crate) question: Option<Question>,
+    /// Edits dropped: the link was lost before they were answered, or the host's change came
+    /// first.
+    pub(crate) dropped: usize,
+    pub(crate) closed: bool,
+    /// What the screen asked of the host (open a song, an answer), not sent yet.
+    pub(crate) asks: Vec<ToHost>,
+    /// The whole song the operation stream waits for, what came on it since, and a whole song
+    /// that came before the operation stream said it: the bulk streams have no order.
+    awaiting: Option<u64>,
+    held: VecDeque<ToNear>,
+    early: Option<(u64, Bulk)>,
+    /// When this side last said anything.
+    said_at: Option<Instant>,
+}
+
+impl NearLink {
+    pub(crate) fn new(wire: Box<dyn Wire>) -> NearLink {
+        NearLink {
+            wire,
+            check: None,
+            songs: Vec::new(),
+            opening: None,
+            question: None,
+            dropped: 0,
+            closed: false,
+            asks: vec![ToHost::Songs],
+            awaiting: None,
+            held: VecDeque::new(),
+            early: None,
+            said_at: None,
+        }
+    }
+}
+
+impl Studio {
+    /// This device starts showing the host's song: it arrives whole first, and edits wait
+    /// for it.
+    pub(crate) fn begin_operating(&mut self, now: Instant) {
+        let song = crate::song::Song::empty_after(&self.song);
+        self.song = song;
+        self.song.show_remote(now);
+        self.transport.far = Some(Box::default());
+        self.after_edit();
+    }
+
+    /// One step of the near side. `Err` as for [`Studio::host_step`].
+    pub(crate) fn near_step(&mut self, link: &mut NearLink, now: Instant) -> Result<(), Malformed> {
+        let max_ms = if link.wire.relayed() {
+            RELAY_MAX_MS
+        } else {
+            MAX_MS
+        };
+        // design-lint: allow(ui-blocking-io) ARC-063: takes what the wire's threads queued, without waiting.
+        while let Some(event) = link.wire.recv(now) {
+            match event {
+                Event::Closed => {
+                    link.closed = true;
+                    self.near_lost(link);
+                    break;
+                }
+                Event::Frame(Frame::Op(body)) => {
+                    self.near_op(link, proto::decode::<ToNear>(&body)?, now);
+                }
+                Event::Frame(Frame::Bulk(body)) => {
+                    self.near_bulk_in(link, proto::decode::<Bulk>(&body)?, now);
+                }
+                Event::Frame(Frame::Datagram(d)) => {
+                    let (kind, rest) = d.split_first().ok_or(Malformed)?;
+                    if proto::Datagram::of(*kind) == Some(proto::Datagram::Sound) {
+                        let mode = self.transport.mode;
+                        if let Some(far) = &mut self.transport.far {
+                            far.sound(rest, mode, max_ms);
+                        }
+                    }
+                }
+                Event::Frame(Frame::Latest(_)) => return Err(Malformed),
+            }
+        }
+        self.near_send(link, now);
+        Ok(())
+    }
+
+    /// A message of the operation stream, in its order with the whole songs.
+    fn near_op(&mut self, link: &mut NearLink, message: ToNear, now: Instant) {
+        if link.awaiting.is_some() {
+            link.held.push_back(message);
+            return;
+        }
+        if let ToNear::Whole { serial } = message {
+            match link.early.take() {
+                Some((s, song)) if s == serial => self.near_bulk(link, song, now),
+                early => {
+                    link.early = early;
+                    link.awaiting = Some(serial);
+                }
+            }
+            return;
+        }
+        self.near_told(link, message, now);
+    }
+
+    fn near_bulk_in(&mut self, link: &mut NearLink, bulk: Bulk, now: Instant) {
+        let Bulk::Song { serial, .. } = &bulk else {
+            self.near_bulk(link, bulk, now);
+            return;
+        };
+        if link.awaiting != Some(*serial) {
+            link.early = Some((*serial, bulk));
+            return;
+        }
+        link.awaiting = None;
+        self.near_bulk(link, bulk, now);
+        while link.awaiting.is_none()
+            && let Some(message) = link.held.pop_front()
+        {
+            self.near_op(link, message, now);
+        }
+    }
+
+    fn near_lost(&mut self, link: &mut NearLink) {
+        if let Some((shadow, session)) = self.song.shadow_mut() {
+            link.dropped += shadow.lose_link(session);
+        }
+        self.transport.playing = false;
+        self.after_edit();
+    }
+
+    fn near_told(&mut self, link: &mut NearLink, message: ToNear, now: Instant) {
+        match message {
+            m @ (ToNear::Done { .. } | ToNear::Retry { .. } | ToNear::Changed { .. }) => {
+                if let ToNear::Done { result: Err(e), .. } = &m {
+                    self.error = Some(e.message.clone());
+                }
+                let Some((shadow, session)) = self.song.shadow_mut() else {
+                    return;
+                };
+                let taken = shadow.take(session, m, now);
+                link.dropped += shadow.take_dropped();
+                if taken.is_err() {
+                    // The copy went its own way: the host sends the song whole.
+                    link.wire
+                        .send(Frame::Op(proto::encode(&ToHost::Resend)), now);
+                }
+                self.after_edit();
+            }
+            ToNear::Playing(playing) => {
+                self.transport.playing = playing.playing;
+                self.transport.looping = playing.looping;
+                self.transport.metronome = playing.metronome;
+                if let Some(far) = &mut self.transport.far {
+                    far.tell(playing);
+                }
+            }
+            ToNear::Songs { songs } => {
+                link.songs = songs
+                    .into_iter()
+                    .map(|s| SongRow {
+                        number: s.number,
+                        name: s.name,
+                        saved: s.saved,
+                    })
+                    .collect();
+            }
+            ToNear::Opening { stage } => {
+                link.opening = match stage {
+                    proto::Stage::Opening => Some(Opening::Asked),
+                    proto::Stage::Sending { bytes } => Some(Opening::Song {
+                        received: 0,
+                        total: bytes,
+                    }),
+                    proto::Stage::Extras { bytes } => Some(Opening::Extras {
+                        received: 0,
+                        total: bytes,
+                    }),
+                    proto::Stage::Done | proto::Stage::Failed => None,
+                };
+            }
+            ToNear::Question { name, new_song } => {
+                link.question = Some(Question::Unsaved { name, new_song });
+            }
+            ToNear::Refused { reason } => self.error = Some(reason),
+            ToNear::TakenBack => {
+                link.closed = true;
+                self.near_lost(link);
+            }
+            ToNear::Whole { .. } => {}
+        }
+    }
+
+    fn near_bulk(&mut self, link: &mut NearLink, bulk: Bulk, now: Instant) {
+        let Some((shadow, session)) = self.song.shadow_mut() else {
+            return;
+        };
+        let taken = match bulk {
+            Bulk::Song {
+                seen, song, head, ..
+            } => shadow
+                .whole(&song)
+                .and_then(|p| shadow.take_song(session, p, seen, head, now)),
+            Bulk::Texts { texts } => shadow.add_texts(session, texts),
+            Bulk::Peaks { .. } => Ok(()),
+        };
+        if !shadow.waits() && matches!(link.opening, Some(Opening::Extras { .. })) {
+            link.opening = None;
+        }
+        if let Err(e) = taken {
+            self.error = Some(e.message);
+        }
+        self.after_edit();
+    }
+
+    fn near_send(&mut self, link: &mut NearLink, now: Instant) {
+        let mut out: Vec<Frame> = Vec::new();
+        if let Some((shadow, _)) = self.song.shadow_mut() {
+            out.extend(
+                shadow
+                    .take_outbox()
+                    .into_iter()
+                    .map(|m| Frame::Op(proto::encode(&m))),
+            );
+            link.dropped += shadow.take_dropped();
+        }
+        let project = self.project();
+        let heard = self.song.shadow().map(|s| (s.seen(), s.base().clone()));
+        if let Some(far) = &mut self.transport.far {
+            out.extend(
+                far.take_outbox()
+                    .into_iter()
+                    .map(|p| Frame::Op(proto::encode(&ToHost::Play(p)))),
+            );
+            if let Some(song) = far.take_heard()
+                && let Some((seen, base)) = &heard
+                && *song != *project
+                && let Ok(delta) = SongDelta::between(base, &song)
+            {
+                out.push(Frame::Latest(proto::encode(&Heard { seen: *seen, delta })));
+            }
+            match far.pump(&project) {
+                Some(at) => self.playhead = at,
+                None if !self.transport.playing || far.stats().is_none() => {
+                    self.playhead = far.told().at;
+                }
+                None => {}
+            }
+        }
+        self.near_check(link, now, &mut out);
+        let quiet = link
+            .said_at
+            .is_none_or(|at| now.saturating_duration_since(at) >= proto::HERE_EVERY);
+        if out.is_empty() && quiet && !link.closed {
+            out.push(Frame::Op(proto::encode(&ToHost::Here)));
+        }
+        if !out.is_empty() {
+            link.said_at = Some(now);
+        }
+        for frame in out {
+            link.wire.send(frame, now);
+        }
+    }
+
+    /// After a quiet second, the fingerprint of the confirmed song goes to the host.
+    fn near_check(&mut self, link: &mut NearLink, now: Instant, out: &mut Vec<Frame>) {
+        if let Some(rx) = &link.check {
+            match rx.try_recv() {
+                Ok((seen, hash)) => {
+                    link.check = None;
+                    out.push(Frame::Op(proto::encode(&ToHost::Check { seen, hash })));
+                }
+                Err(mpsc::TryRecvError::Empty) => return,
+                Err(mpsc::TryRecvError::Disconnected) => link.check = None,
+            }
+        }
+        let due = self
+            .song
+            .shadow_mut()
+            .and_then(|(shadow, _)| shadow.check_due(now));
+        if let Some((seen, base)) = due {
+            link.check = Some(fingerprint(seen, base));
+        }
+    }
+}
+
+/// The song's fingerprint, worked out on a thread of its own: it takes as long as the song is
+/// large.
+fn fingerprint(seen: u64, song: Arc<Project>) -> mpsc::Receiver<(u64, String)> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send((seen, song.content_hash()));
+    });
+    rx
+}
