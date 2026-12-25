@@ -376,6 +376,35 @@ fn a_meter_shows_when_its_moment_is_heard_and_falls_when_the_song_stops() {
 }
 
 #[test]
+fn a_list_read_again_behind_its_answer_shows_no_loading_line() {
+    let mut p = Pair::new();
+    let clock = |p: &Pair| crate::wait::script_time(Some(p.now));
+    clock(&p);
+    assert_eq!(p.query("version.list", Value::Null), Answer::Waiting);
+    assert!(crate::wait::view().line, "the first ask shows the line");
+    p.until(|p| {
+        clock(p);
+        p.query("version.list", Value::Null) != Answer::Waiting
+    });
+    assert!(!crate::wait::view().line);
+    // Old: asked again while the last answer shows, with no line.
+    p.now += Duration::from_secs(3);
+    clock(&p);
+    assert!(matches!(
+        p.query("version.list", Value::Null),
+        Answer::Ready(_)
+    ));
+    assert_eq!(p.near.remote.far.lists_asked(), 1, "asked again");
+    assert!(!crate::wait::view().line, "read again behind the answer");
+    p.until(|p| {
+        clock(p);
+        p.near.remote.far.lists_asked() == 0
+    });
+    assert!(!crate::wait::view().line);
+    crate::wait::script_time(None);
+}
+
+#[test]
 fn the_history_the_versions_and_the_presets_come_from_the_host_without_its_paths() {
     use crate::popup::PopupKind;
     use crate::studio::Rect;

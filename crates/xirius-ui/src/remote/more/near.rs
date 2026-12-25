@@ -58,8 +58,9 @@ struct List {
     key: String,
     name: String,
     args: Map<String, Value>,
-    /// The ask on the way: its id, when, and the waiting job the screen shows.
-    flight: Option<(u64, Instant, crate::wait::Id)>,
+    /// The ask on the way: its id, when, and the waiting job the screen shows (none while
+    /// an earlier answer shows).
+    flight: Option<(u64, Instant, Option<crate::wait::Id>)>,
     answer: Option<Result<Value, String>>,
     /// When the answer came, and the host's history position it was asked at.
     at: Option<Instant>,
@@ -138,7 +139,7 @@ impl Far {
             }
         }
         for list in self.lists.drain(..) {
-            if let Some((_, _, id)) = list.flight {
+            if let Some((_, _, Some(id))) = list.flight {
                 crate::wait::end(id);
             }
         }
@@ -183,6 +184,12 @@ impl Far {
     #[cfg(test)]
     pub(crate) fn peaks_asked(&self) -> usize {
         self.peaks_asked
+    }
+
+    /// Lists asked for and not answered yet.
+    #[cfg(test)]
+    pub(crate) fn lists_asked(&self) -> usize {
+        self.lists.iter().filter(|l| l.flight.is_some()).count()
     }
 }
 
@@ -289,14 +296,14 @@ impl Studio {
             _ => Map::new(),
         };
         let key = format!("{name} {}", Value::Object(args.clone()));
-        let now = Instant::now();
+        let now = crate::wait::now();
         let far = &mut self.remote.far;
         let at = match far.lists.iter().position(|l| l.key == key) {
             Some(at) => at,
             None => {
                 if far.lists.len() >= LISTS
                     && let Some(old) = (0..far.lists.len()).min_by_key(|i| far.lists[*i].read_at)
-                    && let Some((_, _, id)) = far.lists.remove(old).flight
+                    && let Some((_, _, Some(id))) = far.lists.remove(old).flight
                 {
                     crate::wait::end(id);
                 }
@@ -324,12 +331,17 @@ impl Studio {
             .flight
             .is_some_and(|(_, t, _)| now.saturating_duration_since(t) >= RETRY);
         if (old && list.flight.is_none()) || lost {
-            if let Some((_, _, id)) = list.flight.take() {
+            if let Some((_, _, Some(id))) = list.flight.take() {
                 crate::wait::end(id);
             }
             far.next_id += 1;
             let id = far.next_id;
-            list.flight = Some((id, now, crate::wait::begin(crate::wait::Kind::Line, ASKING)));
+            // Asked again with an answer showing: it is read again behind it, with no line.
+            let wait = list
+                .answer
+                .is_none()
+                .then(|| crate::wait::begin(crate::wait::Kind::Line, ASKING));
+            list.flight = Some((id, now, wait));
             list.cursor = cursor;
             far.out.push(Ask::Query {
                 id,
@@ -462,7 +474,7 @@ impl Studio {
                 else {
                     return;
                 };
-                if let Some((_, _, wait)) = list.flight.take() {
+                if let Some((_, _, Some(wait))) = list.flight.take() {
                     crate::wait::end(wait);
                 }
                 let result = result.map_err(|e| e.message);
