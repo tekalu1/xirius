@@ -87,6 +87,7 @@ mod rack_layers_sound;
 mod rack_sound;
 mod record;
 mod relocate;
+mod remote_marks;
 mod sample_folder;
 mod session;
 mod streaming;

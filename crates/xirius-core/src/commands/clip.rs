@@ -35,7 +35,8 @@ pub(super) fn defs() -> Vec<CommandDef> {
                         "file",
                         "オーディオファイル（曲のフォルダーからの相対パスまたは絶対パス）",
                     )
-                    .req(),
+                    .req()
+                    .path(),
                 ],
             ]
             .concat(),

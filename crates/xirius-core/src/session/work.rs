@@ -813,7 +813,7 @@ impl Session {
         };
         let opts = RunOptions {
             author: d.author,
-            dry_run: false,
+            ..RunOptions::default()
         };
         let r = self.run_inner(&d.command, &raw, &opts, true)?;
         self.after_run(&d.command, &raw, &opts, &r);
@@ -997,7 +997,7 @@ impl Session {
             };
             let author = RunOptions {
                 author: decision.author,
-                dry_run: false,
+                ..RunOptions::default()
             };
             self.prepare_open_inner(&decision.command, &raw, &author, true)
         })();

@@ -68,4 +68,6 @@ pub enum Response {
     Hello(Hello),
     Result(Box<crate::session::RunResult>),
     Error(CmdError),
+    /// How the song changed where it is, for the copy on another PC to follow (ARC-060).
+    Song(Box<crate::delta::SongDelta>),
 }

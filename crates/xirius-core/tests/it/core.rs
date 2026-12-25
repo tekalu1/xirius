@@ -6,7 +6,8 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use serde_json::{Value, json};
-use xirius_core::command::Author;
+use xirius_core::command::{Author, Remote};
+use xirius_core::delta::SongDelta;
 use xirius_core::error::ErrorCode;
 use xirius_core::model::{PluginIsolation, Project};
 use xirius_core::session::{AiPermission, RunOptions, RunResult, Session};
@@ -309,16 +310,27 @@ struct Rig {
     /// drops old states from memory and reads them from its files, so they are not the
     /// song before a save.
     made: BTreeMap<u64, (String, Project)>,
+    /// The song's copy on another PC (ARC-060), `s` being the PC the song is on: an edit is
+    /// asked here, filled here and run on both; anything else runs on `s` and comes here as
+    /// a [`SongDelta`]. After each, the two songs are the same.
+    copy: Session,
 }
 
 impl Rig {
+    fn new(s: Session) -> Rig {
+        let copy = Session::from_project(s.project().clone());
+        Rig {
+            s,
+            covered: BTreeSet::new(),
+            made: BTreeMap::new(),
+            copy,
+        }
+    }
+
     fn step(&mut self, name: &str, args: Value) -> RunResult {
         let before = hash(&self.s);
         let steps = self.s.steps().len();
-        let r = self
-            .s
-            .run_value(name, args.clone(), &RunOptions::human())
-            .unwrap_or_else(|e| panic!("{name} {args}: {e:?}"));
+        let r = self.remote_run(name, &args);
         self.s
             .project()
             .validate_deep()
@@ -340,6 +352,65 @@ impl Rig {
             (name.to_string(), self.s.project().clone()),
         );
         r
+    }
+
+    /// Runs `name` as a person on the copy would: an edit with the arguments the copy filled,
+    /// there and on `s`; anything else on `s` only, the copy following.
+    fn remote_run(&mut self, name: &str, args: &Value) -> RunResult {
+        let def = self.s.registry().get(name).expect("a command").clone();
+        if def.remote() != Some(Remote::Both) {
+            return self
+                .far(|s| s.run_value(name, args.clone(), &RunOptions::human()))
+                .unwrap_or_else(|e| panic!("{name} {args}: {e:?}"));
+        }
+        let raw = args.as_object().cloned().unwrap_or_default();
+        let filled = self
+            .copy
+            .filled_args(name, &raw)
+            .unwrap_or_else(|e| panic!("fill {name} {args}: {e:?}"));
+        let opts = RunOptions::human().filled();
+        let here = self
+            .copy
+            .run(name, &filled, &opts)
+            .unwrap_or_else(|e| panic!("copy: {name} {args}: {e:?}"));
+        let before = self.s.project().clone();
+        let r = self
+            .s
+            .run(name, &filled, &opts)
+            .unwrap_or_else(|e| panic!("{name} {args}: {e:?}"));
+        assert_eq!(
+            here.step.is_some(),
+            r.step.is_some(),
+            "{name}: a step on both"
+        );
+        self.same(&format!("{name} {args}"));
+        // What the song's PC would send instead makes the same song.
+        let delta = SongDelta::between(&before, self.s.project()).unwrap();
+        let applied = delta.apply(&before).unwrap();
+        assert!(
+            applied == *self.s.project(),
+            "{name} {args}: the delta makes another song at {:?}",
+            differences(&json!(applied), &json!(self.s.project()))
+        );
+        r
+    }
+
+    /// Runs `f` on the song's PC; the copy takes the change as a delta.
+    fn far<T>(&mut self, f: impl FnOnce(&mut Session) -> T) -> T {
+        let before = self.s.project().clone();
+        let out = f(&mut self.s);
+        let delta = SongDelta::between(&before, self.s.project()).unwrap();
+        self.copy.follow(&delta).unwrap();
+        self.same("a change on the song's PC");
+        out
+    }
+
+    fn same(&self, at: &str) {
+        assert!(
+            self.copy.project() == self.s.project(),
+            "{at}: the copy differs at {:?}",
+            differences(&json!(self.copy.project()), &json!(self.s.project()))
+        );
     }
 
     fn dry(&mut self, name: &str, args: Value) -> RunResult {
@@ -407,6 +478,7 @@ impl Rig {
         s.jump(cursor).unwrap();
         assert_eq!(hash(&s), saved.content_hash(), "{at}: redo after a reopen");
         self.s = s;
+        self.same(at);
     }
 }
 
@@ -439,11 +511,7 @@ fn differences(a: &Value, b: &Value) -> Vec<String> {
 #[test]
 fn every_history_command_undoes_and_redoes() {
     let (_saved_tmp, saved) = temp_dir("all-commands");
-    let mut rig = Rig {
-        s: Session::new("all"),
-        covered: BTreeSet::new(),
-        made: BTreeMap::new(),
-    };
+    let mut rig = Rig::new(Session::new("all"));
     let start = hash(&rig.s);
     let empty = ("(the start)".to_string(), rig.s.project().clone());
     rig.made.insert(rig.s.cursor(), empty);
@@ -952,11 +1020,7 @@ fn every_history_command_undoes_and_redoes() {
     );
     // cut, copy, paste (CTX-028): what a copy takes is the session's, outside the history
     let steps = rig.s.steps().len();
-    run(
-        &mut rig.s,
-        "edit.copy",
-        json!({"clip": clip, "lane": "cc1"}),
-    );
+    rig.remote_run("edit.copy", &json!({"clip": clip, "lane": "cc1"}));
     assert_eq!(rig.s.steps().len(), steps);
     rig.step("edit.paste", json!({"clip": clip, "at": 960}));
     rig.step("edit.duplicate", json!({"ids": [notes[1]]}));
@@ -1141,7 +1205,7 @@ fn every_history_command_undoes_and_redoes() {
 
     // Saved half way, dropped and opened again: the rest of the run is on the reopened song.
     let (_half_tmp, half) = temp_dir("half-way");
-    rig.s.save_as(&half).unwrap();
+    rig.far(|s| s.save_as(&half)).unwrap();
     rig.reopen(&half, "half way");
 
     // song settings
@@ -1216,9 +1280,7 @@ fn every_history_command_undoes_and_redoes() {
     rig.step("loop.duplicate", json!({}));
     rig.step("range.time.insert", json!({"start": 960, "length": 960}));
     rig.step("range.time.delete", json!({"start": 960, "end": 1920}));
-    rig.s
-        .run_value("section.copy", json!({"id": sec}), &RunOptions::human())
-        .unwrap();
+    rig.remote_run("section.copy", &json!({"id": sec}));
     let pasted = id_of(&rig.step("section.paste", json!({"at": 0})));
     rig.step("section.cut", json!({"id": pasted}));
     rig.step("section.delete", json!({"id": sec}));
@@ -1254,8 +1316,8 @@ fn every_history_command_undoes_and_redoes() {
     );
 
     // versions are history steps too
-    rig.s.save_as(&saved).unwrap();
-    let v = rig.s.save_version("before restore").unwrap();
+    rig.far(|s| s.save_as(&saved)).unwrap();
+    let v = rig.far(|s| s.save_version("before restore")).unwrap();
     rig.step("track.add.audio", json!({"name": "After"}));
     rig.step("version.restore", json!({"id": v.id}));
 
@@ -1277,19 +1339,19 @@ fn every_history_command_undoes_and_redoes() {
     // And the whole run unwinds to the empty song and replays forward.
     let end = hash(&rig.s);
     let steps = rig.s.steps().len() as u64;
-    rig.s.undo(steps).unwrap();
+    rig.far(|s| s.undo(steps)).unwrap();
     assert_eq!(hash(&rig.s), start);
-    rig.s.redo(steps).unwrap();
+    rig.far(|s| s.redo(steps)).unwrap();
     assert_eq!(hash(&rig.s), end);
     // Jump anywhere.
     let mid = rig.s.first_step() + steps / 2;
-    rig.s.jump(mid).unwrap();
+    rig.far(|s| s.jump(mid)).unwrap();
     assert_eq!(rig.s.cursor(), mid);
-    rig.s.jump(rig.s.last_step()).unwrap();
+    rig.far(|s| s.jump(s.last_step())).unwrap();
     assert_eq!(hash(&rig.s), end);
 
     // Saved at the end, dropped and opened again.
-    rig.s.save().unwrap();
+    rig.far(|s| s.save()).unwrap();
     rig.reopen(&saved, "at the end");
 }
 
@@ -1328,11 +1390,7 @@ fn a_command_that_changes_nothing_makes_no_step() {
 
 #[test]
 fn dry_run_reports_changes_without_editing() {
-    let mut rig = Rig {
-        s: Session::new("dry"),
-        covered: BTreeSet::new(),
-        made: BTreeMap::new(),
-    };
+    let mut rig = Rig::new(Session::new("dry"));
     let t = id_of(&rig.step("track.add.instrument", json!({})));
     let c = id_of(&rig.step("clip.add.midi", json!({"track": t, "at": 0})));
     for i in 0..3 {

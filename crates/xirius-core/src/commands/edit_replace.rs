@@ -7,7 +7,7 @@ pub(super) fn defs() -> Vec<CommandDef> {
         "クリップの素材を差し替えます",
         vec![
             ArgDef::id("id", IdKind::Clip, "クリップ").req(),
-            ArgDef::text("file", "素材のファイル").req(),
+            ArgDef::text("file", "素材のファイル").req().path(),
         ],
         |p, _, a| {
             let id: ClipId = a.id("id")?;
