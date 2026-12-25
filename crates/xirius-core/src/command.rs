@@ -97,6 +97,11 @@ pub struct ArgDef {
     /// Given only by name (`--overlap trim`): the CLI's bare words never fill it, so a word
     /// too many stays a usage error.
     pub named_only: bool,
+    /// A file or folder on the disk of the PC the song is on, written into the song (a clip's
+    /// file, a sample, the media folder). From another PC only a file the song already names
+    /// is taken ([`crate::commands::remote::check_incoming`], ARC-060). In a list of objects,
+    /// their `file`, `path`, `from` and `to` members.
+    pub path: bool,
 }
 
 impl ArgDef {
@@ -112,6 +117,7 @@ impl ArgDef {
             clamp: false,
             aliases: &[],
             named_only: false,
+            path: false,
         }
     }
     pub fn text(name: &'static str, help: &'static str) -> ArgDef {
@@ -161,6 +167,11 @@ impl ArgDef {
     /// Only by name: see [`ArgDef::named_only`].
     pub fn named(mut self) -> ArgDef {
         self.named_only = true;
+        self
+    }
+    /// A path on the song's PC: see [`ArgDef::path`].
+    pub fn path(mut self) -> ArgDef {
+        self.path = true;
         self
     }
     pub fn req(mut self) -> ArgDef {
@@ -297,6 +308,21 @@ pub enum Handler {
     Session,
 }
 
+/// Where a command runs when the song is on another PC (ARC-060). The host checks it again
+/// for every command that comes in: what the guest decided is never trusted.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Remote {
+    /// Only where it is asked: a look, the screen, the preferences of that PC.
+    Near,
+    /// On the copy and, with the same filled arguments, on the host.
+    Both,
+    /// Only on the host; the guest waits for the answer.
+    Far,
+    /// Refused.
+    Never,
+}
+
 #[derive(Clone)]
 pub struct CommandDef {
     pub name: &'static str,
@@ -316,6 +342,19 @@ impl CommandDef {
     pub fn screen_only(mut self) -> CommandDef {
         self.screen_only = true;
         self
+    }
+
+    /// Where it runs with the song on another PC: the mark of
+    /// [`crate::commands::remote::MARKS`], else what the handler implies (an edit runs on
+    /// both sides, a look and the screen near). A `Session` command without a mark has none
+    /// and is refused.
+    pub fn remote(&self) -> Option<Remote> {
+        crate::commands::remote::mark(self.name).or(match self.handler {
+            Handler::Edit(_) => Some(Remote::Both),
+            Handler::Read(_) => Some(Remote::Near),
+            Handler::Session if self.screen_only => Some(Remote::Near),
+            Handler::Session => None,
+        })
     }
 
     /// The short name a menu or the palette shows (「ノートをクオンタイズ」);

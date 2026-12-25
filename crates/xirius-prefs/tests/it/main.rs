@@ -8,4 +8,5 @@
 mod default_keys;
 mod macros;
 mod mvp;
+mod remote;
 mod session;

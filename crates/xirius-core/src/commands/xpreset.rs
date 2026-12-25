@@ -158,7 +158,7 @@ pub(super) fn defs() -> Vec<CommandDef> {
         session(
             "preset.load",
             "プリセットをトラックの機器に読み込みます（1 回の取り消しで戻せます）",
-            vec![track(), preset(), of(), device(), at(), replace()],
+            vec![track(), preset().path(), of(), device(), at(), replace()],
             Risk::Write,
             false,
         ),

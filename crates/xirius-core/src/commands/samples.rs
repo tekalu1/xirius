@@ -74,8 +74,9 @@ pub(super) fn defs() -> Vec<CommandDef> {
                 ArgDef::text(
                     "file",
                     "音声ファイル（絶対パスまたは曲のフォルダーからの相対パス）",
-                ),
-                ArgDef::objects("files", "まとめて足すファイル [{file}]"),
+                )
+                .path(),
+                ArgDef::objects("files", "まとめて足すファイル [{file}]").path(),
                 ArgDef::text(
                     "pad",
                     "ドラムキットで置き始めるパッド（A1〜H16。そこから順に置き、ファイルのあるパッドは置き換え、H16 を越えた分は入れない。省略時は A1 から空いたパッド）",
@@ -101,7 +102,8 @@ pub(super) fn defs() -> Vec<CommandDef> {
                     "file",
                     "音声ファイル（絶対パスまたは曲のフォルダーからの相対パス）",
                 )
-                .req(),
+                .req()
+                .path(),
             ],
             set_file,
         ),

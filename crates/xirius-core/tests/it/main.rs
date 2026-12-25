@@ -66,6 +66,7 @@ mod range_edit;
 mod range_lane;
 mod recovery;
 mod reload;
+mod remote;
 mod ripple;
 mod roll_view;
 mod sample_files;
