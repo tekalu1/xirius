@@ -69,12 +69,14 @@ pub(crate) fn pair_with(one_way: Duration, slower: Duration) -> (TestWire, TestW
             inn: b.clone(),
             one_way,
             slower,
+            heard: Rc::default(),
         },
         TestWire {
             out: b,
             inn: a,
             one_way,
             slower,
+            heard: Rc::default(),
         },
     )
 }
@@ -85,6 +87,15 @@ pub(crate) struct TestWire {
     inn: Rc<RefCell<Lane>>,
     one_way: Duration,
     slower: Duration,
+    /// A copy of every datagram this end received, for the test to look at.
+    heard: Rc<RefCell<Vec<Vec<u8>>>>,
+}
+
+#[cfg(test)]
+impl TestWire {
+    pub(crate) fn heard(&self) -> Rc<RefCell<Vec<Vec<u8>>>> {
+        self.heard.clone()
+    }
 }
 
 #[cfg(test)]
@@ -110,7 +121,11 @@ impl Wire for TestWire {
         let mut inn = self.inn.borrow_mut();
         // Each stream's frames are due in their order; a slower bulk lets the others pass.
         if let Some(i) = inn.frames.iter().position(|(at, _)| *at <= now) {
-            return inn.frames.remove(i).map(|(_, f)| Event::Frame(f));
+            let frame = inn.frames.remove(i).map(|(_, f)| f);
+            if let Some(Frame::Datagram(d)) = &frame {
+                self.heard.borrow_mut().push(d.clone());
+            }
+            return frame.map(Event::Frame);
         }
         match inn.frames.front() {
             Some(_) => None,

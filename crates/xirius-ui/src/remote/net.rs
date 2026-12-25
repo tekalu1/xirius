@@ -88,6 +88,13 @@ impl Net {
         self.link = Some((host, handle));
     }
 
+    /// Runs `f` where the link's tasks may be started (a pairing code's timer, a revocation's
+    /// closing).
+    pub(crate) fn within<T>(&self, f: impl FnOnce() -> T) -> T {
+        let _guard = self.rt.enter();
+        f()
+    }
+
     /// A session's streams for the screen's thread.
     pub(crate) fn wire(&self, session: Session) -> NetWire {
         NetWire::start(&self.rt, session)

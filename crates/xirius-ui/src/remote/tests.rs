@@ -29,7 +29,16 @@ impl Pair {
     }
 
     /// Links over `wires`, `first` done on the host as the session opens.
-    fn start((h, n): (wire::TestWire, wire::TestWire), first: impl FnOnce(&mut Studio)) -> Pair {
+    fn start(wires: (wire::TestWire, wire::TestWire), first: impl FnOnce(&mut Studio)) -> Pair {
+        Pair::start_heard(wires, first).0
+    }
+
+    /// As [`Pair::start`], with what the near side's end receives of the sound.
+    fn start_heard(
+        (h, n): (wire::TestWire, wire::TestWire),
+        first: impl FnOnce(&mut Studio),
+    ) -> (Pair, std::rc::Rc<std::cell::RefCell<Vec<Vec<u8>>>>) {
+        let heard = n.heard();
         let now = Instant::now();
         let mut host = Studio::sample();
         let mut near = Studio::sample();
@@ -40,7 +49,7 @@ impl Pair {
         near.remote.near = Some(NearLink::new(Box::new(n)));
         let mut pair = Pair { host, near, now };
         pair.until(|p| p.near.song.shadow().is_some_and(|s| !s.is_offline()));
-        pair
+        (pair, heard)
     }
 
     /// One step of both, the clock moved by one timer's step.
@@ -61,8 +70,9 @@ impl Pair {
         panic!("not done in a minute of steps");
     }
 
-    /// Steps until `done` where the sound decides (the player runs in real time): each step
-    /// waits a millisecond, for at most a minute.
+    /// Steps until `done` where the host's player decides (it starts, plays and stops in real
+    /// time, and the host takes no edit while it starts): each step waits a millisecond, for
+    /// at most a minute.
     fn until_heard(&mut self, mut done: impl FnMut(&mut Pair) -> bool) {
         let end = Instant::now() + Duration::from_secs(60);
         while Instant::now() < end {
@@ -225,16 +235,17 @@ fn the_host_moves_on_with_nothing_drawn() {
     let mut p = Pair::new();
     let start = p.host.playhead;
     p.near.toggle_play();
-    // Only the timer's steps: no frame is drawn on either side.
-    p.until(|p| p.host.transport.playing);
+    // Only the timer's steps: no frame is drawn on either side. The host's player starts and
+    // stops in its own time.
+    p.until_heard(|p| p.host.transport.playing);
     p.until_heard(|p| p.host.playhead > start + 960);
     p.near
         .song
         .run("track.add.audio", json!({"name": "Late"}))
         .unwrap();
-    p.until(|p| track_named(&p.host, "Late").is_some());
+    p.until_heard(|p| track_named(&p.host, "Late").is_some());
     p.near.toggle_play();
-    p.until(|p| !p.host.transport.playing);
+    p.until_heard(|p| !p.host.transport.playing);
 }
 
 #[test]
@@ -275,4 +286,164 @@ fn a_whole_song_that_arrives_after_what_followed_it_is_taken_first() {
         p.near.project().markers.len(),
         p.host.project().markers.len()
     );
+}
+
+#[test]
+fn the_host_s_sound_reaches_the_near_side_where_the_host_plays_and_is_not_silent() {
+    use xirius_session::output::OutputMode;
+    use xirius_session::remote_audio::Packet;
+    let (mut p, heard) = Pair::start_heard(wire::pair(ROUND_TRIP / 2), |_| {});
+    // Silent outputs on both sides: no speaker in a test. The host opens no device of its own.
+    p.near.transport.mode = OutputMode::Silent { paced: true };
+    assert_eq!(p.host.transport.mode, OutputMode::Silent { paced: true });
+    p.near.toggle_play();
+    p.until_heard(|p| {
+        p.near
+            .transport
+            .far
+            .as_ref()
+            .and_then(|f| f.stats())
+            .is_some_and(|s| s.received > 100)
+    });
+    let packets = heard.borrow().clone();
+    let mut audible = 0;
+    let mut positions = Vec::new();
+    for d in &packets {
+        assert_eq!(d[0], proto::Datagram::Sound as u8);
+        let packet = Packet::parse(&d[1..]).expect("a packet of the sound");
+        if !packet.audio.is_empty() {
+            audible += 1;
+        }
+        if let Some(mark) = packet.marks.first()
+            && mark.stamp.playing
+        {
+            positions.push(mark.stamp.song_position);
+        }
+    }
+    assert!(
+        audible > 25,
+        "the song sounds: {audible} of {} packets",
+        packets.len()
+    );
+    assert!(
+        positions.windows(2).all(|w| w[0] <= w[1]),
+        "in the song's order"
+    );
+    // The near side's playhead is where the sound leaving its output was on the host: behind
+    // the host by the way and the buffer, under a second.
+    p.until_heard(|p| p.near.playhead > 0 && p.near.transport.playing);
+    let rate = f64::from(p.host.transport.readings().rate.unwrap());
+    let map = xirius_core::tempo::TempoMap::from_project(&p.host.project());
+    let behind = map.seconds_at(p.host.playhead) - map.seconds_at(p.near.playhead);
+    assert!(
+        (-0.05..1.0).contains(&behind),
+        "the near side plays {behind:.3} s behind the host ({rate} Hz)"
+    );
+    // The host's player stops in its own time.
+    p.near.toggle_play();
+    p.until_heard(|p| !p.host.transport.playing);
+}
+
+/// Steps both sides in real time until `done`, for at most a minute: the link's own threads
+/// move on their own clock.
+fn until_net(
+    host: &mut Studio,
+    near: &mut Studio,
+    mut done: impl FnMut(&mut Studio, &mut Studio) -> bool,
+) {
+    let end = Instant::now() + Duration::from_secs(60);
+    while Instant::now() < end {
+        if done(host, near) {
+            return;
+        }
+        host.remote_step(Instant::now(), false);
+        near.remote_step(Instant::now(), false);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    panic!("not done in a minute");
+}
+
+#[test]
+fn two_devices_pair_link_and_edit_over_the_loopback() {
+    use xirius_remote::{Settings, Store};
+    let folder = tempfile::tempdir().unwrap();
+    let mut host = Studio::sample();
+    let mut near = Studio::sample();
+    let start = |name: &str| {
+        let store = Store::new(folder.path().join(name));
+        Box::new(super::net::Net::start(Settings::loopback(), store, name.into()).unwrap())
+    };
+    host.remote.net = Some(start("host"));
+    near.remote.net = Some(start("near"));
+    until_net(&mut host, &mut near, |h, n| {
+        h.remote.available() && n.remote.available()
+    });
+    host.remote.set_accepting(true).unwrap();
+    host.remote.open_code().unwrap();
+    let code = host.remote.code().unwrap().text().to_string();
+    assert!(!format!("{:?}", host.remote.code().unwrap()).contains(&code));
+    // Same machine: the near side is told where the host listens.
+    {
+        let h = host.remote.device().unwrap();
+        let n = near.remote.device().unwrap();
+        for addr in h.local_addrs() {
+            n.guest().add_direct_address(h.id(), addr);
+        }
+    }
+    near.remote.pair(&code).unwrap();
+    let mut paired = None;
+    until_net(&mut host, &mut near, |_, n| {
+        paired = n.remote.take_paired();
+        paired.is_some()
+    });
+    let hosted = paired.unwrap().unwrap();
+    assert_eq!(near.remote.hosts().len(), 1);
+    until_net(&mut host, &mut near, |h, _| {
+        !h.remote.take_new_devices().is_empty()
+    });
+    assert_eq!(host.remote.devices().len(), 1);
+    near.remote.connect(hosted.id).unwrap();
+    until_net(&mut host, &mut near, |h, n| {
+        h.remote.operated()
+            && n.remote
+                .link()
+                .is_some_and(|l| l.state == super::LinkState::Ready)
+            && n.project().content_hash() == h.project().content_hash()
+    });
+    assert_eq!(
+        near.remote.link().unwrap().route,
+        Some(super::Route::Direct)
+    );
+    assert!(host.remote.operator().is_some());
+    near.song
+        .run("track.add.audio", json!({"name": "Over the wire"}))
+        .unwrap();
+    until_net(&mut host, &mut near, |h, n| {
+        track_named(h, "Over the wire").is_some()
+            && n.song.shadow().is_some_and(|s| s.waiting() == 0)
+            && n.project().content_hash() == h.project().content_hash()
+    });
+    near.remote.disconnect();
+    until_net(&mut host, &mut near, |h, _| !h.remote.operated());
+    assert_eq!(
+        host.transport.mode,
+        xirius_session::output::OutputMode::None
+    );
+    assert!(host.remote.awake.is_none(), "the computer may sleep again");
+}
+
+#[test]
+fn with_remote_control_off_nothing_is_made() {
+    let mut s = Studio::sample();
+    // Off unless the settings file says so: no key, no socket, no timer, nothing sent.
+    assert!(!s.start_remote());
+    assert!(s.remote.net.is_none());
+    assert!(!s.remote.available());
+    assert!(!s.remote_step(Instant::now(), false));
+    assert!(!s.remote.active());
+    assert!(s.remote.devices().is_empty());
+    assert!(s.remote.hosts().is_empty());
+    assert!(matches!(s.remote.open_code(), Err(super::RemoteError::Off)));
+    assert!(s.remote.link().is_none());
+    assert!(s.song.shadow().is_none(), "the song is this device's own");
 }

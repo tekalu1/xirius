@@ -232,16 +232,20 @@ impl Remote {
 
     /// Lets registered devices connect, or turns them away (closing the one connected).
     pub fn set_accepting(&mut self, on: bool) -> Result<(), RemoteError> {
-        self.device()?.host().set_accepting(on);
-        Ok(())
+        self.within(|d| d.host().set_accepting(on))
+    }
+
+    /// Runs `f` on the device, where the link's tasks may be started.
+    fn within<T>(&self, f: impl FnOnce(&xirius_remote::Device) -> T) -> Result<T, RemoteError> {
+        let net = self.net.as_ref().ok_or(RemoteError::Off)?;
+        let device = net.device.as_ref().ok_or(RemoteError::Off)?;
+        Ok(net.within(|| f(device)))
     }
 
     /// Opens a new pairing code, replacing the one open.
     pub fn open_code(&mut self) -> Result<(), RemoteError> {
         let code = self
-            .device()?
-            .host()
-            .open_pairing()
+            .within(|d| d.host().open_pairing())?
             .map_err(RemoteError::Link)?;
         self.code = Some(OpenCode {
             text: code.to_text(),
@@ -259,9 +263,7 @@ impl Remote {
 
     /// Throws the open pairing code away.
     pub fn close_code(&mut self) {
-        if let Ok(d) = self.device() {
-            d.host().close_pairing();
-        }
+        let _ = self.within(|d| d.host().close_pairing());
         self.code = None;
     }
 
@@ -282,7 +284,7 @@ impl Remote {
 
     /// Stops a device from operating this one, closing its link if it is connected.
     pub fn revoke(&mut self, id: DeviceId) -> Result<(), RemoteError> {
-        match self.device()?.host().revoke(&id.0) {
+        match self.within(|d| d.host().revoke(&id.0))? {
             Ok(true) => Ok(()),
             Ok(false) => Err(RemoteError::Unknown),
             Err(e) => Err(RemoteError::Link(e)),
