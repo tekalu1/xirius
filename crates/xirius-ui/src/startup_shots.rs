@@ -102,7 +102,7 @@ impl AudioInput for Voice {
 }
 
 /// The start screen on a PC with these devices, and the songs opened before when `songs`.
-fn home(s: &mut Studio, g: &Geometry, devices: &[(&str, usize, usize)], songs: bool) {
+pub(crate) fn home(s: &mut Studio, g: &Geometry, devices: &[(&str, usize, usize)], songs: bool) {
     empty(s, g, devices);
     if !songs {
         s.keep = crate::keep::Keep::at(dir().join("first"));
@@ -118,7 +118,7 @@ fn home(s: &mut Studio, g: &Geometry, devices: &[(&str, usize, usize)], songs: b
 
 /// A new empty song on a PC with these devices, each `(name, inputs, outputs)`, a MIDI
 /// keyboard, and the songs opened before.
-fn empty(s: &mut Studio, g: &Geometry, devices: &[(&str, usize, usize)]) {
+pub(crate) fn empty(s: &mut Studio, g: &Geometry, devices: &[(&str, usize, usize)]) {
     *s = Studio::new(Song::empty());
     s.transport.mode = xirius_session::output::OutputMode::Silent { paced: true };
     let devices = devices
@@ -181,7 +181,7 @@ fn remember(s: &mut Studio) {
 }
 
 /// An interface with two inputs, and the speakers.
-const RIG: &[(&str, usize, usize)] = &[("Audio Interface", 2, 2), ("Speakers", 0, 2)];
+pub(crate) const RIG: &[(&str, usize, usize)] = &[("Audio Interface", 2, 2), ("Speakers", 0, 2)];
 
 /// A newer version than this one.
 fn newer() -> xirius_session::update::Release {

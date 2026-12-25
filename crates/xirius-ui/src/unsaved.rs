@@ -23,6 +23,9 @@ pub(crate) enum After {
     Close,
     /// Another song (or the start screen's empty one) is opened in its place.
     Open(Box<crate::opening::Opening>),
+    /// The song open on the PC `pc` this one operates is replaced there: the answer goes to
+    /// that PC, which saves or lets go of it (UI-391).
+    Remote { pc: String },
 }
 
 pub(crate) struct SaveAsk {
@@ -144,10 +147,19 @@ impl Studio {
         else {
             return;
         };
+        // The host's question: the host saves, lets go or stays (UI-391).
+        let after = match ask.after {
+            After::Remote { .. } => {
+                self.remote_src_mut().answer(choice);
+                return;
+            }
+            after => after,
+        };
         match choice {
-            Choice::Cancel => match ask.after {
+            Choice::Cancel => match after {
                 After::Close => self.drop_update_install("更新を取りやめました".into()),
                 After::Open(open) => self.abandon_state_open(*open),
+                After::Remote { .. } => {}
             },
             Choice::Discard => {
                 // The changes stay in the draft (the next open starts at the save); a new song's
@@ -155,19 +167,55 @@ impl Studio {
                 if ask.new_song {
                     self.keep.trash = self.song.record_dir();
                 }
-                match ask.after {
+                match after {
                     After::Close => self.close_without_plugin_state(false),
                     After::Open(open) => self.open_without_saving(*open),
+                    After::Remote { .. } => {}
                 }
             }
             Choice::Save if ask.new_song => {
-                self.save_as_after = Some(ask.after);
+                self.save_as_after = Some(after);
                 self.file_request = Some(crate::studio::FileRequest::SaveAs);
             }
-            Choice::Save => match ask.after {
+            Choice::Save => match after {
                 After::Close => self.save_before_close(),
                 After::Open(open) => self.save_before_open(*open),
+                After::Remote { .. } => {}
             },
+        }
+    }
+
+    /// The host asks 「変更を保存しますか」 before it replaces its song (UI-391): the same card,
+    /// saying which PC's song it is. It goes when the host stops asking (the link is lost). True
+    /// when the screen changed.
+    pub(crate) fn remote_question_tick(&mut self) -> bool {
+        // A link lost meanwhile: the host answers nothing, its card says so instead.
+        let asked = if self.remote_ready() {
+            self.remote_src().question()
+        } else {
+            None
+        };
+        let shown = matches!(
+            self.save_question().map(|a| &a.after),
+            Some(After::Remote { .. })
+        );
+        match asked {
+            Some(crate::remote::Question::Unsaved { name, new_song })
+                if !shown && self.unsaved.is_none() =>
+            {
+                let pc = self.remote_link().map(|(_, pc)| pc).unwrap_or_default();
+                self.ask_unsaved(Pending::Save(SaveAsk {
+                    after: After::Remote { pc },
+                    new_song,
+                    name,
+                }));
+                true
+            }
+            None if shown => {
+                self.unsaved = None;
+                true
+            }
+            _ => false,
         }
     }
 
@@ -362,7 +410,9 @@ pub(crate) fn paint(pen: &mut Pen, s: &Studio, g: &Geometry) -> bool {
             let w = r.w - 32.0;
             let title = save_title(ask, w, |t| pen.measure(t, FontSize::Lead, Weight::Semibold));
             cells[0] = cells[0].clone().text(title);
-            cells.push(Cell::new(line(48.0), Look::Label).text(save_body(ask)));
+            for (i, text) in save_lines(ask).into_iter().enumerate() {
+                cells.push(Cell::new(line(48.0 + 20.0 * i as f32), Look::Label).text(text));
+            }
             vec![
                 (CANCEL, Look::Button),
                 (DISCARD, Look::Button),
@@ -402,6 +452,19 @@ fn save_body(ask: &SaveAsk) -> &'static str {
         SAVE_BODY
     }
 }
+/// What the host's song is called on the card's first line: 「〈PC〉で開いている曲です」.
+pub const FAR_SONG_TAIL: &str = " で開いている曲です";
+
+/// The lines under the save question's title: the PC whose song it is first, when it is
+/// another PC's (UI-391).
+pub(crate) fn save_lines(ask: &SaveAsk) -> Vec<String> {
+    let mut lines = Vec::with_capacity(2);
+    if let After::Remote { pc } = &ask.after {
+        lines.push(format!("{pc}{FAR_SONG_TAIL}"));
+    }
+    lines.push(save_body(ask).to_string());
+    lines
+}
 fn save_label(ask: &SaveAsk) -> &'static str {
     if ask.new_song { SAVE_AS } else { SAVE }
 }
@@ -420,10 +483,15 @@ pub(crate) fn said(s: &Studio, g: &Geometry) -> Option<Said> {
             format!("「{}」{DELETE_TITLE_TAIL}", ask.name),
             vec!["戻る", DELETE],
         ),
-        Pending::Save(ask) => (
-            save_title(ask, f32::INFINITY, |_| 0.0),
-            vec![CANCEL, DISCARD, save_label(ask)],
-        ),
+        Pending::Save(ask) => {
+            let title = save_title(ask, f32::INFINITY, |_| 0.0);
+            // The host's question says whose song it is, as the card's first line does.
+            let title = match &ask.after {
+                After::Remote { pc } => format!("{title}。{pc}{FAR_SONG_TAIL}"),
+                _ => title,
+            };
+            (title, vec![CANCEL, DISCARD, save_label(ask)])
+        }
         _ => (TITLE.to_string(), vec!["戻る", PROCEED]),
     };
     Some(Said {

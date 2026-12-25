@@ -891,7 +891,7 @@ fn notice_lines(
 }
 
 /// A size in the units a person reads (`12.3 MB`).
-fn size_text(bytes: u64) -> String {
+pub(crate) fn size_text(bytes: u64) -> String {
     const K: f64 = 1024.0;
     let b = bytes as f64;
     if b >= K * K {

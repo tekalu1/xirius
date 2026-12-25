@@ -265,6 +265,8 @@ impl Field {
                 .filter(|c| c.is_ascii_digit() || matches!(c, '.' | '-'))
                 .collect(),
             FieldId::Search | FieldId::MacroName | FieldId::MacroPick | FieldId::Value => text,
+            // A pairing code has no spaces: what a copy carries along with it goes (UI-391).
+            FieldId::PairCode => text.chars().filter(|c| !c.is_whitespace()).collect(),
         }
     }
 

@@ -230,6 +230,8 @@ impl Studio {
             || self.inserts_wait.is_some()
             // Another device operates this one (ARC-063): its edits come in, this screen's do not.
             || self.remote.operated()
+            // A song of the PC this one operates is on its way (UI-391).
+            || self.remote_opening_holds()
     }
     /// Whether something short holds the window's input, and whether what comes meanwhile
     /// waits for it (`Some(true)`) or goes (`Some(false)`): a save until its veil (PRJ-031), a
@@ -384,7 +386,8 @@ impl Studio {
     }
     pub(crate) fn opening_key(&mut self, key: &str) -> bool {
         let Some(open) = &mut self.opening else {
-            return false;
+            // A song of the PC this one operates: the host takes no 中止, the keys wait.
+            return self.remote_opening_holds();
         };
         if open.confirm_close {
             match key {
@@ -484,7 +487,7 @@ impl Studio {
 
     pub(crate) fn opening_press(&mut self, g: &Geometry, x: f32, y: f32) -> bool {
         let Some(open) = &self.opening else {
-            return false;
+            return self.remote_opening_holds();
         };
         if open.confirm_close {
             let (back, close) = crate::opening_view::close_buttons(g);

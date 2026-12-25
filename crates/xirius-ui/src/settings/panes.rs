@@ -138,6 +138,7 @@ pub fn general(
     b: &mut B,
     s: &Settings,
     update: &crate::about::View,
+    remote: Option<&crate::remote::view::settings::Section>,
     x: f32,
     top: f32,
     w: f32,
@@ -172,6 +173,10 @@ pub fn general(
     );
     // The range it takes connections from (`ai.mcp.listen`) shows once the server listens on
     // the network too; it listens on this computer only (SET-008).
+    // Other PCs operating this one, while remote control is on (UI-391).
+    if let Some(r) = remote {
+        y = crate::remote::view::settings::section(b, r, x, y, w);
+    }
     // Whether a newer version is out, asked at launch (UI-262).
     y = parts::gh(b, "更新", x, y);
     y = switch_row(

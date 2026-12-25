@@ -706,6 +706,8 @@ pub fn paint_overlay(pen: &mut Pen, studio: &Studio, g: &Geometry) {
     if let Some(card) = &studio.preparing {
         crate::prepare_card::paint(pen, card, g, studio.spin());
     }
+    // Remote control's menu and cards (UI-391): a card covers everything, the settings too.
+    crate::remote::view::bar::paint(pen, studio, g);
     crate::wait::paint(pen, studio, g);
 }
 

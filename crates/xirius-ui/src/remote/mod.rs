@@ -26,6 +26,7 @@ pub(crate) mod near;
 pub(crate) mod net;
 #[cfg(test)]
 mod tests;
+pub mod view;
 pub(crate) mod wire;
 
 /// A registered device: one that may operate this one, or one this one may operate. Its
