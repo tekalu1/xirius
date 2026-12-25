@@ -476,6 +476,7 @@ impl Screen {
         let blocked_key = {
             let mut s = self.studio.borrow_mut();
             s.unsaved_key(&k.key)
+                || s.remote_bar_key(&k.key)
                 || s.prepare_key(&k.key)
                 || s.opening_key(&k.key)
                 || s.saving_key(&k.key)
@@ -1489,6 +1490,7 @@ fn top_bar(studio: Rc<RefCell<Studio>>, window: &Window, c: Rc<Colors>) -> gpui:
                 // The start screen's bar has only the logo (UI-350).
                 if !layout.is_logo_only() {
                     crate::topbar::paint(&mut pen, &layout, &studio.bar_view());
+                    crate::remote::view::bar::paint_tag(&mut pen, &studio, &layout);
                 }
                 if bars_veiled(&studio) {
                     // The veil of the palette covers the bar too (UI-087), as

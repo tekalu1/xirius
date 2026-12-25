@@ -16,6 +16,8 @@ use std::time::{Duration, Instant};
 
 pub use xirius_remote::{LinkState, OfflineReason};
 
+pub mod view;
+
 /// A registered device: one that may operate this one, or one this one may operate. Its
 /// public key; shown short.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]

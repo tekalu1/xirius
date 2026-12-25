@@ -21,6 +21,8 @@ pub(crate) enum ImeTarget {
     Naming,
     /// The track browser's search box.
     Browser,
+    /// The pairing code typed or pasted to add another PC (UI-391).
+    Remote,
 }
 
 /// What a key did to the text field that has the keys.
@@ -55,6 +57,7 @@ impl Studio {
             }
             ImeTarget::Name => Some(edit(&mut self.input_map.name.as_mut()?.field)),
             ImeTarget::Naming => Some(edit(self.naming_field_mut()?)),
+            ImeTarget::Remote => Some(edit(self.remote_field_mut()?)),
             ImeTarget::Browser => {
                 let out = edit(&mut self.browser.search);
                 self.browser.scroll = 0.0;
@@ -179,6 +182,10 @@ impl Studio {
 
     /// Ctrl+V: the clipboard's text goes into the field that has the keys.
     pub(crate) fn text_paste(&mut self, text: &str) {
+        // A pairing code takes the field's place whole (UI-391).
+        if self.ime_target() == Some(ImeTarget::Remote) && self.remote_paste(text) {
+            return;
+        }
         let line = text.lines().collect::<Vec<_>>().join(" ");
         self.edit_text(|f| f.paste(line.trim()));
     }
@@ -233,6 +240,8 @@ impl Studio {
             Some(ImeTarget::Name)
         } else if self.naming_field().is_some() {
             Some(ImeTarget::Naming)
+        } else if self.popup.is_none() && self.remote_field().is_some() {
+            Some(ImeTarget::Remote)
         } else if self.pick_typing().is_some() {
             Some(ImeTarget::Pick)
         } else if self.popup.is_some() {
@@ -312,6 +321,7 @@ impl Studio {
             ImeTarget::Browser => small(crate::browser::search_text_rect(
                 self.browser.layout(g.panel).search,
             )),
+            ImeTarget::Remote => small(self.remote_field_rect(g)?),
             ImeTarget::Device | ImeTarget::Branch => None,
         }
     }
@@ -390,6 +400,7 @@ impl Studio {
             ImeTarget::Palette => self.palette.as_ref().map(|p| &p.field),
             ImeTarget::Naming => self.naming_field(),
             ImeTarget::Browser => Some(&self.browser.search),
+            ImeTarget::Remote => self.remote_field(),
         }
     }
 
@@ -462,6 +473,15 @@ impl Studio {
                 }
                 self.browser.scroll = 0.0;
             }
+            Some(ImeTarget::Remote) => {
+                if let Some(field) = self.remote_field_mut() {
+                    if marked {
+                        field.mark_text(range, text);
+                    } else {
+                        field.replace_text(range, text);
+                    }
+                }
+            }
             None => {}
         }
     }
@@ -484,6 +504,11 @@ impl Studio {
                 }
             }
             Some(ImeTarget::Browser) => self.browser.search.unmark(),
+            Some(ImeTarget::Remote) => {
+                if let Some(field) = self.remote_field_mut() {
+                    field.unmark();
+                }
+            }
             None => {}
         }
     }

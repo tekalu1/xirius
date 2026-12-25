@@ -164,6 +164,18 @@ pub fn of_hit(hit: Hit) -> Option<(&'static str, &'static str)> {
         Hit::Entrance(part) => match part {
             Part::NoDevice => ("start.no_device", "audio.no_device.menu"),
         },
+        Hit::Remote(spot) => {
+            use crate::remote::view::bar::{Button as B, Spot as R};
+            match spot {
+                R::Tag => ("bar.remote", "remote.menu"),
+                R::MenuCut => ("bar.remote.cut", "remote.disconnect"),
+                R::Menu | R::Away => return None,
+                R::Button(B::Cut) => ("remote.card.cut", "remote.disconnect"),
+                R::Button(B::Again) => ("remote.card.again", "remote.connect"),
+                R::Button(B::Take) => ("remote.card.take", "remote.take"),
+                R::Button(B::TakeBack) => ("remote.card.take_back", "remote.take_back"),
+            }
+        }
         Hit::Home(spot) => match spot {
             Spot::Button(Button::New) => ("home.new", "song.new"),
             Spot::Button(Button::Open) => ("home.open", "song.open"),
@@ -173,6 +185,20 @@ pub fn of_hit(hit: Hit) -> Option<(&'static str, &'static str)> {
             // Typing there only filters the list.
             Spot::Search | Spot::SearchClear => return None,
             Spot::Row(..) => ("home.recent", "song.open_recent"),
+            Spot::Remote(part) => {
+                use crate::remote::view::home::Part as R;
+                match part {
+                    R::Pc(_) => ("home.remote.pc", "remote.choose"),
+                    R::Add => ("home.remote.add", "remote.pair"),
+                    R::Retry => ("home.remote.retry", "remote.connect"),
+                    R::Drop => ("home.remote.drop", "remote.forget"),
+                    // Pairs the same PC again: its key changes, the row stays.
+                    R::ReAdd => ("home.remote.re_add", "remote.pair_again"),
+                    R::Field => return None,
+                    R::Cancel => ("home.remote.cancel", "remote.pair_cancel"),
+                    R::Submit => ("home.remote.submit", "remote.pair_submit"),
+                }
+            }
         },
     };
     Some(m)

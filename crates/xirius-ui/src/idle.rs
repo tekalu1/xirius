@@ -89,6 +89,7 @@ impl Studio {
             | self.expire_gain_tip()
             | self.settings_reload()
             | self.settings_tick()
+            | self.remote_tick()
             | self.keep_beat(xirius_core::store::now_ms())
             | self.poll_device()
             | self.poll_dawproject()

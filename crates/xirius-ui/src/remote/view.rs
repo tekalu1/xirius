@@ -1,0 +1,387 @@
+//! The screens of remote control (UI-391): 設定 › 一般 › ほかの PC on the host, the other PCs
+//! on the start screen, the mark in the top bar and the cards while a link is lost, and the card
+//! on the host while another PC operates it.
+//!
+//! Every screen reads [`Source`]: the real [`Remote`], or the stand-in a script of pictures puts
+//! in ([`stage::Stage`]), so the pictures never hold a real code or a real device. While the
+//! source is not [`Source::available`] (`remote.preview` is off, the default) nothing here draws,
+//! takes a press or a key, or changes a place on the screen: the screens are the ones without
+//! remote control, to the pixel.
+//!
+//! A pairing code is shown cut to its start and put on the clipboard; it never goes in a log, an
+//! error, a `Debug` or a picture.
+
+pub mod bar;
+pub mod home;
+pub mod login;
+pub mod settings;
+pub mod shots;
+pub mod stage;
+#[cfg(test)]
+mod tests;
+
+use std::time::{Duration, Instant};
+
+use super::{DeviceId, LinkState, LinkView, OfflineReason, PeerRow, Remote, RemoteError, SongRow};
+use crate::studio::Studio;
+use xirius_session::background::Job;
+
+/// What the start screen and the cards call this computer.
+pub const THIS_PC: &str = "この PC";
+
+/// What the screens read of remote control, and what they ask of it.
+pub trait Source {
+    fn available(&self) -> bool;
+    fn accepting(&self) -> bool;
+    fn set_accepting(&mut self, on: bool) -> Result<(), RemoteError>;
+    fn open_code(&mut self) -> Result<(), RemoteError>;
+    /// The open pairing code, and how long it stays good from `now`.
+    fn code(&self, now: Instant) -> Option<(&str, Duration)>;
+    fn close_code(&mut self);
+    fn devices(&self) -> Vec<PeerRow>;
+    fn revoke(&mut self, id: DeviceId) -> Result<(), RemoteError>;
+    fn take_new_devices(&mut self) -> Vec<PeerRow>;
+    fn operator(&self) -> Option<String>;
+    fn take_back(&mut self);
+    fn hosts(&self) -> Vec<PeerRow>;
+    fn forget_host(&mut self, id: DeviceId) -> Result<(), RemoteError>;
+    fn pair(&mut self, text: &str) -> Result<(), RemoteError>;
+    fn pairing(&self) -> bool;
+    fn take_paired(&mut self) -> Option<Result<PeerRow, RemoteError>>;
+    fn connect(&mut self, id: DeviceId) -> Result<(), RemoteError>;
+    fn disconnect(&mut self);
+    fn link(&self) -> Option<LinkView>;
+    fn songs(&self) -> Vec<SongRow>;
+    fn open_song(&mut self, number: u32) -> Result<(), RemoteError>;
+    fn new_song(&mut self) -> Result<(), RemoteError>;
+}
+
+impl Source for Remote {
+    fn available(&self) -> bool {
+        Remote::available(self)
+    }
+    fn accepting(&self) -> bool {
+        Remote::accepting(self)
+    }
+    fn set_accepting(&mut self, on: bool) -> Result<(), RemoteError> {
+        Remote::set_accepting(self, on)
+    }
+    fn open_code(&mut self) -> Result<(), RemoteError> {
+        Remote::open_code(self)
+    }
+    fn code(&self, now: Instant) -> Option<(&str, Duration)> {
+        Remote::code(self).map(|c| (c.text(), c.left(now)))
+    }
+    fn close_code(&mut self) {
+        Remote::close_code(self)
+    }
+    fn devices(&self) -> Vec<PeerRow> {
+        Remote::devices(self)
+    }
+    fn revoke(&mut self, id: DeviceId) -> Result<(), RemoteError> {
+        Remote::revoke(self, id)
+    }
+    fn take_new_devices(&mut self) -> Vec<PeerRow> {
+        Remote::take_new_devices(self)
+    }
+    fn operator(&self) -> Option<String> {
+        Remote::operator(self)
+    }
+    fn take_back(&mut self) {
+        Remote::take_back(self)
+    }
+    fn hosts(&self) -> Vec<PeerRow> {
+        Remote::hosts(self)
+    }
+    fn forget_host(&mut self, id: DeviceId) -> Result<(), RemoteError> {
+        Remote::forget_host(self, id)
+    }
+    fn pair(&mut self, text: &str) -> Result<(), RemoteError> {
+        Remote::pair(self, text)
+    }
+    fn pairing(&self) -> bool {
+        Remote::pairing(self)
+    }
+    fn take_paired(&mut self) -> Option<Result<PeerRow, RemoteError>> {
+        Remote::take_paired(self)
+    }
+    fn connect(&mut self, id: DeviceId) -> Result<(), RemoteError> {
+        Remote::connect(self, id)
+    }
+    fn disconnect(&mut self) {
+        Remote::disconnect(self)
+    }
+    fn link(&self) -> Option<LinkView> {
+        Remote::link(self).cloned()
+    }
+    fn songs(&self) -> Vec<SongRow> {
+        Remote::songs(self).to_vec()
+    }
+    fn open_song(&mut self, number: u32) -> Result<(), RemoteError> {
+        Remote::open_song(self, number)
+    }
+    fn new_song(&mut self) -> Result<(), RemoteError> {
+        Remote::new_song(self)
+    }
+}
+
+/// What the screens of remote control hold between frames.
+#[derive(Default)]
+pub struct View {
+    /// A script's stand-in for [`Remote`] (pictures only).
+    pub stage: Option<stage::Stage>,
+    /// The PC the start screen shows: `None` is this one. Always this one at launch.
+    pub chosen: Option<DeviceId>,
+    /// 「ほかの PC を追加」, while it is open.
+    pub add: Option<home::AddCard>,
+    /// The mark's menu in the top bar is open.
+    pub menu: bool,
+    /// The button of a card the keys are on, counted from the left.
+    pub focus: usize,
+    /// When the link to the host was lost (it shows how long, and the card waits a second).
+    pub lost_since: Option<Instant>,
+    /// The link was ready once since it was made: a lost link then is a lost song, not a host
+    /// that cannot be reached.
+    pub was_ready: bool,
+    /// The last code ran out while it was shown: 「期限切れ」 until another is made.
+    pub expired: bool,
+    /// 「コピー」 was pressed: a check on it until then.
+    pub copied_until: Option<Instant>,
+    /// What the system last said of starting at sign-in, and when it was read.
+    pub login_seen: Option<(Instant, bool)>,
+    /// The system's sign-in list being read or, with what was asked, written. Off the
+    /// window's thread: macOS answers through `launchctl`.
+    pub login_job: Option<(Option<bool>, Job<Option<bool>>)>,
+    /// The stand-in's sign-in switch (pictures and tests).
+    pub login_stage: bool,
+    /// The sign-in registration was checked against this Xirius's place.
+    pub repaired: bool,
+}
+
+/// How long the card waits before it covers a link that was lost (a short loss only turns the
+/// mark).
+pub const CARD_AFTER: Duration = Duration::from_secs(1);
+/// How long the card says 「つなぎ直しています」 before it lets the person choose.
+pub const GIVE_UP: Duration = Duration::from_secs(30);
+/// How long 「コピー」 keeps its check.
+pub const COPIED: Duration = Duration::from_millis(1500);
+
+/// `m:ss`, as 「残り 9:58」 says it.
+pub fn mmss(left: Duration) -> String {
+    let s = left.as_secs();
+    format!("{}:{:02}", s / 60, s % 60)
+}
+
+/// When `at` (seconds since the epoch) was, as the lists of songs say it.
+pub fn ago(at_s: u64) -> String {
+    crate::popup::ago(xirius_core::store::now_ms(), at_s.saturating_mul(1000))
+}
+
+/// Whether version `a` is older than `b` (`1.1.0-beta.60` < `1.1.0-beta.61` < `1.1.0`).
+pub fn older(a: &str, b: &str) -> bool {
+    fn key(v: &str) -> (Vec<u64>, bool, u64) {
+        let (core, pre) = match v.split_once('-') {
+            Some((c, p)) => (c, Some(p)),
+            None => (v, None),
+        };
+        let nums = core
+            .split('.')
+            .map(|n| n.trim().parse::<u64>().unwrap_or(0))
+            .collect();
+        let pre_n = pre
+            .and_then(|p| p.rsplit('.').next())
+            .and_then(|n| n.parse::<u64>().ok())
+            .unwrap_or(0);
+        // A release is newer than any of its pre-releases.
+        (nums, pre.is_none(), pre_n)
+    }
+    key(a) < key(b)
+}
+
+/// What the screens make of a link's state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Phase {
+    Connecting,
+    Ready,
+    /// Lost: trying again.
+    Again,
+    /// Not trying: the host cannot be reached or stopped taking links.
+    Unreachable,
+    /// Another device operates the host.
+    Taken,
+    /// The host took this device off its list.
+    Refused,
+    /// This device's Xirius is older than the host's.
+    OlderHere,
+    /// The host's Xirius is older.
+    OlderThere,
+}
+
+impl Phase {
+    pub fn of(state: &LinkState) -> Phase {
+        match state {
+            LinkState::Connecting => Phase::Connecting,
+            LinkState::Ready => Phase::Ready,
+            LinkState::Reconnecting { .. } => Phase::Again,
+            LinkState::Offline(OfflineReason::Busy) => Phase::Taken,
+            LinkState::Offline(_) => Phase::Unreachable,
+            LinkState::Refused => Phase::Refused,
+            LinkState::Version { host, local } => {
+                if older(&local.app, &host.app) {
+                    Phase::OlderHere
+                } else {
+                    Phase::OlderThere
+                }
+            }
+        }
+    }
+
+    /// The link is cut for now: the mark in the top bar takes no press.
+    pub fn cut(self) -> bool {
+        !matches!(self, Phase::Ready)
+    }
+}
+
+/// The two versions of a link that differs: (this PC's, the host's).
+pub fn versions(state: &LinkState) -> Option<(String, String)> {
+    match state {
+        LinkState::Version { host, local } => Some((local.to_string(), host.to_string())),
+        _ => None,
+    }
+}
+
+impl Studio {
+    /// What the screens of remote control read: a script's stand-in, or the real one.
+    pub fn remote_src(&self) -> &dyn Source {
+        match &self.remote_view.stage {
+            Some(s) => s,
+            None => &self.remote,
+        }
+    }
+
+    pub fn remote_src_mut(&mut self) -> &mut dyn Source {
+        match &mut self.remote_view.stage {
+            Some(s) => s,
+            None => &mut self.remote,
+        }
+    }
+
+    /// Remote control is on and running on this device: its screens show.
+    pub fn remote_shown(&self) -> bool {
+        self.remote_src().available()
+    }
+
+    /// The name of a host this device may operate.
+    pub fn remote_host_name(&self, id: DeviceId) -> Option<String> {
+        self.remote_src()
+            .hosts()
+            .into_iter()
+            .find(|h| h.id == id)
+            .map(|h| h.name)
+    }
+
+    /// The link to the host, and the name of the host, while there is one.
+    pub fn remote_link(&self) -> Option<(LinkView, String)> {
+        if !self.remote_shown() {
+            return None;
+        }
+        let link = self.remote_src().link()?;
+        let name = self.remote_host_name(link.host).unwrap_or_default();
+        Some((link, name))
+    }
+
+    /// Once a frame: what remote control has to say goes on the screen. True when the screen
+    /// changed.
+    pub(crate) fn remote_tick(&mut self) -> bool {
+        if !self.remote_shown() {
+            return false;
+        }
+        let now = Instant::now();
+        let mut changed = false;
+        changed |= self.remote_login_tick(now);
+        // A device registered: said, with 「取り消す」.
+        for peer in self.remote_src_mut().take_new_devices() {
+            self.remote_registered(peer);
+            changed = true;
+        }
+        // A code pasted on the start screen was taken or refused.
+        if let Some(result) = self.remote_src_mut().take_paired() {
+            self.remote_paired(result);
+            changed = true;
+        }
+        // The code goes with the page it is shown on; one run out says so.
+        let on_page = self
+            .settings
+            .as_ref()
+            .is_some_and(|ui| ui.section == crate::settings::Section::General);
+        let code = self.remote_src().code(now).map(|(_, left)| left);
+        match code {
+            Some(left) if left.is_zero() => {
+                self.remote_src_mut().close_code();
+                self.remote_view.expired = true;
+                changed = true;
+            }
+            Some(_) if !on_page => {
+                self.remote_src_mut().close_code();
+                changed = true;
+            }
+            _ => {}
+        }
+        if self
+            .remote_view
+            .copied_until
+            .is_some_and(|until| now >= until)
+        {
+            self.remote_view.copied_until = None;
+            changed = true;
+        }
+        changed | self.remote_link_tick(now)
+    }
+
+    /// The link's state moved: how long it has been lost, and 「つながりました」 when it is back.
+    fn remote_link_tick(&mut self, now: Instant) -> bool {
+        let Some((link, name)) = self.remote_link() else {
+            let was = self.remote_view.lost_since.take().is_some() || self.remote_view.was_ready;
+            self.remote_view.was_ready = false;
+            self.remote_view.menu = false;
+            return was;
+        };
+        let phase = Phase::of(&link.state);
+        let v = &mut self.remote_view;
+        match phase {
+            Phase::Ready => {
+                let back = v.lost_since.take().is_some() && v.was_ready;
+                v.was_ready = true;
+                if back {
+                    self.toast = Some(crate::toast::Toast {
+                        done: true,
+                        ..crate::toast::Toast::plain(format!("{name} につながりました"))
+                    });
+                    return true;
+                }
+                false
+            }
+            Phase::Connecting => false,
+            _ => {
+                if v.lost_since.is_none() {
+                    v.lost_since = Some(now);
+                    v.menu = false;
+                    v.focus = 0;
+                    return true;
+                }
+                // The seconds count on the card.
+                phase == Phase::Again
+            }
+        }
+    }
+
+    /// The host side: 「〈名前〉を登録しました」 and 「取り消す」.
+    fn remote_registered(&mut self, peer: PeerRow) {
+        let text = format!("{} を登録しました", peer.name);
+        if let Some(ui) = self.settings.as_mut() {
+            ui.tell(text, Some(crate::settings::Undo::Revoke(peer.id)));
+            return;
+        }
+        self.offer(text, "取り消す", crate::toast::Answer::Revoke(peer.id));
+    }
+}

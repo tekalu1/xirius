@@ -152,7 +152,7 @@ fn cpu_fill_w(percent: u32, well_w: f32) -> f32 {
     (well_w * percent.min(100) as f32 / 100.0).round()
 }
 /// The song name as short as it gets when the editing group needs the room.
-const NAME_MIN_W: f32 = 64.0;
+pub(crate) const NAME_MIN_W: f32 = 64.0;
 /// The position (bar.beat.tick) and the time beside it, in one strip with
 /// the tempo and the meter (as in the mock).
 /// How long the record button shakes when pressed with nothing armed.
@@ -475,7 +475,7 @@ impl BarLayout {
         ]
     }
 
-    fn drag_spans(&self) -> Vec<(f32, f32)> {
+    pub(crate) fn drag_spans(&self) -> Vec<(f32, f32)> {
         let end = self.width - caption_w();
         let mut spans = Vec::new();
         let mut at = 0.0;

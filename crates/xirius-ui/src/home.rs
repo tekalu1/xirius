@@ -18,6 +18,8 @@ use xirius_session::recent::RecentSong;
 use crate::draw::{Align, Pen};
 use crate::pick_list::{PickKey, PickList, PickRow};
 use crate::popup::{Action, Cell, Look};
+use crate::remote::view::home::{Part as RemotePart, Shown};
+use crate::remote::{DeviceId, SongRow};
 use crate::studio::{FileRequest, Geometry, Hit, Rect, Studio};
 use crate::tools::Mods;
 
@@ -135,6 +137,8 @@ pub enum Focus {
     Button(Button),
     Search,
     List,
+    /// A part remote control adds (UI-391).
+    Remote(RemotePart),
 }
 
 /// A part of the start screen under the pointer.
@@ -150,6 +154,8 @@ pub enum Spot {
     /// (what it opens). A press finds its row again by the key, so a list built again
     /// between the pointer's read and the press does not move it to another song.
     Row(usize, RowKey),
+    /// A part remote control adds: the PCs, 「ほかの PC を追加…」, the card (UI-391).
+    Remote(RemotePart),
 }
 
 /// The start screen's state.
@@ -166,6 +172,10 @@ pub struct Home {
     /// A draft that was deleted (UI-351): its folder and the place its row had. The row that
     /// moves up to that place is chosen once the list drops the draft.
     after: Option<(PathBuf, usize)>,
+    /// The other PC whose songs show (UI-391); `None`, this PC's, always at first.
+    pub host: Option<DeviceId>,
+    /// What the other PC's rows were built from: why they cannot be listed, and its songs.
+    remote_rows: Option<(Option<crate::remote::view::Phase>, Vec<SongRow>)>,
 }
 
 impl Default for Home {
@@ -177,14 +187,75 @@ impl Default for Home {
             built: false,
             touched: false,
             after: None,
+            host: None,
+            remote_rows: None,
         }
     }
 }
 
 impl Home {
-    /// Any song to list besides the sample? Without one there is no search.
+    /// Any song to list besides the sample? Without one there is no search. Another PC's
+    /// list keeps its search where it stands, while it is reached or cannot be (UI-391).
     pub fn has_songs(&self) -> bool {
-        !self.songs.is_empty()
+        match (&self.host, &self.remote_rows) {
+            (None, _) => !self.songs.is_empty(),
+            (Some(_), Some((None, songs))) => !songs.is_empty(),
+            (Some(_), _) => true,
+        }
+    }
+
+    /// The list can be searched and chosen in now: not while another PC's songs are on their
+    /// way or cannot come.
+    pub fn searchable(&self) -> bool {
+        self.host.is_none() || matches!(self.remote_rows, Some((None, _)))
+    }
+
+    /// The rows stand for another PC's songs while it is reached: nothing to type or open.
+    pub fn placeholder(&self) -> bool {
+        use crate::remote::view::Phase;
+        self.host.is_some()
+            && matches!(
+                self.remote_rows,
+                Some((Some(Phase::Connecting | Phase::Again), _)) | None
+            )
+    }
+
+    /// Shows another PC's songs (`None`: this PC's), from the top.
+    pub fn choose(&mut self, host: Option<DeviceId>) {
+        self.host = host;
+        self.remote_rows = None;
+        self.built = false;
+        self.pick = if host.is_some() {
+            PickList::of(crate::remote::view::home::placeholder_rows())
+        } else {
+            PickList::of(Vec::new())
+        };
+    }
+
+    /// The other PC's rows from what it sent; true when they changed.
+    pub fn follow_remote(
+        &mut self,
+        dead: Option<crate::remote::view::Phase>,
+        songs: &[SongRow],
+    ) -> bool {
+        use crate::remote::view::Phase;
+        let now = (dead, songs.to_vec());
+        if self.built && self.remote_rows.as_ref() == Some(&now) {
+            return false;
+        }
+        let rows = match dead {
+            Some(Phase::Connecting | Phase::Again) => crate::remote::view::home::placeholder_rows(),
+            Some(_) => Vec::new(),
+            None => crate::remote::view::home::rows(songs),
+        };
+        let mut list = PickList::of(rows);
+        if dead.is_none() {
+            list.field = self.pick.field.clone();
+        }
+        self.pick = list;
+        self.remote_rows = Some(now);
+        self.built = true;
+        true
     }
 
     /// The rows from `songs`: the songs newest first, then the sample. The cursor stays on
@@ -254,6 +325,43 @@ impl Home {
         out
     }
 
+    /// [`Home::order`] in a layout: remote control's parts
+    /// come in their places (UI-391): the PCs first, 「ほかの PC を追加…」 before 設定, and what
+    /// can be done about a PC that cannot be reached in the list's.
+    fn order_in(&self, l: &HomeLayout) -> Vec<Focus> {
+        if l.remote.is_none() {
+            return self.order();
+        }
+        let mut out: Vec<Focus> = Vec::new();
+        if let Some(p) = &l.remote {
+            out.extend(
+                p.pcs
+                    .iter()
+                    .filter(|(id, _)| *id == self.host)
+                    .map(|(id, _)| Focus::Remote(RemotePart::Pc(*id))),
+            );
+        }
+        for b in Button::ALL {
+            if b == Button::Settings && l.remote.as_ref().is_some_and(|p| p.add.w > 0.0) {
+                out.push(Focus::Remote(RemotePart::Add));
+            }
+            if l.off(b).is_none() {
+                out.push(Focus::Button(b));
+            }
+        }
+        if let Some(p) = l.remote.as_ref().filter(|p| !p.message.is_empty()) {
+            out.extend(p.message.iter().map(|(part, _)| Focus::Remote(*part)));
+            return out;
+        }
+        if self.has_songs() && self.searchable() {
+            out.push(Focus::Search);
+        }
+        if self.searchable() {
+            out.push(Focus::List);
+        }
+        out
+    }
+
     /// What the cursor's row opens.
     fn chosen(&self) -> Option<Action> {
         self.pick
@@ -273,6 +381,11 @@ pub struct HomeLayout {
     pub heading: Rect,
     /// The list's cells: the rows that show (or what says nothing matches).
     pub cells: Vec<Cell>,
+    /// Why a button cannot be pressed now (another PC is chosen, UI-391), by [`Button::ALL`].
+    pub offs: [Option<String>; 4],
+    /// What remote control adds, while it is on (UI-391).
+    pub shown: Option<Shown>,
+    pub remote: Option<crate::remote::view::home::Parts>,
     /// The search box at the heading's right (with songs to search).
     pub search: Option<Rect>,
     /// The ✖'s box in the search, while it has text.
@@ -305,8 +418,29 @@ pub fn column(g: &Geometry) -> Rect {
 
 impl HomeLayout {
     pub fn of(home: &Home, g: &Geometry, no_device: bool) -> HomeLayout {
+        HomeLayout::with_remote(home, g, no_device, None)
+    }
+
+    /// [`HomeLayout::of`] with what remote control adds (UI-391): the PCs over the columns,
+    /// 「ほかの PC を追加…」 before 設定, and the card.
+    pub fn with_remote(
+        home: &Home,
+        g: &Geometry,
+        no_device: bool,
+        remote: Option<(&Studio, Shown)>,
+    ) -> HomeLayout {
         let narrow = g.size.0 < NARROW;
-        let z = column(g);
+        let mut z = column(g);
+        let shift = remote.as_ref().map_or(0.0, |(_, s)| s.shift());
+        let switch_top = z.y;
+        z.y += shift;
+        z.h = (z.h - shift).max(0.0);
+        let add_w = if remote.is_some() {
+            crate::remote::view::home::add_width()
+        } else {
+            0.0
+        };
+        let mut add = Rect::default();
         let (x0, w) = (z.x, z.w);
         let gap = Space::X1.px();
         let line = |x: f32, y: f32| {
@@ -320,13 +454,20 @@ impl HomeLayout {
         if narrow {
             let (mut x, mut y) = (x0, z.y);
             for (i, b) in Button::ALL.into_iter().enumerate() {
-                let bw = button_width(b, false);
-                if x > x0 && x + bw > x0 + w {
-                    x = x0;
-                    y += BUTTON_H + gap;
+                let mut place = |bw: f32| {
+                    if x > x0 && x + bw > x0 + w {
+                        x = x0;
+                        y += BUTTON_H + gap;
+                    }
+                    let r = Rect::new(x, y, bw.min(w), BUTTON_H);
+                    x += bw + gap;
+                    r
+                };
+                // 「ほかの PC を追加…」 before 設定 (UI-391).
+                if b == Button::Settings && add_w > 0.0 {
+                    add = place(add_w);
                 }
-                buttons[i] = Rect::new(x, y, bw.min(w), BUTTON_H);
-                x += bw + gap;
+                buttons[i] = place(button_width(b, false));
             }
             let mut h = y + BUTTON_H;
             device_y = h + gap;
@@ -339,6 +480,11 @@ impl HomeLayout {
         } else {
             let mut y = z.y;
             for (i, r) in buttons.iter_mut().enumerate() {
+                // 「ほかの PC を追加…」 joins the three, 設定 stays apart (UI-391).
+                if i == 3 && add_w > 0.0 {
+                    add = Rect::new(x0, y - Space::X2.px(), LEFT_W, BUTTON_H);
+                    y = add.bottom() + gap + Space::X2.px();
+                }
                 *r = Rect::new(x0, y, LEFT_W, BUTTON_H);
                 // 新規 stands apart from the other two.
                 y += BUTTON_H
@@ -411,12 +557,36 @@ impl HomeLayout {
         let clear = search
             .filter(|_| !home.pick.field.is_empty())
             .map(|r| crate::search_box::clear_rect(r, Space::X2.px()));
+        let mut offs: [Option<String>; 4] = Default::default();
+        let mut parts = None;
+        let mut shown = None;
+        if let Some((s, sh)) = remote {
+            if let Some((_, name)) = sh.far_pc() {
+                let only = crate::remote::view::home::ONLY_HERE.to_string();
+                offs[1] = Some(only.clone());
+                offs[2] = Some(only);
+                offs[0] = sh.dead().map(|phase| match phase {
+                    crate::remote::view::Phase::Connecting | crate::remote::view::Phase::Again => {
+                        format!("{name} につないでいます")
+                    }
+                    _ => format!("{name} につながりません"),
+                });
+            }
+            let list = Rect::new(list_x, list_top, list_w, (z.bottom() - list_top).max(0.0));
+            parts = Some(crate::remote::view::home::parts(
+                s, &sh, g, x0, switch_top, add, list,
+            ));
+            shown = Some(sh);
+        }
         HomeLayout {
             buttons,
             keys: !narrow,
             no_device,
             heading,
             cells,
+            offs,
+            shown,
+            remote: parts,
             search,
             clear,
             rows,
@@ -441,6 +611,18 @@ impl HomeLayout {
         self.buttons[Button::ALL.iter().position(|x| *x == b).unwrap_or(0)]
     }
 
+    /// Why `b` cannot be pressed now, if it cannot.
+    pub fn off(&self, b: Button) -> Option<&str> {
+        self.offs[Button::ALL.iter().position(|x| *x == b).unwrap_or(0)].as_deref()
+    }
+
+    /// The top of the list, under its heading: where what says why another PC's songs are
+    /// not there stands.
+    pub fn list_top(&self) -> Rect {
+        let top = self.heading.bottom() + Space::X1.px();
+        Rect::new(self.heading.x, top, self.heading.w, 0.0)
+    }
+
     pub fn rect(&self, spot: Spot) -> Option<Rect> {
         match spot {
             Spot::Button(b) => Some(self.button(b)),
@@ -448,10 +630,20 @@ impl HomeLayout {
             Spot::Search => self.search,
             Spot::SearchClear => self.clear,
             Spot::Row(i, _) => self.rows.iter().find(|(k, _)| *k == i).map(|(_, r)| *r),
+            Spot::Remote(part) => self.remote.as_ref()?.rect(part),
         }
     }
 
     pub fn at(&self, x: f32, y: f32) -> Option<Spot> {
+        // The card covers the screen; remote control's other parts come before the columns.
+        if let Some(p) = &self.remote {
+            if p.card.is_some() {
+                return p.at(x, y).map(Spot::Remote);
+            }
+            if let Some(part) = p.at(x, y) {
+                return Some(Spot::Remote(part));
+            }
+        }
         Button::ALL
             .into_iter()
             .map(Spot::Button)
@@ -480,6 +672,15 @@ fn button_width(b: Button, keys: bool) -> f32 {
         w += Space::X3.px() + crate::browser::text_width(b.keys(), FontSize::Caption);
     }
     w
+}
+
+/// A button's width in a narrow window by its name alone (a button remote control adds, UI-391).
+pub(crate) fn left_button_width(label: &str) -> f32 {
+    BUTTON_PAD
+        + L::ICON_SIZE
+        + Space::X2.px()
+        + crate::browser::text_width(label, FontSize::Small)
+        + BUTTON_PAD
 }
 
 impl Studio {
@@ -528,7 +729,13 @@ impl Studio {
 
     pub fn home_layout(&self, g: &Geometry) -> Option<HomeLayout> {
         let home = self.home.as_ref().filter(|_| self.start_shown())?;
-        Some(HomeLayout::of(home, g, !self.has_audio_device()))
+        let remote = Shown::of(self).map(|shown| (self, shown));
+        Some(HomeLayout::with_remote(
+            home,
+            g,
+            !self.has_audio_device(),
+            remote,
+        ))
     }
 
     pub fn home_at(&self, g: &Geometry, x: f32, y: f32) -> Option<Spot> {
@@ -583,6 +790,10 @@ impl Studio {
         let Some(home) = self.home.as_mut() else {
             return false;
         };
+        // Another PC's songs follow what it sent (UI-391).
+        if home.host.is_some() {
+            return self.remote_home_rows();
+        }
         if home.built && home.songs == listed {
             return false;
         }
@@ -593,8 +804,22 @@ impl Studio {
     /// A press on the start screen.
     pub fn home_press(&mut self, g: &Geometry, spot: Spot) -> bool {
         self.home_tick();
+        // What remote control has: the card first, then the rest (UI-391).
+        if let Spot::Remote(part) = spot {
+            if let Some(home) = self.home.as_mut() {
+                home.touched = true;
+            }
+            self.remote_home_press(part);
+            return true;
+        }
+        if self.remote_view.add.is_some() {
+            return true;
+        }
         match spot {
             Spot::Button(b) => {
+                if self.home_layout(g).is_some_and(|l| l.off(b).is_some()) {
+                    return true;
+                }
                 if let Some(home) = self.home.as_mut() {
                     home.focus = Focus::Button(b);
                     home.touched = true;
@@ -607,7 +832,7 @@ impl Studio {
                 }
             }
             Spot::Search => {
-                if let Some(home) = self.home.as_mut() {
+                if let Some(home) = self.home.as_mut().filter(|h| h.searchable()) {
                     home.focus = Focus::Search;
                     home.touched = true;
                 }
@@ -641,6 +866,7 @@ impl Studio {
                 home.touched = true;
                 self.home_open_chosen();
             }
+            Spot::Remote(_) => {}
         }
         true
     }
@@ -649,6 +875,8 @@ impl Studio {
         // What the strip says goes with the next press, as a click's does in `Studio::press`.
         self.clear_error();
         match b {
+            // 新規 on another PC is a new song there (UI-391).
+            Button::New if self.remote_new_song() => {}
             Button::New => self.start_leaving(crate::saving::Leave::New),
             Button::Open => self.file_request = Some(FileRequest::Open),
             Button::Dawproject => self.file_request = Some(FileRequest::OpenDawproject),
@@ -662,6 +890,9 @@ impl Studio {
         let Some(act) = self.home.as_ref().and_then(Home::chosen) else {
             return;
         };
+        if self.remote_open_row(&act) {
+            return;
+        }
         match act {
             Action::Pick(dir) => self.start_file_request(FileRequest::Open, &PathBuf::from(dir)),
             Action::OpenSample => self.start_leaving(crate::saving::Leave::Sample),
@@ -692,11 +923,50 @@ impl Studio {
             return false;
         }
         self.home_tick();
-        let no_device = !self.has_audio_device();
+        // 「ほかの PC を追加」 has the keys while it is open (UI-391).
+        if self.remote_card_key(key, mods.shift) {
+            return true;
+        }
+        let Some(l) = self.home_layout(g) else {
+            return false;
+        };
+        if let Some(Focus::Remote(part)) = self.home.as_ref().map(|h| h.focus) {
+            match key {
+                "enter" | "space" => {
+                    self.remote_home_press(part);
+                    return true;
+                }
+                "left" | "right" if matches!(part, RemotePart::Pc(_)) => {
+                    let pcs: Vec<Option<DeviceId>> = l
+                        .remote
+                        .as_ref()
+                        .map(|p| p.pcs.iter().map(|(id, _)| *id).collect())
+                        .unwrap_or_default();
+                    let at = pcs
+                        .iter()
+                        .position(|id| RemotePart::Pc(*id) == part)
+                        .unwrap_or(0);
+                    let next = if key == "left" {
+                        at.saturating_sub(1)
+                    } else {
+                        (at + 1).min(pcs.len().saturating_sub(1))
+                    };
+                    if let Some(id) = pcs.get(next).copied() {
+                        self.remote_home_press(RemotePart::Pc(id));
+                        if let Some(home) = self.home.as_mut() {
+                            home.focus = Focus::Remote(RemotePart::Pc(id));
+                        }
+                    }
+                    return true;
+                }
+                "tab" => {}
+                _ => return false,
+            }
+        }
         let Some(home) = self.home.as_mut() else {
             return false;
         };
-        let size = HomeLayout::of(home, g, no_device).list_size;
+        let size = l.list_size;
         // UI-351: on the list, Delete asks to delete the cursor's draft; any other row does
         // nothing, and the key stays the list's. In the search it is text editing as before.
         if home.focus == Focus::List
@@ -716,7 +986,7 @@ impl Studio {
         }
         match key {
             "tab" => {
-                let order = home.order();
+                let order = home.order_in(&l);
                 let at = order.iter().position(|f| *f == home.focus).unwrap_or(0);
                 let n = order.len();
                 let next = if mods.shift { at + n - 1 } else { at + 1 } % n;
@@ -726,16 +996,19 @@ impl Studio {
             "enter" => match home.focus {
                 Focus::Button(b) => {
                     home.touched = true;
-                    self.home_button(b);
+                    if l.off(b).is_none() {
+                        self.home_button(b);
+                    }
                 }
                 Focus::Search | Focus::List => {
                     if let PickKey::Run(_) = home.pick.key("enter", None, size) {
                         self.home_open_chosen();
                     }
                 }
+                Focus::Remote(_) => {}
             },
             "space" => match home.focus {
-                Focus::Button(b) => self.home_button(b),
+                Focus::Button(b) if l.off(b).is_none() => self.home_button(b),
                 _ => return false,
             },
             "up" | "down" => match home.focus {
@@ -767,6 +1040,7 @@ impl Studio {
                     }
                     home.touched = true;
                 }
+                Focus::Remote(_) => return false,
             },
             "home" | "end" if matches!(home.focus, Focus::Search | Focus::List) => {
                 let n = home.pick.nav().len();
@@ -796,6 +1070,8 @@ impl Studio {
     pub(crate) fn home_typing(&self) -> Option<&PickList> {
         let home = self.home.as_ref().filter(|_| self.home_shown())?;
         (home.has_songs()
+            && home.searchable()
+            && self.remote_view.add.is_none()
             && self.popup.is_none()
             && self.settings.is_none()
             && self.palette.is_none()
@@ -831,8 +1107,10 @@ pub fn paint(pen: &mut Pen, studio: &Studio, g: &Geometry) {
     };
     for b in Button::ALL {
         let r = l.button(b);
-        let hot = hover == Some(Spot::Button(b));
-        paint_button(pen, b, r, l.keys, hot);
+        let on = l.off(b).is_none();
+        let hot = on && hover == Some(Spot::Button(b));
+        let keys = if l.keys { b.keys() } else { "" };
+        paint_left_button(pen, b.icon(), b.label(), keys, r, b == Button::New, hot, on);
         if home.focus == Focus::Button(b) {
             pen.outline(r, c.ring, Radius::S, 2.0);
         }
@@ -851,6 +1129,11 @@ pub fn paint(pen: &mut Pen, studio: &Studio, g: &Geometry) {
     if let Some(r) = l.search {
         paint_search(pen, home, r);
     }
+    // Another PC being reached, or that cannot be: remote control draws the list (UI-391).
+    if home.host.is_some() && l.shown.as_ref().is_some_and(|s| s.dead().is_some()) {
+        crate::remote::view::home::paint(pen, studio, g, &l);
+        return;
+    }
     for cell in &l.cells {
         let hot = match cell.look {
             Look::Row => l
@@ -867,6 +1150,7 @@ pub fn paint(pen: &mut Pen, studio: &Studio, g: &Geometry) {
     {
         pen.outline(*r, c.ring, Radius::S, 2.0);
     }
+    crate::remote::view::home::paint(pen, studio, g, &l);
 }
 
 /// The search at the heading's right: what is typed, or 「検索」, and the caret while it has
@@ -878,39 +1162,52 @@ fn paint_search(pen: &mut Pen, home: &Home, r: Rect) {
 }
 
 /// A button of the left column: 新規 filled, the others on the paper until the pointer is
-/// over them.
-fn paint_button(pen: &mut Pen, b: Button, r: Rect, keys: bool, hot: bool) {
+/// over them. One that cannot be pressed now (another PC is chosen, UI-391) is faint, and 新規
+/// loses its colour.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn paint_left_button(
+    pen: &mut Pen,
+    icon: &str,
+    label: &str,
+    keys: &str,
+    r: Rect,
+    primary: bool,
+    hot: bool,
+    on: bool,
+) {
     let c = pen.c;
-    let primary = b == Button::New;
-    let (face, ink, soft) = match (primary, hot) {
-        (true, false) => (Some(c.fill), c.on_fill, c.on_fill),
-        (true, true) => (Some(c.fill_hover), c.on_fill, c.on_fill),
-        (false, false) => (None, c.ink_strong, c.ink),
-        (false, true) => (Some(c.hover), c.ink_strong, c.ink),
+    let (face, ink, soft) = match (primary, hot, on) {
+        (true, _, false) => (Some(c.surface_3), c.ink_disabled, c.ink_disabled),
+        (false, _, false) => (None, c.ink_disabled, c.ink_disabled),
+        (true, false, true) => (Some(c.fill), c.on_fill, c.on_fill),
+        (true, true, true) => (Some(c.fill_hover), c.on_fill, c.on_fill),
+        (false, false, true) => (None, c.ink_strong, c.ink),
+        (false, true, true) => (Some(c.hover), c.ink_strong, c.ink),
     };
     if let Some(face) = face {
         pen.round(r, face, Radius::S);
     }
     let pad = BUTTON_PAD;
+    let icon_name = icon;
     let icon = Rect::new(
         r.x + pad,
         r.y + (r.h - L::ICON_SIZE) / 2.0,
         L::ICON_SIZE,
         L::ICON_SIZE,
     );
-    pen.icon(b.icon(), icon, ink);
+    pen.icon(icon_name, icon, ink);
     let x = icon.right() + Space::X2.px();
     pen.text(
-        b.label(),
+        label,
         FontSize::Small,
         Weight::Medium,
         ink,
         Rect::new(x, r.y, (r.right() - x).max(0.0), r.h),
         Align::Left,
     );
-    if keys && !b.keys().is_empty() {
+    if !keys.is_empty() {
         pen.text(
-            b.keys(),
+            keys,
             FontSize::Caption,
             Weight::Regular,
             soft,

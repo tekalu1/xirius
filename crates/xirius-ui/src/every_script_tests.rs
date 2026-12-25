@@ -180,6 +180,7 @@ fn key(studio: &mut Studio, g: &crate::studio::Geometry, source: &str) -> Result
         .or_else(|| (key.chars().count() == 1).then(|| key.to_string()))
         .filter(|_| !m.control && !m.alt && !m.platform);
     let taken = studio.unsaved_key(key)
+        || studio.remote_bar_key(key)
         || studio.prepare_key(key)
         || studio.opening_key(key)
         || studio.saving_key(key)

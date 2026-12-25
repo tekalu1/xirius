@@ -245,6 +245,7 @@ impl Studio {
             self.cancel_browser_menu();
         }
         if self.unsaved_key(key)
+            || self.remote_bar_key(key)
             || self.prepare_key(key)
             || self.opening_key(key)
             || self.saving_key(key)

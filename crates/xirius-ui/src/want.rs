@@ -110,6 +110,13 @@ impl Hit {
             Hit::Start(entry) => entry.want(),
             Hit::Entrance(part) => part.want(),
             Hit::Home(spot) => spot.want(),
+            Hit::Remote(spot) => {
+                use crate::remote::view::bar::Spot;
+                match spot {
+                    Spot::Menu | Spot::Away => Want::Plain,
+                    Spot::Tag | Spot::MenuCut | Spot::Button(_) => Want::Press,
+                }
+            }
             Hit::Rec(part) => part.want(),
             Hit::Toast(part) => part.want(),
         })
@@ -254,8 +261,12 @@ impl crate::home::Spot {
     pub fn want(self) -> Want {
         use crate::home::Spot;
         match self {
-            Spot::Search => Want::Text,
-            Spot::Button(_) | Spot::Device | Spot::SearchClear | Spot::Row(..) => Want::Press,
+            Spot::Search | Spot::Remote(crate::remote::view::home::Part::Field) => Want::Text,
+            Spot::Button(_)
+            | Spot::Device
+            | Spot::SearchClear
+            | Spot::Row(..)
+            | Spot::Remote(_) => Want::Press,
         }
     }
 }

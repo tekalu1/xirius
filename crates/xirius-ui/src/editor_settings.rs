@@ -40,14 +40,17 @@ impl Studio {
         if self.home_shown() {
             return crate::topbar::BarLayout::logo_only(width);
         }
-        crate::topbar::BarLayout::of_save(
+        let mut layout = crate::topbar::BarLayout::of_save(
             width,
             &self.project().name,
             self.tool_area() == Area::Arrange,
             self.draw_length_text().is_some(),
             self.save_mark() == crate::keep::SaveMark::Failed,
             &self.grid_text(),
-        )
+        );
+        // The mark of the PC operated makes its room (UI-391).
+        crate::remote::view::bar::fit(self, &mut layout);
+        layout
     }
 
     /// The tool the arrow turns into while Ctrl is held (the "alternative tool"), which the top

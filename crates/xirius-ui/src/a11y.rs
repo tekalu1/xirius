@@ -200,6 +200,11 @@ pub fn marks(s: &Studio, g: &Geometry) -> Vec<Mark> {
     if s.settings.is_some() || s.opening.is_some() || s.sound_preparing() {
         return Vec::new();
     }
+    // Remote control's mark and cards (UI-391); a card covers the rest.
+    let remote = crate::remote::view::bar::marks(s, g);
+    if s.remote_card().is_some() {
+        return remote;
+    }
     if s.popup.is_none() && s.home_shown() {
         return home_marks(s, g);
     }
@@ -510,6 +515,7 @@ pub fn marks(s: &Studio, g: &Geometry) -> Vec<Mark> {
     out.extend(file_marks(s, g));
     out.extend(drawer_marks(s, g));
     out.extend(loop_marks(s, g));
+    out.extend(remote);
     out
 }
 
@@ -677,6 +683,11 @@ pub fn home_marks(s: &Studio, g: &Geometry) -> Vec<Mark> {
         }
     };
     let mut out = Vec::new();
+    // Remote control's parts (UI-391); its card covers the rest.
+    let remote = crate::remote::view::home::marks(s, &l);
+    if s.remote_view.add.is_some() && !remote.is_empty() {
+        return remote;
+    }
     for b in Button::ALL {
         let label = match b.keys() {
             "" => b.label().to_string(),
@@ -692,8 +703,13 @@ pub fn home_marks(s: &Studio, g: &Geometry) -> Vec<Mark> {
         if home.focus == Focus::Button(b) {
             m.node.set_selected(true);
         }
+        if let Some(why) = l.off(b) {
+            m.node.set_disabled();
+            m.node.set_description(why.to_string());
+        }
         out.push(m);
     }
+    out.extend(remote);
     if let Some(r) = l.no_device {
         let mut m = mark(
             "home-no-device".into(),
@@ -735,7 +751,11 @@ pub fn home_marks(s: &Studio, g: &Geometry) -> Vec<Mark> {
         l.list(),
         None,
     );
-    for (i, r) in &l.rows {
+    // Another PC's songs on their way: the rows only hold their place.
+    if home.placeholder() {
+        list.node.set_busy();
+    }
+    for (i, r) in l.rows.iter().filter(|_| !home.placeholder()) {
         let Some(row) = rows.get(*i) else {
             continue;
         };

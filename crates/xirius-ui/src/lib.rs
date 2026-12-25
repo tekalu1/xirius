@@ -515,6 +515,8 @@ pub const SCRIPTS: &[(&str, &[shot::Shot])] = &[
     ("rec", rec_shots::REC),
     ("record-loss", record_loss_shots::SHOTS),
     ("recux", recux_shots::RECUX),
+    ("remote", remote::view::shots::SHOTS),
+    ("remote-narrow", remote::view::shots::NARROW),
     ("rename-undo", rename_undo_shots::SHOTS),
     ("repaint", repaint_shots::REPAINT),
     ("ripple", ripple_shots::SHOTS),
