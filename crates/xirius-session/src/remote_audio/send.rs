@@ -8,8 +8,26 @@ use xirius_engine::tap::{HeardSegment, HeardTap};
 
 use super::packet::{FRAME, MAX_MARKS, MAX_PACKET, Mark, Packet, RATE, Stamp, header_len};
 
-/// 160 kbps: enough to judge a mix, and at most about 800 bytes a slot.
-pub const BITRATE: i32 = 160_000;
+/// The bit rates to pick from, by the path the packets take; see [`Sender::set_bitrate`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Bitrate {
+    /// 160 kbps: enough to judge a mix, at most about 800 bytes a slot. For a direct path.
+    #[default]
+    Kbps160,
+    /// 96 kbps, about 14 KB/s with the headers. For a relay, which slows down rather than
+    /// drops once it carries more than about 30 KB/s, the session's other traffic included.
+    Kbps96,
+}
+
+impl Bitrate {
+    pub const fn bps(self) -> i32 {
+        match self {
+            Bitrate::Kbps160 => 160_000,
+            Bitrate::Kbps96 => 96_000,
+        }
+    }
+}
+
 /// Frames of 48 kHz audio the decoder's output lags the encoder's input by (measured; tested).
 pub const CODEC_DELAY: u64 = 312;
 /// Silence for this many slots (1 s) stops the audio; only the position is sent after.
@@ -23,6 +41,7 @@ const CHUNK_IN: usize = 480;
 /// never waits; the caller sends what it is given, in order or not.
 pub struct Sender {
     rate: u32,
+    bitrate: Bitrate,
     encoder: OpusEncoder,
     convert: Option<Convert>,
     /// 48 kHz frames not yet in a slot, interleaved; under one slot between pushes.
@@ -56,7 +75,8 @@ impl Sender {
     pub fn new(host_rate: u32) -> Result<Sender, String> {
         let mut encoder = OpusEncoder::new(RATE as i32, 2, Application::Audio)
             .map_err(|e| format!("Opus encoder: {e}"))?;
-        encoder.bitrate_bps = BITRATE;
+        let bitrate = Bitrate::default();
+        encoder.bitrate_bps = bitrate.bps();
         let convert = if host_rate == RATE {
             None
         } else {
@@ -74,6 +94,7 @@ impl Sender {
         };
         Ok(Sender {
             rate: host_rate,
+            bitrate,
             encoder,
             convert,
             input: Vec::with_capacity(FRAME * 4),
@@ -89,6 +110,17 @@ impl Sender {
             opus: vec![0; MAX_PACKET],
             wire: Vec::with_capacity(MAX_PACKET),
         })
+    }
+
+    /// Changes the bit rate from the next slot on, while playing. The encoder carries on
+    /// rather than restarting, so the audio has no gap or click at the change.
+    pub fn set_bitrate(&mut self, bitrate: Bitrate) {
+        self.bitrate = bitrate;
+        self.encoder.bitrate_bps = bitrate.bps();
+    }
+
+    pub fn bitrate(&self) -> Bitrate {
+        self.bitrate
     }
 
     /// Reads everything the tap holds, handing each finished packet to `send`.

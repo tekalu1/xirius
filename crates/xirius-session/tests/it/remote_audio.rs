@@ -3,12 +3,13 @@
 //! apart, and packets arrive late, out of order or not at all. Nothing reaches a speaker.
 
 use std::cmp::Reverse;
-use std::collections::BinaryHeap;
+use std::collections::{BinaryHeap, VecDeque};
 
 use xirius_engine::tap::HeardSegment;
 use xirius_session::remote_audio::packet::{FRAME, MAX_PACKET, Mark, Packet, Stamp};
-use xirius_session::remote_audio::receive::{MAX_MS, MIN_MS};
-use xirius_session::remote_audio::{Player, Receiver, Sender, play};
+use xirius_session::remote_audio::receive::{MAX_MS, MIN_MS, RELAY_MAX_MS};
+use xirius_session::remote_audio::send::CODEC_DELAY;
+use xirius_session::remote_audio::{Bitrate, Player, Receiver, Sender, play};
 
 /// xorshift64*: the same run every time, no dependency.
 struct Rng(u64);
@@ -136,6 +137,7 @@ struct Net {
     jitter_ns: u64,
     flight: BinaryHeap<Reverse<(u64, u64, Vec<u8>)>>,
     sent: u64,
+    bytes: u64,
     largest: usize,
 }
 
@@ -147,6 +149,7 @@ impl Net {
             jitter_ns: jitter_ms * 1_000_000,
             flight: BinaryHeap::new(),
             sent: 0,
+            bytes: 0,
             largest: 0,
         }
     }
@@ -154,6 +157,7 @@ impl Net {
     fn send(&mut self, now_ns: u64, packet: &[u8]) {
         self.largest = self.largest.max(packet.len());
         self.sent += 1;
+        self.bytes += packet.len() as u64;
         if self.rng.unit() < self.loss {
             return;
         }
@@ -168,6 +172,86 @@ impl Net {
             let Reverse((_, _, packet)) = self.flight.pop().unwrap();
             take(&packet);
         }
+    }
+}
+
+/// Where the sender's packets go.
+trait Link {
+    fn send(&mut self, now_ns: u64, packet: &[u8]);
+}
+
+impl Link for Net {
+    fn send(&mut self, now_ns: u64, packet: &[u8]) {
+        Net::send(self, now_ns, packet);
+    }
+}
+
+/// A relay, as measured with both ends on one PC and no direct path: nothing lost, in
+/// order, 165 ms there and back, at most 30 KB/s (more is queued, not dropped), and now
+/// and then nothing for 400 ms, then all of it at once.
+struct Relay {
+    rng: Rng,
+    /// The first stall starts at this wall time; each next one 20 to 100 s later.
+    next_stall: u64,
+    stall_end: u64,
+    stalls: Vec<u64>,
+    /// When the relay is through with what it was given.
+    free_at: u64,
+    last_arrival: u64,
+    flight: VecDeque<(u64, Vec<u8>)>,
+    sent: u64,
+    bytes: u64,
+    largest: usize,
+}
+
+const RELAY_ONE_WAY_NS: u64 = 82_500_000;
+const RELAY_JITTER_NS: u64 = 10_000_000;
+const RELAY_BYTES_PER_S: u64 = 30_000;
+const STALL_NS: u64 = 400_000_000;
+
+impl Relay {
+    fn new(seed: u64, first_stall_s: u64) -> Relay {
+        Relay {
+            rng: Rng(seed),
+            next_stall: first_stall_s * 1_000_000_000,
+            stall_end: 0,
+            stalls: Vec::new(),
+            free_at: 0,
+            last_arrival: 0,
+            flight: VecDeque::new(),
+            sent: 0,
+            bytes: 0,
+            largest: 0,
+        }
+    }
+
+    fn arrived(&mut self, now_ns: u64, mut take: impl FnMut(&[u8])) {
+        while let Some((at, _)) = self.flight.front()
+            && *at <= now_ns
+        {
+            let (_, packet) = self.flight.pop_front().unwrap();
+            take(&packet);
+        }
+    }
+}
+
+impl Link for Relay {
+    fn send(&mut self, now_ns: u64, packet: &[u8]) {
+        self.largest = self.largest.max(packet.len());
+        self.sent += 1;
+        self.bytes += packet.len() as u64;
+        if now_ns >= self.next_stall {
+            self.stalls.push(self.next_stall);
+            self.stall_end = self.next_stall + STALL_NS;
+            let gap_s = 20.0 + self.rng.unit() * 80.0;
+            self.next_stall += (gap_s * 1e9) as u64;
+        }
+        let ready = now_ns.max(self.stall_end).max(self.free_at);
+        self.free_at = ready + packet.len() as u64 * 1_000_000_000 / RELAY_BYTES_PER_S;
+        let jitter = (self.rng.unit() * RELAY_JITTER_NS as f64) as u64;
+        let at = (self.free_at + RELAY_ONE_WAY_NS + jitter).max(self.last_arrival);
+        self.last_arrival = at;
+        self.flight.push_back((at, packet.to_vec()));
     }
 }
 
@@ -202,7 +286,7 @@ impl Side {
         }
     }
 
-    fn run_until(&mut self, now_ns: u64, net: &mut Net) {
+    fn run_until(&mut self, now_ns: u64, net: &mut impl Link) {
         let mut segments = Vec::new();
         loop {
             let end = (self.blocks + 1) * self.block as u64;
@@ -277,9 +361,11 @@ fn ten_minutes_of_loss_jitter_and_drift_keep_the_buffer_at_its_target() {
             net.arrived(now, |p| receiver.push(p));
             let out = receiver.render();
             assert!(out.left.iter().chain(out.right).all(|x| x.is_finite()));
-            // After the first 30 s, once a second: the buffer's average against its target.
+            // After the first minute, once a second: the buffer's average against its target.
+            // Until the worst of the jitter has come, the target may still rise by 10 ms or
+            // more at once, and the speed fills the buffer up to it at 1 ms a second.
             let second = u64::from(rate) / chunk;
-            if n > 30 * second && n % second == 0 {
+            if n > 60 * second && n % second == 0 {
                 let off = receiver.buffered_ms() - receiver.target_ms();
                 worst_off = worst_off.max(off.abs());
                 sum_off += off.abs();
@@ -306,7 +392,7 @@ fn ten_minutes_of_loss_jitter_and_drift_keep_the_buffer_at_its_target() {
             0,
             "{stats:?}"
         );
-        // Seeds 1 to 10: at most 8.1 ms off, about 2 ms on average.
+        // Seeds 1 to 10: at most 8.4 ms off, about 2 ms on average.
         assert!(worst_off <= 10.0, "buffer {worst_off:.1} ms off its target");
         assert!(targets.0 >= MIN_MS as f64 && targets.1 <= MAX_MS as f64);
         // 50 ms of jitter needs about 50 + 20 ms; it must not have run away to the limit.
@@ -629,4 +715,249 @@ fn a_real_engine_s_heard_tap_goes_out_and_comes_back() {
     let heard = receiver.heard_at(last).expect("a position for the output");
     assert!(!heard.playing, "the host has no song playing");
     assert!(heard.position > 0 && heard.position < 200 * 512);
+}
+
+#[test]
+fn through_a_relay_that_stalls_for_400_ms_only_the_first_stall_is_heard() {
+    // 96 kbps and a 600 ms limit, as the caller sets them for a relay. The first stall
+    // comes with 60 ms buffered and is heard; the buffer grows to cover the next ones.
+    for (seed, host_ppm, device_ppm) in [(21, 200.0, -200.0), (22, -200.0, 200.0)] {
+        let rate = 48_000;
+        let mut side = Side::new(Host::new(rate, true), host_ppm);
+        side.sender.set_bitrate(Bitrate::Kbps96);
+        let mut relay = Relay::new(seed, 15);
+        let mut receiver = Receiver::new(rate).unwrap();
+        receiver.set_max_ms(RELAY_MAX_MS);
+        let chunk = receiver.chunk() as u64;
+        let total = u64::from(rate) * 600 / chunk;
+        let mut dropped_at = Vec::new();
+        // Concealed slots from 3 s after the first stall on.
+        let mut concealed_after = 0;
+        let mut most_target = 0.0f64;
+        let mut last = receiver.stats();
+        for n in 0..total {
+            let now = clock_ns(n * chunk, rate, device_ppm);
+            side.run_until(now, &mut relay);
+            relay.arrived(now, |p| receiver.push(p));
+            let out = receiver.render();
+            assert!(out.left.iter().chain(out.right).all(|x| x.is_finite()));
+            let stats = receiver.stats();
+            if stats.dropouts > last.dropouts {
+                dropped_at.push(now);
+            }
+            if relay
+                .stalls
+                .first()
+                .is_some_and(|s| now > s + 3_000_000_000)
+            {
+                concealed_after += stats.concealed - last.concealed;
+            }
+            last = stats;
+            most_target = most_target.max(receiver.target_ms());
+        }
+        let stats = receiver.stats();
+        let kbs = relay.bytes as f64 / 600.0 / 1000.0;
+        eprintln!(
+            "seed {seed}: {} stalls, dropouts at {:?} s, {concealed_after} concealed after the first, target {:.1} (most {most_target:.1}) ms, buffer {:.1} ms, {kbs:.1} KB/s, largest packet {} B, {stats:?}",
+            relay.stalls.len(),
+            dropped_at
+                .iter()
+                .map(|t| *t / 1_000_000_000)
+                .collect::<Vec<_>>(),
+            receiver.target_ms(),
+            receiver.buffered_ms(),
+            relay.largest,
+        );
+        assert!(
+            relay.stalls.len() >= 6,
+            "only {} stalls",
+            relay.stalls.len()
+        );
+        // The first stall, and nothing after.
+        assert!(stats.dropouts <= 1, "{stats:?}");
+        for at in &dropped_at {
+            assert!(
+                *at < relay.stalls[1],
+                "a dropout at {at} ns, after the first stall"
+            );
+        }
+        assert_eq!(concealed_after, 0, "slots concealed after the first stall");
+        assert_eq!(
+            stats.skipped + stats.malformed + stats.restarts,
+            0,
+            "{stats:?}"
+        );
+        // About the stall and a margin, not the limit.
+        assert!(most_target <= 500.0, "target rose to {most_target:.1} ms");
+        // Well within what the relay carries.
+        assert!(
+            kbs * 1000.0 < RELAY_BYTES_PER_S as f64 / 2.0,
+            "{kbs:.1} KB/s"
+        );
+    }
+}
+
+#[test]
+fn switching_from_relay_to_direct_while_playing_cuts_nothing() {
+    let rate = 48_000;
+    let mut side = Side::new(Host::new(rate, true), 0.0);
+    side.sender.set_bitrate(Bitrate::Kbps96);
+    let mut relay = Relay::new(31, 5);
+    let mut direct = Net::new(0.0, 20, 31);
+    let mut receiver = Receiver::new(rate).unwrap();
+    receiver.set_max_ms(RELAY_MAX_MS);
+    let chunk = receiver.chunk() as u64;
+    let second = u64::from(rate) / chunk;
+    let switch_at = 30 * second;
+    let total = 300 * second;
+    let mut at_switch = None;
+    let mut buffered = Vec::new();
+    for n in 0..total {
+        let now = clock_ns(n * chunk, rate, 0.0);
+        if n == switch_at {
+            // A direct path is found: both ends move to it, the relay's packets still coming.
+            side.sender.set_bitrate(Bitrate::Kbps160);
+            receiver.set_max_ms(MAX_MS);
+            at_switch = Some((receiver.stats(), receiver.buffered_ms()));
+        }
+        if n < switch_at {
+            side.run_until(now, &mut relay);
+        } else {
+            side.run_until(now, &mut direct);
+        }
+        relay.arrived(now, |p| receiver.push(p));
+        direct.arrived(now, |p| receiver.push(p));
+        let out = receiver.render();
+        assert!(out.left.iter().chain(out.right).all(|x| x.is_finite()));
+        if n >= switch_at && n % second == 0 {
+            buffered.push((receiver.buffered_ms(), receiver.target_ms()));
+        }
+    }
+    let (before, buffered_then) = at_switch.unwrap();
+    let after = receiver.stats();
+    let (end, target) = *buffered.last().unwrap();
+    eprintln!(
+        "buffer {buffered_then:.1} ms at the switch, {end:.1} ms (target {target:.1}) {} s after; before {before:?}, after {after:?}",
+        buffered.len(),
+    );
+    // Nothing cut, skipped or concealed after the switch.
+    assert_eq!(after.dropouts, before.dropouts, "{after:?}");
+    assert_eq!(after.concealed, before.concealed, "{after:?}");
+    assert_eq!(after.skipped, 0, "{after:?}");
+    assert!(
+        buffered_then > MAX_MS as f64,
+        "the relay's buffer was over the new limit"
+    );
+    // Toward the new target slowly: once the direct path's earlier packets are in, by the
+    // speed's 1 ms a second at most (the average a little noisy over 10 s).
+    let high = buffered[5].0;
+    for w in buffered[5..].windows(11) {
+        let fell = w[0].0 - w[10].0;
+        assert!(fell <= 12.0, "the buffer fell {fell:.1} ms in 10 s");
+    }
+    let rate_ms = (high - end) / (buffered.len() - 6) as f64;
+    eprintln!("drained {rate_ms:.2} ms a second, from {high:.1} ms");
+    assert!(rate_ms > 0.8 && rate_ms <= 1.02, "{rate_ms:.2} ms a second");
+    assert!(target <= MAX_MS as f64);
+    // 96 kbps through the relay, 160 direct: header and audio about 290 and 450 bytes.
+    let relay_mean = relay.bytes as f64 / relay.sent as f64;
+    let direct_mean = direct.bytes as f64 / direct.sent as f64;
+    eprintln!("{relay_mean:.0} B a packet by relay, {direct_mean:.0} B direct");
+    assert!(relay_mean < 320.0 && direct_mean > 400.0);
+}
+
+#[test]
+fn the_bit_rate_changes_between_slots_without_a_click() {
+    let rate = 48_000;
+    let mut host = Host::new(rate, true);
+    let mut sender = Sender::new(rate).unwrap();
+    let mut input = Vec::new();
+    let mut packets = Vec::new();
+    let mut segments = Vec::new();
+    let mut switches = Vec::new();
+    let block = 240;
+    for b in 0..rate as usize * 8 / block {
+        // Every 1.25 s, at whatever point of a slot.
+        if b > 0 && b % 250 == 0 {
+            let to = match sender.bitrate() {
+                Bitrate::Kbps160 => Bitrate::Kbps96,
+                Bitrate::Kbps96 => Bitrate::Kbps160,
+            };
+            sender.set_bitrate(to);
+            switches.push(input.len() / FRAME);
+        }
+        segments.clear();
+        host.block(block, &mut segments);
+        for (segment, samples) in &segments {
+            input.extend(samples.chunks(2).map(|p| p[0]));
+            sender.push(segment, samples, &mut |p| packets.push(p.to_vec()));
+        }
+    }
+    let mut decoder = opus_pure::OpusDecoder::new(48_000, 2).unwrap();
+    let mut pcm = vec![0.0f32; FRAME * 2];
+    let mut out = Vec::new();
+    let mut sizes = Vec::new();
+    for (i, p) in packets.iter().enumerate() {
+        let packet = Packet::parse(p).unwrap();
+        assert!(!packet.fresh || i == 0, "the encoder restarted at slot {i}");
+        assert_eq!(
+            decoder.decode(packet.audio, FRAME, &mut pcm).unwrap(),
+            FRAME
+        );
+        out.extend(pcm.chunks(2).map(|p| p[0]));
+        sizes.push(packet.audio.len());
+    }
+    let delay = CODEC_DELAY as usize;
+    let snr = |s: usize| {
+        let (mut signal, mut error) = (0.0f64, 0.0f64);
+        for i in s * FRAME..(s + 1) * FRAME {
+            let x = f64::from(input[i - delay]);
+            signal += x * x;
+            error += (x - f64::from(out[i])).powi(2);
+        }
+        10.0 * (signal / error).log10()
+    };
+    let slots = out.len() / FRAME;
+    let near = |s: usize| switches.iter().any(|&w| s >= w && s < w + 3);
+    let worst = |at_switch: bool| {
+        (5..slots)
+            .filter(|&s| near(s) == at_switch)
+            .map(snr)
+            .fold(f64::MAX, f64::min)
+    };
+    let mean_size = |from: usize, to: usize| {
+        sizes[from + 3..to].iter().sum::<usize>() as f64 / (to - from - 3) as f64
+    };
+    // The largest error in a slot: a click or a gap stands out here, however short.
+    let peak = |s: usize| {
+        (s * FRAME..(s + 1) * FRAME)
+            .map(|i| (input[i - delay] - out[i]).abs())
+            .fold(0.0f32, f32::max)
+    };
+    let most = |at_switch: bool| {
+        (5..slots)
+            .filter(|&s| near(s) == at_switch)
+            .map(peak)
+            .fold(0.0f32, f32::max)
+    };
+    let (at_switch, elsewhere) = (worst(true), worst(false));
+    let (peak_at_switch, peak_elsewhere) = (most(true), most(false));
+    eprintln!(
+        "{} switches; worst slot {at_switch:.1} dB and peak error {peak_at_switch:.3} at a switch, {elsewhere:.1} dB and {peak_elsewhere:.3} elsewhere; {:.0} B a slot at 160 kbps, {:.0} B at 96",
+        switches.len(),
+        mean_size(0, switches[0]),
+        mean_size(switches[0], switches[1])
+    );
+    assert!(switches.len() >= 5);
+    // The slot where the rate falls may take a few dB while the encoder settles (seen:
+    // 2.3 dB in one of 6), but no more error at any instant than elsewhere.
+    assert!(
+        at_switch >= elsewhere - 3.0,
+        "{at_switch:.1} dB at a switch, {elsewhere:.1} elsewhere"
+    );
+    assert!(
+        peak_at_switch <= 1.25 * peak_elsewhere,
+        "peak error {peak_at_switch:.3} at a switch, {peak_elsewhere:.3} elsewhere"
+    );
+    assert!(mean_size(0, switches[0]) > 1.4 * mean_size(switches[0], switches[1]));
 }
