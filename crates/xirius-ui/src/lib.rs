@@ -281,6 +281,7 @@ pub mod record_loss;
 pub mod record_loss_shots;
 pub mod recovery_card;
 pub mod recux_shots;
+pub mod remote;
 pub mod rename_undo_shots;
 pub mod repaint_shots;
 #[cfg(test)]
