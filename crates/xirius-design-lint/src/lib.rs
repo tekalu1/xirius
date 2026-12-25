@@ -14,6 +14,7 @@ pub mod css;
 mod cursor;
 mod list_menu;
 mod ops_coverage;
+mod owner_reads;
 pub mod rule;
 mod scan;
 pub mod tokens;
@@ -84,6 +85,10 @@ pub fn lint_source(label: &str, source: &str) -> Vec<Violation> {
         hits.extend(ops_coverage::scan(&file));
         hits.extend(list_menu::scan(&file, label));
         hits.extend(cursor::scan(&file));
+        // 撮影の道具（`*_shots.rs`）は試験と同じく、再生機の中身を見て確かめてよい。
+        if !label.ends_with("_shots.rs") {
+            hits.extend(owner_reads::scan(&file));
+        }
     }
     let mut directives = allow::parse(source);
     let mut out = Vec::new();
@@ -203,10 +208,57 @@ pub fn lint_workspace(root: &Path, config: &Config) -> io::Result<Report> {
                 .to_string_lossy()
                 .replace('\\', "/");
             report.files_checked += 1;
-            report.violations.extend(lint_source(&label, &source));
+            let mut found = lint_source(&label, &source);
+            host_only(&label, &mut found, config);
+            report.violations.extend(found);
+        }
+    }
+    for (i, h) in config.host_only.iter().enumerate() {
+        let twice = config.host_only[..i].iter().any(|o| o.file == h.file);
+        if twice || !root.join(&h.file).is_file() {
+            report.violations.push(Violation {
+                file: "design-lint.toml".into(),
+                line: 1,
+                rule: Rule::OwnerReads,
+                message: format!(
+                    "host_only の `{}` が{}（表を直す）",
+                    h.file,
+                    if twice {
+                        " 2 度書かれている"
+                    } else {
+                        "無い"
+                    }
+                ),
+            });
         }
     }
     Ok(report)
+}
+
+/// 曲を持つ PC だけの仕事として `design-lint.toml` の `[[host_only]]` が数を固定したファイルでは、
+/// 再生機の中身に触る所が、ちょうどその数なら通す。多ければ 1 件ずつ、少なければ表を直すよう
+/// 1 件出す。履歴・保存の状態を直に聞く所は、表があっても通さない。
+fn host_only(label: &str, found: &mut Vec<Violation>, config: &Config) {
+    let Some(h) = config.host_only.iter().find(|h| h.file == label) else {
+        return;
+    };
+    let is_host =
+        |v: &Violation| v.rule == Rule::OwnerReads && v.message.starts_with(owner_reads::HOST_MARK);
+    let n = found.iter().filter(|v| is_host(v)).count();
+    if n <= h.count {
+        found.retain(|v| !is_host(v));
+    }
+    if n < h.count {
+        found.push(Violation {
+            file: label.to_string(),
+            line: 1,
+            rule: Rule::OwnerReads,
+            message: format!(
+                "曲を持つ PC だけの仕事が {n} か所に減った。design-lint.toml の host_only の数（{}）を {n} に直す",
+                h.count
+            ),
+        });
+    }
 }
 
 fn collect_rs(dir: &Path, out: &mut Vec<PathBuf>) -> io::Result<()> {

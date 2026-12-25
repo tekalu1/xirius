@@ -121,8 +121,7 @@ impl Studio {
             }
         }
         if self.other.loaded.is_some()
-            && (!self.toast_is(Answer::UndoReload)
-                || self.other.loaded != Some(self.song.session().cursor()))
+            && (!self.toast_is(Answer::UndoReload) || self.other.loaded != Some(self.song.cursor()))
         {
             self.other.loaded = None;
             if self.toast_is(Answer::UndoReload) {
@@ -137,9 +136,9 @@ impl Studio {
         if let Some(reply) = reply {
             monitor.pending = false;
             // A local save after request acceptance wins over the older read.
-            if self.song.session().disk_fingerprint() == reply.request.saved.as_deref() {
+            if self.song.disk_fingerprint() == reply.request.saved.as_deref() {
                 match reply.disk {
-                    Ok(Some(disk)) if self.song.session().disk_hash_is(disk.hash()) => {
+                    Ok(Some(disk)) if self.song.disk_hash_is(disk.hash()) => {
                         if let Some(m) = &mut self.other.window {
                             m.accept = false;
                             m.accept_model = None;
@@ -169,7 +168,7 @@ impl Studio {
                             || (self.other.asked.as_deref() != Some(&hash)
                                 && self.other.refused.as_deref() != Some(&hash))
                         {
-                            if (!accepted && self.song.session().is_dirty())
+                            if (!accepted && self.song.is_dirty())
                                 || !Arc::ptr_eq(&reply.request.model, &self.project())
                             {
                                 self.other.asked = Some(hash);
@@ -235,7 +234,7 @@ impl Studio {
             sequence: self.other.window.as_ref().map_or(1, |m| m.next + 1),
             now,
             model: self.project(),
-            saved: self.song.session().disk_fingerprint().map(str::to_owned),
+            saved: self.song.disk_fingerprint().map(str::to_owned),
             force: self
                 .other
                 .window
@@ -354,7 +353,7 @@ mod tests {
                 std::thread::yield_now();
             }
             assert!(s.project().tracks.values().any(|t| t.name == "External"));
-            assert!(!s.song.session().is_dirty());
+            assert!(!s.song.is_dirty());
             assert!(s.preparing.is_none() && s.recovery.is_none());
             s.other_undo(None);
             s.wait_for_save();

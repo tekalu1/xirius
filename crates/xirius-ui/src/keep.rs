@@ -120,13 +120,13 @@ impl Keep {
             // A song with no place of its own yet: nothing done, or undone back to empty, is
             // nothing to show, as leaving it asks nothing (`save_ask`).
             let empty = song.steps() == 0 || bare_project(&song.project());
-            return if empty && !song.session().plugin_edits_need_save() {
+            return if empty && !song.plugin_edits_need_save() {
                 SaveMark::Hidden
             } else {
                 SaveMark::Unsaved
             };
         }
-        if song.session().unsaved() {
+        if song.unsaved() {
             SaveMark::Unsaved
         } else if now < self.flash_until {
             SaveMark::Saving
@@ -560,7 +560,7 @@ impl Studio {
         }
         // A failed step or save point keeps the warning. Handing another point to the writer
         // cannot clear it; that batch must finish without a failed write.
-        let errors = self.song.session().take_write_failures();
+        let errors = self.song.take_write_failures();
         if !errors.is_empty() {
             self.keep.auto_failed = true;
         }
@@ -633,7 +633,7 @@ impl Studio {
             let kept = self.song.record_dir().is_some() || self.keep.root().is_some();
             (kept && self.song.steps() > 0 && self.empty_draft().is_none()).then_some(true)
         } else {
-            self.song.session().unsaved().then_some(false)
+            self.song.unsaved().then_some(false)
         }
     }
 

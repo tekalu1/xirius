@@ -35,6 +35,9 @@ pub enum Rule {
     ListMenu,
     /// 押せる物（左の押下・クリック・ドラッグを受ける要素）にポインターの形が無い（UI-385）。
     Cursor,
+    /// 画面が再生機の中身（`host()`）や履歴・保存の状態（`session().can_undo()` など）に直に
+    /// 触る。曲を持つ PC だけの仕事は `design-lint.toml` の `[[host_only]]` で数を固定する。
+    OwnerReads,
     /// 例外の印に理由が無い。
     AllowWithoutReason,
     /// 例外の印の規則名が知らない物。
@@ -67,7 +70,7 @@ impl Rule {
         Rule::Cursor,
     ];
 
-    pub const ALL: [Rule; 22] = [
+    pub const ALL: [Rule; 23] = [
         Rule::UiBlockingIo,
         Rule::OpsCoverage,
         Rule::RawColor,
@@ -86,6 +89,7 @@ impl Rule {
         Rule::FillInk,
         Rule::ListMenu,
         Rule::Cursor,
+        Rule::OwnerReads,
         Rule::AllowWithoutReason,
         Rule::UnknownRule,
         Rule::UnusedAllow,
@@ -112,6 +116,7 @@ impl Rule {
             Rule::FillInk => "fill-ink",
             Rule::ListMenu => "list-menu",
             Rule::Cursor => "cursor",
+            Rule::OwnerReads => "owner-reads",
             Rule::AllowWithoutReason => "allow-without-reason",
             Rule::UnknownRule => "unknown-rule",
             Rule::UnusedAllow => "unused-allow",
@@ -145,6 +150,9 @@ impl Rule {
                 "一覧は PickList で作る（ドロップダウンの Menu は操作のメニューだけ）"
             }
             Rule::Cursor => "押せる物はポインターの形を持つ（押す物は指、ドラッグは矢印）",
+            Rule::OwnerReads => {
+                "画面は再生機と曲の状態を Transport と Song の口から読む（曲を持つ PC だけの仕事は数を固定）"
+            }
             Rule::AllowWithoutReason => "例外の印には理由を書く",
             Rule::UnknownRule => "例外の印の規則名が違う",
             Rule::UnusedAllow => "何も止めていない例外の印は消す",

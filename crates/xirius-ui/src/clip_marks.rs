@@ -135,7 +135,7 @@ pub fn status(studio: &Studio, clip: &Clip) -> Option<Status> {
     if studio.job_queued_on_clip(clip.id) {
         return Some(Status::Queued);
     }
-    match studio.transport.host()?.clip_state(clip)? {
+    match studio.transport.clip_state(clip)? {
         State::Ready(_) => None,
         State::Working(f) => Some(Status::Working {
             label: None,
@@ -474,16 +474,16 @@ impl Studio {
     /// Between frames: says once in a toast which clip could not be stretched. True while a
     /// clip's sound is being made, so its ring turns.
     pub fn poll_processed(&mut self) -> bool {
-        let Some(host) = self.transport.host() else {
+        if !self.transport.has_player() {
             return false;
-        };
+        }
         let p = self.project();
         let mut working = false;
         let mut failed: Vec<(ClipId, String, String)> = Vec::new();
         let mut now_failed = HashSet::new();
         for t in p.tracks.values() {
             for c in &t.clips {
-                match host.clip_state(c) {
+                match self.transport.clip_state(c) {
                     Some(State::Working(_)) => working = true,
                     Some(State::Failed(why)) => {
                         now_failed.insert(c.id);

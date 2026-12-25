@@ -38,7 +38,7 @@ impl Studio {
         // macro's group).
         let together = !self.macro_stepping;
         if together {
-            self.song.session_mut().begin_group();
+            self.song.begin_group();
         }
         self.points_act(false);
         let ids: Vec<String> = self
@@ -55,7 +55,7 @@ impl Studio {
             self.after_clips_gone();
         }
         if together {
-            self.song.session_mut().end_group();
+            self.song.end_group();
         }
         true
     }

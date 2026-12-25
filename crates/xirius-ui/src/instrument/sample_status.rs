@@ -202,17 +202,14 @@ impl Studio {
         {
             return Some(SampleStatus::Loading);
         }
-        self.transport
-            .host()
-            .and_then(|host| host.sample_status(id, pad))
-            .or_else(|| {
-                windows
-                    .sample_failures
-                    .get(&(id, pad))
-                    .filter(|files| **files == pad_files(plugin, pad))
-                    .map(|files| SampleStatus::Failed {
-                        previous_name: files.first().map(String::as_str),
-                    })
-            })
+        self.transport.sample_status(id, pad).or_else(|| {
+            windows
+                .sample_failures
+                .get(&(id, pad))
+                .filter(|files| **files == pad_files(plugin, pad))
+                .map(|files| SampleStatus::Failed {
+                    previous_name: files.first().map(String::as_str),
+                })
+        })
     }
 }

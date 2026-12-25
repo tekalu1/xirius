@@ -324,7 +324,7 @@ impl Studio {
             self.ask_unsaved(crate::unsaved::Pending::CloseUnwritten);
             return;
         }
-        if pull && self.transport.host().is_some() {
+        if pull && self.transport.has_player() {
             self.launch_save(None, Some(leave));
             return;
         }
@@ -641,7 +641,7 @@ impl Studio {
             );
             return;
         }
-        if self.transport.host().is_some() {
+        if self.transport.has_player() {
             self.launch_save(None, Some(Leave::Version(name)));
         } else {
             // design-lint: allow(ui-blocking-io) PRJ-031 review: Song::ensure_inline refuses unreviewed Session handlers; model edits enqueue history, and reviewed status/list calls use window caches.
@@ -1024,7 +1024,7 @@ impl Studio {
         if save.stop_take && self.transport.take.is_some() {
             self.finish_take();
         }
-        let failures = self.song.session().take_write_failures();
+        let failures = self.song.take_write_failures();
         if save.captured_states
             && save.explicit_retry
             && committed
@@ -1211,7 +1211,7 @@ impl Studio {
         if self.transport.recording {
             let input_lost = self.transport.input_lost();
             let output_lost = self.transport.is_lost();
-            let due = self.transport.host().is_some_and(|host| host.record_due());
+            let due = self.transport.readings().record_due;
             if input_lost.is_some() || output_lost || due {
                 self.stop_record_during_save();
                 if let Some(save) = &mut self.saving {

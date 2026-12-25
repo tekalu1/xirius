@@ -372,7 +372,7 @@ impl Studio {
                 .unwrap_or_default()
         };
         let before = ids(self);
-        self.song.session_mut().begin_group();
+        self.song.begin_group();
         let end = before.len();
         let mut done = self.add_effect(t, end, pick);
         let new = ids(self).into_iter().find(|id| !before.contains(id));
@@ -387,7 +387,7 @@ impl Studio {
             done &= moved.is_some();
             self.mixer.chosen = Some((t, Choose::Plugin(id)));
         }
-        self.song.session_mut().end_group();
+        self.song.end_group();
         done
     }
     fn add_effect_at(

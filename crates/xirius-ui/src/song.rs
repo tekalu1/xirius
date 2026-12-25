@@ -372,6 +372,71 @@ impl Song {
         self.session.can_undo()
     }
 
+    /// The step of the history the song stands on.
+    pub fn cursor(&self) -> u64 {
+        self.session.cursor()
+    }
+
+    /// The newest step of the history.
+    pub fn last_step(&self) -> u64 {
+        self.session.last_step()
+    }
+
+    /// Is there anything an explicit save would keep (PRJ-033)?
+    pub fn unsaved(&self) -> bool {
+        self.session.unsaved()
+    }
+
+    /// Plugin changes that need an explicit save even when the recovery record is current.
+    pub fn plugin_edits_need_save(&self) -> bool {
+        self.session.plugin_edits_need_save()
+    }
+
+    /// Does the song differ from what is saved?
+    pub fn is_dirty(&self) -> bool {
+        self.session.is_dirty()
+    }
+
+    /// Has the interval of the automatic save point passed at `now` (PRJ-034)?
+    pub(crate) fn autosave_due(&self, now: u64) -> bool {
+        self.session.autosave_due(now)
+    }
+
+    /// The writes to the song's folder that failed since the last call, as they failed.
+    pub(crate) fn take_write_failures(&self) -> Vec<xirius_core::error::CmdError> {
+        self.session.take_write_failures()
+    }
+
+    /// What the song's file on disk was when it was last read or written.
+    pub(crate) fn disk_fingerprint(&self) -> Option<&str> {
+        self.session.disk_fingerprint()
+    }
+
+    /// Is `hash` the song's file as it was last read or written?
+    pub(crate) fn disk_hash_is(&self, hash: &str) -> bool {
+        self.session.disk_hash_is(hash)
+    }
+
+    /// The AI works on a copy of the song.
+    pub(crate) fn has_draft_project(&self) -> bool {
+        self.session.draft_project().is_some()
+    }
+
+    /// The steps made until [`Song::end_group`] are taken back and done again together.
+    pub(crate) fn begin_group(&mut self) {
+        self.session.begin_group();
+    }
+
+    /// A group of one field turned again and again: the history keeps one step for the whole
+    /// turn. [`Song::end_group`] ends it.
+    pub(crate) fn begin_turn(&mut self) {
+        self.session.begin_turn();
+    }
+
+    pub(crate) fn end_group(&mut self) {
+        self.session.end_group();
+    }
+
     /// Every operation the song can run: the one list the menus, the keys,
     /// the CLI, MCP and the command palette share.
     pub fn registry(&self) -> &xirius_core::command::Registry {

@@ -2226,21 +2226,21 @@ impl Studio {
                 .instruments
                 .hit
                 .is_some_and(|(_, _, since)| now.saturating_duration_since(since) < HIT);
-        let Some(host) = self.transport.host() else {
+        if !self.transport.has_player() {
             return lit;
-        };
-        let plugins = host.plugins();
+        }
+        let transport = &self.transport;
         let p = self.project();
         let pressed: HashMap<_, _> = self
             .instruments
             .open
             .iter()
-            .map(|w| (w.plugin, plugins.pressed_keys(w.plugin)))
+            .map(|w| (w.plugin, transport.pressed_keys(w.plugin)))
             .collect();
         let multi_pressed: HashMap<_, _> = self
             .channel
             .as_ref()
-            .map(|w| (w.track, plugins.multi_pressed_keys(w.track)))
+            .map(|w| (w.track, transport.multi_pressed_keys(w.track)))
             .into_iter()
             .collect();
         let keys_changed = self.instruments.midi_pressed != pressed
@@ -2249,14 +2249,14 @@ impl Studio {
         self.instruments.multi_pressed = multi_pressed;
         let shown = self
             .instruments
-            .poll_with(&p, rate, now, self.transport.playing, |id| {
-                plugins.stock_probe(id)
+            .poll_with(&p, rate, now, transport.playing, |id| {
+                transport.stock_probe(id)
             });
         // after the windows, so a probe a window let go is watched again for the mixer
         let probes: Vec<_> = self
             .gr_ids(&p)
             .into_iter()
-            .filter_map(|id| plugins.stock_probe(id).map(|probe| (id, probe)))
+            .filter_map(|id| self.transport.stock_probe(id).map(|probe| (id, probe)))
             .collect();
         shown | self.poll_gr(&p, &probes) | lit | keys_changed
     }
@@ -2634,7 +2634,6 @@ fn paint_window(
             studio.sample_status(plugin, pad)
         {
             let wave = sampler::wave_slot(plugin, w.pick, w.layer);
-            let host = studio.transport.host();
             for spot in &mut body.spots {
                 if spot.mark == Mark::Title && spot.note.is_some() {
                     spot.sub = sampler::stem(previous_name.unwrap_or_default());
@@ -2645,9 +2644,12 @@ fn paint_window(
                     _ => None,
                 };
                 if let Some(index) = index
-                    && let Some(host) = host
-                    && let Some(previous) =
-                        host.failed_sample_name(plugin.id, pad, index, &plugin.samples[index])
+                    && let Some(previous) = studio.transport.failed_sample_name(
+                        plugin.id,
+                        pad,
+                        index,
+                        &plugin.samples[index],
+                    )
                 {
                     spot.text = sampler::stem(previous.unwrap_or_default());
                 }
