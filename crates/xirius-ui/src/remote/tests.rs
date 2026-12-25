@@ -615,6 +615,149 @@ fn looks_and_settings_of_this_side_change_the_copy_as_its_own() {
     assert!(track_named(&p.host, "Sent").is_some());
 }
 
+/// The key, the palette and the history's menu: a step taken back on the host's song is taken
+/// back there, whether the window runs its commands on a worker or not.
+#[test]
+fn an_undo_from_the_key_the_palette_or_the_menu_is_the_host_s() {
+    use crate::popup::Action;
+    use crate::studio::Hit;
+    for windowed in [false, true] {
+        let mut p = Pair::new();
+        if windowed {
+            p.near.bind_window_io();
+        }
+        let g = p.near.geometry(1440.0, 860.0);
+        for way in ["key", "palette", "menu"] {
+            p.near
+                .song
+                .run("track.add.audio", json!({"name": way}))
+                .unwrap();
+            p.settle();
+            assert!(track_named(&p.host, way).is_some());
+            match way {
+                "key" => assert!(p.near.key(&g, "z", true, false)),
+                "palette" => {
+                    p.near.open_palette(&g);
+                    let palette = p.near.palette.as_mut().unwrap();
+                    palette.replace_text(None, "history.undo");
+                    assert!(p.near.palette_key(&g, "enter", crate::tools::Mods::NONE));
+                }
+                _ => {
+                    assert!(
+                        p.near
+                            .press(&g, Hit::Bar(crate::topbar::BarButton::History))
+                    );
+                    // The rows are the host's: the button is there once they came.
+                    let undo = |s: &Studio| {
+                        s.popup.as_ref().and_then(|x| {
+                            x.layout(g.size)
+                                .cells
+                                .iter()
+                                .position(|c| c.live() && c.action == Some(Action::Undo))
+                        })
+                    };
+                    p.until(|p| {
+                        p.near.refresh_popup();
+                        undo(&p.near).is_some()
+                    });
+                    let i = undo(&p.near).unwrap();
+                    assert!(p.near.press(&g, Hit::Item(i)));
+                }
+            }
+            assert!(p.near.saving.is_none(), "{way}: no worker took the copy");
+            p.settle();
+            assert_eq!(p.near.error, None, "{way}");
+            assert!(track_named(&p.host, way).is_none(), "{way}: undone there");
+            assert!(track_named(&p.near, way).is_none(), "{way}: and shown here");
+        }
+    }
+}
+
+/// What the window runs on a worker of its own, by the way a screen runs a command: the
+/// history and the versions go to the host, a preset is loaded there, and what reads this
+/// PC's files is refused, saying why.
+#[test]
+fn the_history_the_versions_and_the_presets_a_window_runs_are_the_host_s() {
+    for windowed in [false, true] {
+        let folder = tempfile::tempdir().unwrap();
+        let mut host = Studio::sample();
+        host.song.save_as(&folder.path().join("Song")).unwrap();
+        let mut p = Pair::link_to(host, wire::pair(ROUND_TRIP / 2));
+        p.near.remote.ask(ToHost::Resend).unwrap();
+        p.until(|p| p.near.song.shadow().is_some_and(|s| !s.is_offline()));
+        if windowed {
+            p.near.bind_window_io();
+        }
+        p.near
+            .song
+            .run("track.add.audio", json!({"name": "Once"}))
+            .unwrap();
+        p.settle();
+        let sent = |p: &Pair| p.near.song.shadow().unwrap().waiting() > 0;
+        let versions = p.host.song.versions().len();
+        for (name, args) in [
+            ("history.undo", json!({})),
+            ("history.redo", json!({})),
+            ("history.jump", json!({"step": 0})),
+            ("version.save", json!({"name": "First"})),
+        ] {
+            p.near.error = None;
+            p.near.run_command(name, args);
+            assert!(p.near.saving.is_none(), "{name}: no worker took the copy");
+            assert!(sent(&p), "{name}: sent to the host");
+            p.settle();
+            assert_eq!(p.near.error, None, "{name}");
+        }
+        // A preset is loaded where its file is: the host says what it found.
+        let track = track_named(&p.near, "Once")
+            .or_else(|| p.near.project().tracks.keys().next().map(|t| t.to_string()));
+        p.near.run_command(
+            "preset.load",
+            json!({"track": track, "preset": "None such"}),
+        );
+        assert!(
+            p.near.saving.is_none(),
+            "preset.load: no worker took the copy"
+        );
+        assert!(sent(&p), "preset.load: sent to the host");
+        p.settle();
+        assert!(
+            p.near.error.take().is_some(),
+            "the host found no such preset"
+        );
+        assert!(track_named(&p.host, "Once").is_none(), "jumped back there");
+        assert_eq!(p.host.song.versions().len(), versions + 1, "saved there");
+        let id = p.host.song.versions()[0].id.clone();
+        p.near
+            .song
+            .run("track.add.audio", json!({"name": "After"}))
+            .unwrap();
+        p.settle();
+        p.near.run_command("version.restore", json!({"id": id}));
+        assert!(sent(&p), "version.restore: sent to the host");
+        p.settle();
+        assert_eq!(p.near.error, None);
+        assert!(track_named(&p.host, "After").is_none(), "restored there");
+        for name in ["browser.preset.list", "version.open"] {
+            p.near.error = None;
+            p.near.toast = None;
+            p.near.run_command(name, json!({}));
+            assert!(p.near.saving.is_none(), "{name}: no worker took the copy");
+            let said = p
+                .near
+                .error
+                .clone()
+                .or(p.near.toast.as_ref().map(|t| t.text.clone()));
+            assert!(said.is_some(), "{name}: refused, saying why");
+            assert!(p.near.song.shadow().is_some());
+        }
+        assert_eq!(
+            p.host.project().content_hash(),
+            p.near.project().content_hash()
+        );
+    }
+}
+
 #[test]
 fn what_a_window_runs_on_a_worker_is_sent_and_what_is_this_pc_s_own_is_refused() {
     let folder = tempfile::tempdir().unwrap();
