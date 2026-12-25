@@ -280,7 +280,6 @@ impl Studio {
     /// its name, numbered when that is taken.
     pub(crate) fn remote_save_path(&self) -> std::path::PathBuf {
         let name = xirius_session::export::sanitize(&self.project().name);
-        // design-lint: allow(ui-blocking-io) ARC-063: one look whether a folder is there, as the dialog of the folder does.
         xirius_session::export::free_path(&self.save_place().join(name), &[])
     }
 
