@@ -66,6 +66,7 @@ pub mod rack_row;
 pub mod read_jobs;
 pub mod recent;
 pub mod record;
+pub mod remote_audio;
 pub mod reveal;
 pub mod sample_files;
 mod sample_load;
