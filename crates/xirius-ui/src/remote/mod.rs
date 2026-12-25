@@ -152,6 +152,9 @@ pub enum Opening {
     Song { received: u64, total: u64 },
     /// The song is shown and plays; the plug-ins' states and the like still arrive.
     Extras { received: u64, total: u64 },
+    /// The host could not open it (why was said, without a path): the start screen stays,
+    /// until another song is asked for.
+    Failed,
 }
 
 /// A question the host's song asks before it is replaced, shown on this device.
@@ -304,11 +307,21 @@ impl Remote {
         std::mem::take(&mut self.new_devices)
     }
 
-    /// The name of the device operating this one now.
-    pub fn operator(&self) -> Option<String> {
-        self.host.as_ref()?;
+    /// The device operating this one now: one that is linked and has a song in use. A device
+    /// that is only linked lists the songs and leaves this screen alone.
+    pub fn operator(&self) -> Option<view::Operator> {
+        self.host.as_ref().filter(|h| h.op.using())?;
         let named = self.device().ok().and_then(|d| d.host().operator());
-        Some(named.map_or_else(|| "ほかの端末".to_string(), |p| p.name))
+        Some(match named {
+            Some(p) => view::Operator {
+                id: Some(DeviceId(p.key)),
+                name: p.name,
+            },
+            None => view::Operator {
+                id: None,
+                name: "ほかの端末".to_string(),
+            },
+        })
     }
 
     /// 「ここで操作する」: answers what the operating device is waiting for, closes its link and
@@ -381,10 +394,10 @@ impl Remote {
         Ok(())
     }
 
-    /// Stops operating the host.
+    /// Stops operating the host. The next step gives this device its own song back.
     pub fn disconnect(&mut self) {
         if let Some(near) = &mut self.near {
-            near.wire.close();
+            near.wire.close(xirius_remote::CloseCode::Normal);
         }
         if let Some(net) = &mut self.net
             && let Some((_, handle)) = net.link.take()
@@ -416,6 +429,9 @@ impl Remote {
 
     fn ask(&mut self, ask: xirius_remote::proto::ToHost) -> Result<(), RemoteError> {
         let near = self.near.as_mut().ok_or(RemoteError::Off)?;
+        if near.opening == Some(Opening::Failed) {
+            near.opening = None;
+        }
         near.asks.push(ask);
         Ok(())
     }
@@ -437,6 +453,10 @@ impl Remote {
             return;
         };
         if near.question.take().is_some() {
+            if matches!(choice, crate::unsaved::Choice::Cancel) {
+                // Nothing opens: no 「開いています」 waits for the host.
+                near.opening = None;
+            }
             near.asks.push(xirius_remote::proto::ToHost::Answer {
                 choice: match choice {
                     crate::unsaved::Choice::Cancel => Answer::Cancel,
@@ -452,9 +472,10 @@ impl Remote {
         self.host.is_some() || self.near.is_some()
     }
 
-    /// Whether another device operates this one: this screen takes no edits.
+    /// Whether another device operates this one, a song in use: this screen takes no edits.
+    /// A device that is only linked leaves this screen as it is.
     pub(crate) fn operated(&self) -> bool {
-        self.host.is_some()
+        self.host.as_ref().is_some_and(|h| h.op.using())
     }
 }
 
@@ -527,7 +548,9 @@ impl crate::studio::Studio {
             )
         });
         let mut near_wire = None;
+        let mut host = None;
         if let Some((key, state, retry_at, session)) = news {
+            host = Some(DeviceId(key));
             near_wire = session.map(|s| net.wire(s));
             let (relayed, rtt) = match (&near_wire, &self.remote.near) {
                 (Some(w), _) => (w.relayed(), w.rtt()),
@@ -550,25 +573,48 @@ impl crate::studio::Studio {
                 rtt,
             });
         }
-        if let Some(wire) = near_wire {
-            // Linked again: the host sends the whole song, and what was dropped stays counted.
-            let dropped = self.remote.near.as_ref().map_or(0, |n| n.dropped);
-            if self.remote.near.is_none() {
-                self.begin_operating(now);
-            }
-            let mut link = link::NearLink::new(Box::new(wire));
-            link.dropped = dropped;
-            self.remote.near = Some(link);
+        if let Some(host) = host
+            && let Some(wire) = near_wire
+        {
+            self.near_linked(Box::new(wire), host);
         }
-        for wire in sessions {
-            if self.remote.host.is_some() || self.remote.near.is_some() {
-                // One session at a time; the gate already turns a second device away.
-                drop(wire);
+        let sessions = sessions
+            .into_iter()
+            .map(|w| Box::new(w) as Box<dyn wire::Wire>)
+            .collect();
+        self.host_linked(sessions, now);
+    }
+
+    /// The link to the host is made, or made again. Linked only, this device's song and
+    /// screen stay as they are: the host's song shows once one is asked for and comes whole.
+    /// Linked again, the song shown stays and the host sends it whole again, and what was
+    /// dropped stays counted.
+    pub(crate) fn near_linked(&mut self, wire: Box<dyn wire::Wire>, host: DeviceId) {
+        let mut link = link::NearLink::new(wire, host);
+        if let Some(old) = self.remote.near.take() {
+            link.dropped = old.dropped;
+        }
+        if self.song.shadow().is_some() {
+            link.asks.push(xirius_remote::proto::ToHost::Resend);
+        }
+        self.remote.near = Some(link);
+    }
+
+    /// Devices linked to operate this one. A device linked again replaces its old link (the
+    /// old one is closed); while this device operates another, it is in use and says so.
+    pub(crate) fn host_linked(&mut self, sessions: Vec<Box<dyn wire::Wire>>, now: Instant) {
+        for mut wire in sessions {
+            if self.remote.near.is_some() {
+                wire.close(xirius_remote::CloseCode::Busy);
                 continue;
             }
+            if let Some(mut old) = self.remote.host.take() {
+                // The gate lets only the same device in again: its new link is the one used.
+                old.wire.close(xirius_remote::CloseCode::Normal);
+                self.end_operated(old.op);
+            }
             let op = self.begin_operated(now);
-            self.remote.host = Some(link::HostLink::new(Box::new(wire), op, now));
-            self.remote.awake = Some(awake::Awake::hold());
+            self.remote.host = Some(link::HostLink::new(wire, op, now));
         }
     }
 
@@ -590,38 +636,84 @@ impl crate::studio::Studio {
         self.remote.advanced_at = Some(now);
         let mut changed = false;
         if let Some(mut link) = self.remote.host.take() {
-            let ok = self.host_step(&mut link, now).is_ok();
-            let back = std::mem::take(&mut self.remote.take_back);
-            if back {
-                link.wire.send(
-                    wire::Frame::Op(xirius_remote::proto::encode(
-                        &xirius_remote::proto::ToNear::TakenBack,
-                    )),
-                    now,
-                );
-            }
-            if ok && !link.closed && !back {
-                self.remote.host = Some(link);
+            let was = link.op.using();
+            let step = self.host_step(&mut link, now);
+            let why = if std::mem::take(&mut self.remote.take_back) {
+                // The code says it: the operating device does not connect again by itself.
+                Some(xirius_remote::CloseCode::TakenBack)
+            } else if step.is_err() {
+                Some(xirius_remote::CloseCode::Protocol)
             } else {
-                link.wire.close();
-                self.end_operated(link.op);
-                self.remote.awake = None;
-                changed = true;
+                link.closed.then_some(xirius_remote::CloseCode::Normal)
+            };
+            match why {
+                Some(why) => {
+                    link.wire.close(why);
+                    self.end_operated(link.op);
+                    changed = true;
+                }
+                None => {
+                    changed |= link.op.using() != was;
+                    self.remote.host = Some(link);
+                }
             }
         }
+        // The computer stays awake while a song is in use from another device.
+        match (self.remote.operated(), self.remote.awake.is_some()) {
+            (true, false) => self.remote.awake = Some(awake::Awake::hold()),
+            (false, true) => self.remote.awake = None,
+            _ => {}
+        }
         if let Some(mut link) = self.remote.near.take() {
+            let ended = self
+                .remote
+                .view
+                .as_ref()
+                .is_none_or(|v| v.host != link.host || v.state.is_final());
+            if ended {
+                link.wire.close(xirius_remote::CloseCode::Normal);
+                self.end_operating(link.host);
+                return true;
+            }
             for ask in std::mem::take(&mut link.asks) {
                 link.wire
                     .send(wire::Frame::Op(xirius_remote::proto::encode(&ask)), now);
             }
-            let ok = self.near_step(&mut link, now).is_ok();
-            if !ok {
-                link.wire.close();
+            let before = self.near_seen(&link);
+            if self.near_step(&mut link, now).is_err() {
+                link.wire.close(xirius_remote::CloseCode::Protocol);
             }
-            changed = true;
+            changed |= self.near_seen(&link) != before;
             self.remote.near = Some(link);
         }
         changed
+    }
+
+    /// What the screen shows of the near side: it is drawn again only when this moves.
+    fn near_seen(&self, link: &link::NearLink) -> link::Seen {
+        link::Seen {
+            heard: link.heard,
+            playhead: self.playhead,
+            playing: self.transport.playing,
+        }
+    }
+
+    /// Operating the host has ended (cut here, taken back there, refused): this device's own
+    /// song, sound and start screen come back. Ended there, the host stays chosen on it and
+    /// says why; cut here, this PC is chosen.
+    /// Only linked, nothing of this device's had changed, and nothing changes now.
+    fn end_operating(&mut self, host: DeviceId) {
+        self.remote.near = None;
+        if self.song.shadow().is_none() {
+            return;
+        }
+        self.song = crate::song::Song::empty_after(&self.song);
+        self.transport.far = None;
+        self.transport.playing = false;
+        let mut home = crate::home::Home::default();
+        home.choose(self.remote.view.is_some().then_some(host));
+        self.home = Some(home);
+        self.after_edit();
     }
 }
 

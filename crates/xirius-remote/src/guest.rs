@@ -405,6 +405,11 @@ async fn run(
                     Closed::By(CloseCode::NotAccepting) => {
                         break LinkState::Offline(OfflineReason::NotAccepting);
                     }
+                    Closed::By(CloseCode::TakenBack) => {
+                        break LinkState::Offline(OfflineReason::TakenBack);
+                    }
+                    // The host operates another device now.
+                    Closed::By(CloseCode::Busy) => break LinkState::Offline(OfflineReason::Busy),
                     Closed::Locally => break LinkState::Offline(OfflineReason::Stopped),
                     _ => {}
                 }

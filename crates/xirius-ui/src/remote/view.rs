@@ -117,8 +117,7 @@ impl Source for Remote {
         Remote::take_new_devices(self)
     }
     fn operator(&self) -> Option<Operator> {
-        // The way in gives the name only for now: rows are matched by it until it gives the id.
-        Remote::operator(self).map(|name| Operator { id: None, name })
+        Remote::operator(self)
     }
     fn take_back(&mut self) {
         Remote::take_back(self)
@@ -252,7 +251,8 @@ impl Phase {
             LinkState::Connecting => Phase::Connecting,
             LinkState::Ready => Phase::Ready,
             LinkState::Reconnecting { .. } => Phase::Again,
-            LinkState::Offline(OfflineReason::Busy) => Phase::Taken,
+            // In use there: by another device, or by the person at the host who took it back.
+            LinkState::Offline(OfflineReason::Busy | OfflineReason::TakenBack) => Phase::Taken,
             LinkState::Offline(_) => Phase::Unreachable,
             LinkState::Refused => Phase::Refused,
             LinkState::Version { host, local } => {

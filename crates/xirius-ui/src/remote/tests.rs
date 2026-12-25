@@ -4,9 +4,9 @@
 use std::time::{Duration, Instant};
 
 use serde_json::json;
+use xirius_remote::CloseCode;
 use xirius_remote::proto::{self, ToHost};
 
-use super::link::{HostLink, NearLink};
 use super::wire::{self, Frame, Wire};
 use crate::studio::Studio;
 
@@ -39,17 +39,26 @@ impl Pair {
         first: impl FnOnce(&mut Studio),
     ) -> (Pair, std::rc::Rc<std::cell::RefCell<Vec<Vec<u8>>>>) {
         let heard = n.heard();
-        let now = Instant::now();
-        let mut host = Studio::sample();
-        let mut near = Studio::sample();
-        let op = host.begin_operated(now);
-        host.remote.host = Some(HostLink::new(Box::new(h), op, now));
-        first(&mut host);
-        near.begin_operating(now);
-        near.remote.near = Some(NearLink::new(Box::new(n)));
-        let mut pair = Pair { host, near, now };
+        let mut pair = Pair::link((h, n));
+        first(&mut pair.host);
+        // The song open on the host is used as it is.
+        pair.near.remote.ask(ToHost::Resend).unwrap();
         pair.until(|p| p.near.song.shadow().is_some_and(|s| !s.is_offline()));
         (pair, heard)
+    }
+
+    /// Links only: the near side lists the host's songs, and neither side's song changes.
+    fn link(wires: (wire::TestWire, wire::TestWire)) -> Pair {
+        Pair::link_to(Studio::sample(), wires)
+    }
+
+    fn link_to(mut host: Studio, (h, n): (wire::TestWire, wire::TestWire)) -> Pair {
+        let now = Instant::now();
+        let mut near = Studio::sample();
+        host.host_linked(vec![Box::new(h)], now);
+        near.remote.view = Some(ready(host_id()));
+        near.near_linked(Box::new(n), host_id());
+        Pair { host, near, now }
     }
 
     /// One step of both, the clock moved by one timer's step.
@@ -96,6 +105,23 @@ impl Pair {
 
     fn near_wire(&mut self) -> &mut dyn Wire {
         &mut *self.near.remote.near.as_mut().unwrap().wire
+    }
+}
+
+/// The host the near side operates in these tests.
+fn host_id() -> super::DeviceId {
+    super::view::stage::sample_id(0)
+}
+
+/// A link to `host` that is up, as the network side says it.
+fn ready(host: super::DeviceId) -> super::LinkView {
+    super::LinkView {
+        host,
+        state: super::LinkState::Ready,
+        retry_at: None,
+        route: None,
+        dropped: 0,
+        rtt: None,
     }
 }
 
@@ -250,7 +276,9 @@ fn the_host_moves_on_with_nothing_drawn() {
 
 #[test]
 fn taking_the_song_back_answers_what_waits_then_ends_the_session() {
-    let mut p = Pair::new();
+    let (h, n) = wire::pair(ROUND_TRIP / 2);
+    let watch = n.clone();
+    let mut p = Pair::start((h, n), |_| {});
     p.near
         .song
         .run("track.add.audio", json!({"name": "Kept"}))
@@ -272,6 +300,189 @@ fn taking_the_song_back_answers_what_waits_then_ends_the_session() {
             .is_err(),
         "the near side refuses edits once the host is gone"
     );
+    // The close says why: the near side's network does not link again by itself.
+    assert_eq!(watch.closed_by_them(), Some(CloseCode::TakenBack));
+}
+
+#[test]
+fn only_linked_neither_song_nor_the_host_s_sound_changes_until_a_song_is_used() {
+    use xirius_session::output::OutputMode;
+    let mut p = Pair::link(wire::pair(ROUND_TRIP / 2));
+    p.near.home = Some(crate::home::Home::default());
+    let mode = p.host.transport.mode;
+    let near_song = p.near.project().content_hash();
+    for _ in 0..100 {
+        p.step();
+    }
+    assert!(p.near.song.shadow().is_none(), "this device's own song");
+    assert_eq!(p.near.project().content_hash(), near_song);
+    assert!(p.near.transport.far.is_none(), "this device's own sound");
+    assert!(p.near.home.is_some(), "the start screen stays");
+    assert!(p.host.remote.host.is_some(), "linked");
+    assert!(!p.host.remote.operated(), "the host's screen takes edits");
+    assert!(p.host.remote.operator().is_none(), "no card on the host");
+    assert_eq!(p.host.transport.mode, mode, "the host's own output");
+    assert!(p.host.remote.awake.is_none());
+    // An edit asked before a song is used is refused, and nothing changes on the host.
+    let before = p.host.project().content_hash();
+    let ask = ToHost::Run {
+        seq: 1,
+        seen: 0,
+        name: "track.add.audio".into(),
+        args: json!({"name": "Early"}).as_object().unwrap().clone(),
+    };
+    let now = p.now;
+    p.near_wire().send(Frame::Op(proto::encode(&ask)), now);
+    for _ in 0..100 {
+        p.step();
+    }
+    assert_eq!(p.host.project().content_hash(), before);
+    // Used: the host's song shows, its sound comes here and its screen takes no edits.
+    p.near.remote.ask(ToHost::Resend).unwrap();
+    p.until(|p| p.near.song.shadow().is_some_and(|s| !s.is_offline()));
+    p.settle();
+    assert!(p.host.remote.operated());
+    assert!(p.host.remote.operator().is_some());
+    assert_eq!(p.host.transport.mode, OutputMode::Silent { paced: true });
+    assert!(p.near.transport.far.is_some());
+    p.step();
+    assert!(p.host.remote.awake.is_some(), "the host stays awake");
+}
+
+/// A host whose recent list has one song, in a folder that holds no song Xirius can read.
+fn host_with_a_broken_song(folder: &std::path::Path) -> Studio {
+    let mut host = Studio::sample();
+    host.keep = crate::keep::Keep::at(folder.join("keep"));
+    let dir = folder.join("Broken");
+    let mut other = Studio::new(crate::song::Song::empty());
+    other.song.save_as(&dir).unwrap();
+    for entry in std::fs::read_dir(&dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_file() {
+            std::fs::write(&path, b"not a song").unwrap();
+        }
+    }
+    host.keep
+        .remember(&dir, "Broken", false, xirius_core::store::now_ms());
+    host.keep.settle_recent();
+    host
+}
+
+#[test]
+fn a_song_that_does_not_open_is_said_with_why_and_nothing_changes() {
+    let folder = tempfile::tempdir().unwrap();
+    let host = host_with_a_broken_song(folder.path());
+    let mut p = Pair::link_to(host, wire::pair(ROUND_TRIP / 2));
+    p.until(|p| !p.near.remote.songs().is_empty());
+    let host_song = p.host.project().content_hash();
+    let near_song = p.near.project().content_hash();
+    p.near.remote.open_song(0).unwrap();
+    p.until_heard(|p| p.near.remote.opening() == Some(super::Opening::Failed));
+    let why = p.near.error.clone().expect("why it did not open");
+    let place = folder.path().to_string_lossy().to_string();
+    assert!(!why.contains(&place), "no path of the host: {why}");
+    assert_eq!(p.host.project().content_hash(), host_song);
+    assert!(
+        !p.host.remote.operated(),
+        "the host's song is its own again"
+    );
+    assert!(p.near.song.shadow().is_none());
+    assert_eq!(p.near.project().content_hash(), near_song);
+    // Another song asked for: what failed is not shown any more.
+    p.near.remote.new_song().unwrap();
+    assert_ne!(p.near.remote.opening(), Some(super::Opening::Failed));
+}
+
+#[test]
+fn called_off_or_cut_while_a_song_opens_nothing_waits_for_it() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut host = host_with_a_broken_song(folder.path());
+    // The host's song has a change not saved: it asks first.
+    host.song
+        .run("track.add.audio", json!({"name": "Unsaved"}))
+        .unwrap();
+    assert!(host.save_ask().is_some());
+    let mut p = Pair::link_to(host, wire::pair(ROUND_TRIP / 2));
+    p.until(|p| !p.near.remote.songs().is_empty());
+    p.near.remote.new_song().unwrap();
+    p.until(|p| p.near.remote.question().is_some());
+    p.near.remote.answer(crate::unsaved::Choice::Cancel);
+    p.until(|p| p.host.remote.host.as_ref().is_some_and(|l| l.op.idle()));
+    for _ in 0..50 {
+        p.step();
+    }
+    assert!(
+        !matches!(
+            p.near.remote.opening(),
+            Some(super::Opening::Asked | super::Opening::Song { .. })
+        ),
+        "nothing waits: {:?}",
+        p.near.remote.opening()
+    );
+    assert!(track_named(&p.host, "Unsaved").is_some(), "the song stays");
+    assert!(!p.host.remote.operated());
+    // Asked again, and the link is lost while the question waits: neither stays.
+    p.near.remote.new_song().unwrap();
+    p.until(|p| p.near.remote.question().is_some());
+    assert!(p.near.remote.opening().is_some());
+    p.host
+        .remote
+        .host
+        .as_mut()
+        .unwrap()
+        .wire
+        .close(CloseCode::Normal);
+    p.until(|p| p.near.remote.near.as_ref().is_some_and(|n| n.closed));
+    assert_eq!(p.near.remote.opening(), None);
+    assert_eq!(p.near.remote.question(), None);
+}
+
+#[test]
+fn cut_here_gives_this_device_its_own_song_sound_and_start_screen_back() {
+    let mut p = Pair::new();
+    assert!(p.near.song.shadow().is_some());
+    p.near.remote.disconnect();
+    p.step();
+    assert!(p.near.remote.near.is_none());
+    assert!(p.near.song.shadow().is_none(), "this device's own song");
+    assert!(p.near.transport.far.is_none(), "this device's own sound");
+    assert!(
+        p.near
+            .song
+            .run("track.add.audio", json!({"name": "Mine"}))
+            .is_ok()
+    );
+    let home = p.near.home.as_ref().expect("the start screen");
+    assert_eq!(home.host, None, "this PC's songs");
+    p.until(|p| p.host.remote.host.is_none());
+    assert!(!p.host.remote.operated());
+}
+
+#[test]
+fn a_device_linked_again_replaces_its_old_link_and_one_operating_another_is_in_use() {
+    let mut p = Pair::new();
+    let now = p.now;
+    // The same device links again: the old link is closed and the new one is used.
+    let mut old = p.near.remote.near.take().unwrap();
+    let (h, n) = wire::pair(ROUND_TRIP / 2);
+    let watch = n.clone();
+    p.host.host_linked(vec![Box::new(h)], now);
+    p.near.near_linked(Box::new(n), host_id());
+    assert!(p.host.remote.host.is_some());
+    p.until(|p| p.near.song.shadow().is_some_and(|s| !s.is_offline()) && p.host.remote.operated());
+    p.settle();
+    assert_eq!(watch.closed_by_them(), None, "the new link stays");
+    let later = p.now + Duration::from_secs(10);
+    assert!(
+        std::iter::from_fn(|| old.wire.recv(later)).any(|e| matches!(e, wire::Event::Closed)),
+        "the old link is closed"
+    );
+    // This device operates another: a device that links to it is told it is in use.
+    let (h, n) = wire::pair(ROUND_TRIP / 2);
+    let watch = n.clone();
+    p.near.host_linked(vec![Box::new(h)], now);
+    assert!(p.near.remote.host.is_none());
+    assert_eq!(watch.closed_by_them(), Some(CloseCode::Busy));
 }
 
 #[test]
@@ -368,14 +579,14 @@ fn until_net(
     panic!("not done in a minute");
 }
 
-#[test]
-fn two_devices_pair_link_and_edit_over_the_loopback() {
+/// Two devices on this machine, paired over the loopback, the near side linked to the host
+/// (each with the folder of its keys in `folder`).
+fn loopback(folder: &std::path::Path) -> (Studio, Studio, super::DeviceId) {
     use xirius_remote::{Settings, Store};
-    let folder = tempfile::tempdir().unwrap();
     let mut host = Studio::sample();
     let mut near = Studio::sample();
     let start = |name: &str| {
-        let store = Store::new(folder.path().join(name));
+        let store = Store::new(folder.join(name));
         Box::new(super::net::Net::start(Settings::loopback(), store, name.into()).unwrap())
     };
     host.remote.net = Some(start("host"));
@@ -407,18 +618,45 @@ fn two_devices_pair_link_and_edit_over_the_loopback() {
         !h.remote.take_new_devices().is_empty()
     });
     assert_eq!(host.remote.devices().len(), 1);
-    near.remote.connect(hosted.id).unwrap();
+    near.home = Some(crate::home::Home::default());
+    near.remote_choose(Some(hosted.id));
+    // Linked, and the host's list of songs has come: nothing else has changed on either side.
     until_net(&mut host, &mut near, |h, n| {
-        h.remote.operated()
+        h.remote.host.is_some()
             && n.remote
                 .link()
                 .is_some_and(|l| l.state == super::LinkState::Ready)
-            && n.project().content_hash() == h.project().content_hash()
+            && n.remote.near.as_ref().is_some_and(|l| l.heard > 0)
     });
     assert_eq!(
         near.remote.link().unwrap().route,
         Some(super::Route::Direct)
     );
+    (host, near, hosted.id)
+}
+
+/// The near side uses the song open on the host, as it is.
+fn use_open(host: &mut Studio, near: &mut Studio) {
+    near.remote.ask(ToHost::Resend).unwrap();
+    until_net(host, near, |h, n| {
+        h.remote.operated()
+            && n.song.shadow().is_some_and(|s| !s.is_offline())
+            && n.project().content_hash() == h.project().content_hash()
+    });
+}
+
+#[test]
+fn two_devices_pair_link_and_edit_over_the_loopback() {
+    use xirius_session::output::OutputMode;
+    let folder = tempfile::tempdir().unwrap();
+    let (mut host, mut near, hosted) = loopback(folder.path());
+    // Only linked: the host's song and sound are its own, this device's song stays.
+    assert!(!host.remote.operated());
+    assert!(host.remote.operator().is_none());
+    assert_eq!(host.transport.mode, OutputMode::None);
+    assert!(near.song.shadow().is_none());
+    assert!(near.home.as_ref().is_some_and(|h| h.host == Some(hosted)));
+    use_open(&mut host, &mut near);
     assert!(host.remote.operator().is_some());
     near.song
         .run("track.add.audio", json!({"name": "Over the wire"}))
@@ -428,13 +666,41 @@ fn two_devices_pair_link_and_edit_over_the_loopback() {
             && n.song.shadow().is_some_and(|s| s.waiting() == 0)
             && n.project().content_hash() == h.project().content_hash()
     });
-    near.remote.disconnect();
+    near.remote_choose(None);
     until_net(&mut host, &mut near, |h, _| !h.remote.operated());
-    assert_eq!(
-        host.transport.mode,
-        xirius_session::output::OutputMode::None
-    );
+    assert_eq!(host.transport.mode, OutputMode::None);
     assert!(host.remote.awake.is_none(), "the computer may sleep again");
+    // This device's own song, sound and start screen.
+    assert!(near.song.shadow().is_none());
+    assert!(near.transport.far.is_none());
+    assert!(near.remote.near.is_none());
+    assert!(near.home.as_ref().is_some_and(|h| h.host.is_none()));
+}
+
+#[test]
+fn taken_back_over_the_loopback_the_near_side_stops_and_does_not_link_again() {
+    let folder = tempfile::tempdir().unwrap();
+    let (mut host, mut near, hosted) = loopback(folder.path());
+    use_open(&mut host, &mut near);
+    host.remote.take_back();
+    until_net(&mut host, &mut near, |_, n| {
+        n.remote.link().is_some_and(|l| l.state.is_final())
+    });
+    assert_eq!(
+        near.remote.link().unwrap().state,
+        super::LinkState::Offline(super::OfflineReason::TakenBack),
+        "said why, and not trying again"
+    );
+    near.remote_step(Instant::now(), false);
+    assert!(near.remote.near.is_none());
+    assert!(near.song.shadow().is_none(), "this device's own song");
+    assert!(near.transport.far.is_none());
+    assert!(
+        near.home.as_ref().is_some_and(|h| h.host == Some(hosted)),
+        "the start screen, the host chosen and saying it is in use"
+    );
+    assert!(!host.remote.operated());
+    assert!(host.remote.host.is_none());
 }
 
 #[test]

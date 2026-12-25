@@ -14,7 +14,6 @@ use xirius_session::host::Strip;
 use xirius_session::peaks::Peaks;
 
 use super::near::{Answer, NO_FILES};
-use crate::remote::link::{HostLink, NearLink};
 use crate::remote::wire::{self, Frame};
 use crate::studio::Studio;
 use crate::wave::Look;
@@ -43,12 +42,21 @@ impl Pair {
         let now = Instant::now();
         let mut host = Studio::sample();
         let mut near = Studio::sample();
-        let op = host.begin_operated(now);
-        host.remote.host = Some(HostLink::new(Box::new(h), op, now));
-        first(&mut host);
-        near.begin_operating(now);
-        near.remote.near = Some(NearLink::new(Box::new(n)));
+        let id = crate::remote::view::stage::sample_id(0);
+        host.host_linked(vec![Box::new(h)], now);
+        near.remote.view = Some(crate::remote::LinkView {
+            host: id,
+            state: crate::remote::LinkState::Ready,
+            retry_at: None,
+            route: None,
+            dropped: 0,
+            rtt: None,
+        });
+        near.near_linked(Box::new(n), id);
         let mut pair = Pair { host, near, now };
+        first(&mut pair.host);
+        // The song open on the host is used as it is.
+        pair.near.remote.ask(ToHost::Resend).unwrap();
         pair.until(|p| p.near.song.shadow().is_some_and(|s| !s.is_offline()));
         (pair, heard)
     }

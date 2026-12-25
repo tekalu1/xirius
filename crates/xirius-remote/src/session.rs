@@ -202,7 +202,16 @@ impl Link {
 
     /// Closes the link for both sides.
     pub fn close(&self) {
-        self.conn.close(CloseCode::Normal.var(), b"");
+        self.close_with(CloseCode::Normal);
+    }
+
+    /// Closes the link for both sides, saying why. A link closed already keeps the reason it
+    /// closed with: closing it again here would turn the other side's code into "closed
+    /// here" for whoever reads it next.
+    pub fn close_with(&self, code: CloseCode) {
+        if self.conn.close_reason().is_none() {
+            self.conn.close(code.var(), b"");
+        }
     }
 }
 

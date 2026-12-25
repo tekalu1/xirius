@@ -12,6 +12,8 @@ use std::rc::Rc;
 use std::time::Duration;
 use std::time::Instant;
 
+use xirius_remote::CloseCode;
+
 /// A frame of one of the streams.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Frame {
@@ -41,8 +43,8 @@ pub(crate) trait Wire {
     fn relayed(&self) -> bool;
     /// The round trip the link measured, when it has one.
     fn rtt(&self) -> Option<std::time::Duration>;
-    /// Closes the link; the other end gets [`Event::Closed`].
-    fn close(&mut self);
+    /// Closes the link, saying why; the other end gets [`Event::Closed`].
+    fn close(&mut self, why: CloseCode);
 }
 
 #[cfg(test)]
@@ -50,6 +52,8 @@ pub(crate) trait Wire {
 struct Lane {
     frames: VecDeque<(Instant, Frame)>,
     closed: Option<Instant>,
+    /// Why this side closed it.
+    why: Option<CloseCode>,
 }
 
 /// Both ends of a session in memory: each frame arrives `one_way` after it was sent, by the
@@ -83,7 +87,9 @@ pub(crate) fn pair_with(one_way: Duration, slower: Duration) -> (TestWire, TestW
     )
 }
 
+/// A clone is the same end: the test keeps one to look at what the session did with it.
 #[cfg(test)]
+#[derive(Clone)]
 pub(crate) struct TestWire {
     out: Rc<RefCell<Lane>>,
     inn: Rc<RefCell<Lane>>,
@@ -97,6 +103,11 @@ pub(crate) struct TestWire {
 impl TestWire {
     pub(crate) fn heard(&self) -> Rc<RefCell<Vec<Vec<u8>>>> {
         self.heard.clone()
+    }
+
+    /// Why the other end closed the link, once it did.
+    pub(crate) fn closed_by_them(&self) -> Option<CloseCode> {
+        self.inn.borrow().why
     }
 }
 
@@ -147,10 +158,11 @@ impl Wire for TestWire {
         Some(self.one_way * 2)
     }
 
-    fn close(&mut self) {
+    fn close(&mut self, why: CloseCode) {
         let mut out = self.out.borrow_mut();
         let at = out.frames.back().map(|(at, _)| *at);
         out.closed = Some(at.unwrap_or_else(Instant::now));
+        out.why.get_or_insert(why);
         self.inn
             .borrow_mut()
             .closed

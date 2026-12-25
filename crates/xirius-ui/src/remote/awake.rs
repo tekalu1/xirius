@@ -92,3 +92,24 @@ impl Awake {
         Awake {}
     }
 }
+
+#[cfg(all(test, windows))]
+mod tests {
+    use windows_sys::Win32::System::Power::{
+        ES_CONTINUOUS, ES_SYSTEM_REQUIRED, SetThreadExecutionState,
+    };
+
+    /// What this thread asks of the system, read by setting `then` and getting what was before.
+    fn asked(then: u32) -> u32 {
+        // SAFETY: only sets this thread's execution state.
+        unsafe { SetThreadExecutionState(ES_CONTINUOUS | then) }
+    }
+
+    #[test]
+    fn the_system_stays_up_while_held_and_may_sleep_once_let_go() {
+        let held = super::Awake::hold();
+        assert_ne!(asked(ES_SYSTEM_REQUIRED) & ES_SYSTEM_REQUIRED, 0);
+        drop(held);
+        assert_eq!(asked(0) & ES_SYSTEM_REQUIRED, 0);
+    }
+}
