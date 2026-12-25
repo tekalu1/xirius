@@ -30,6 +30,8 @@ pub enum OfflineReason {
     Replaced,
     /// The host stopped accepting remote links.
     NotAccepting,
+    /// The host took its song back (「ここで操作する」).
+    TakenBack,
 }
 
 impl LinkState {

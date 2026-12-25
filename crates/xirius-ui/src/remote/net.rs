@@ -236,7 +236,7 @@ impl Wire for NetWire {
         self.relayed.load(Ordering::Relaxed)
     }
 
-    fn close(&mut self) {
-        self.link.close();
+    fn close(&mut self, why: xirius_remote::CloseCode) {
+        self.link.close_with(why);
     }
 }

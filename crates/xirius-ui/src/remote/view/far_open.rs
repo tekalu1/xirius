@@ -30,7 +30,8 @@ pub fn detail(opening: Opening, pc: &str) -> String {
             crate::about::size_text(total)
         ),
         Opening::Song { .. } => "受け取り".into(),
-        Opening::Asked | Opening::Extras { .. } => format!("{pc} で読み込み"),
+        // Failed holds nothing: no card says it.
+        Opening::Asked | Opening::Extras { .. } | Opening::Failed => format!("{pc} で読み込み"),
     }
 }
 
@@ -80,8 +81,10 @@ impl Studio {
             (true, Some(_)) => true,
             (false, Some(_)) => {
                 self.remote_view.far_open = None;
-                // The song open there shows here: the start screen gives way to it.
-                if self.home.as_ref().is_some_and(|h| h.host.is_some()) {
+                // The song open there shows here: the start screen gives way to it. One that
+                // could not open leaves the start screen as it was.
+                let failed = self.remote_src().opening() == Some(Opening::Failed);
+                if !failed && self.home.as_ref().is_some_and(|h| h.host.is_some()) {
                     self.home = None;
                 }
                 true

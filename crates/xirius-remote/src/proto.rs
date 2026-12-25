@@ -49,7 +49,9 @@ pub enum ToHost {
     Play(Play),
     /// The host's recent songs, answered with [`ToNear::Songs`].
     Songs,
-    /// Opens the song numbered so in the last [`ToNear::Songs`].
+    /// Opens the song numbered so in the last [`ToNear::Songs`]; the song open there already
+    /// is used as it is. Until this, [`ToHost::New`] or [`ToHost::Resend`], the host's song
+    /// and sound stay the host's: a link only lists the songs.
     Open { number: u32 },
     /// Opens a new song.
     New,
@@ -60,7 +62,8 @@ pub enum ToHost {
     /// The near side's fingerprint of the confirmed song, after a quiet second: the host sends
     /// the whole song when its own differs.
     Check { seen: u64, hash: String },
-    /// The near side lost its copy (it reconnected): the whole song, please.
+    /// The near side lost its copy (it reconnected): the whole song, please, the one open
+    /// there now.
     Resend,
     /// Nothing else to say: the near side is still there. Sent every [`HERE_EVERY`] that
     /// nothing else is; the host gives the song back after [`GONE_AFTER`] without a word.
@@ -145,8 +148,6 @@ pub enum ToNear {
     Question { name: String, new_song: bool },
     /// Something the near side asked for could not be done: why, without the host's paths.
     Refused { reason: String },
-    /// The host took the song back (「ここで操作する」): the session ends after this.
-    TakenBack,
     /// The whole song `serial` goes on a bulk stream now: what follows on this stream is
     /// taken after it, whichever arrives first.
     Whole { serial: u64 },

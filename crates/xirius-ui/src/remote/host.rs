@@ -7,11 +7,15 @@
 //! run (opening a file, recording, exporting) is refused, and no path of this device goes back,
 //! in a list or in an error.
 //!
-//! While operated, the sound goes to no device here (it is sent instead), this screen takes no
-//! edits, and the song, the commands and the sound move on with nothing drawn.
+//! A link alone only lists the songs: the host's song, its sound and its screen stay its own
+//! until the other device uses a song (opens one, a new one, or the one open here). From then
+//! on the sound goes to no device here (it is sent instead), this screen takes no edits, and
+//! the song, the commands and the sound move on with nothing drawn.
 
+use std::cell::Cell;
 use std::collections::{BTreeSet, VecDeque};
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
@@ -90,8 +94,14 @@ pub(crate) struct Operated {
     text_rate: u64,
     /// The newest drag's sound.
     heard: Option<Heard>,
-    /// The output before the other device took over, to go back to.
-    output: OutputMode,
+    /// The output before the other device took over, to go back to: `Some` while the other
+    /// device uses the song.
+    output: Option<OutputMode>,
+    /// Said when the song being opened for the other device is in.
+    opened: Option<Rc<Cell<bool>>>,
+    /// The other device used a song when it asked for this one: one that does not open
+    /// leaves it using that.
+    was_using: bool,
     tap: TapSlot,
     sender: Option<(HeardTap, remote_audio::Sender)>,
 }
@@ -109,6 +119,11 @@ impl Operated {
     /// The newest drag's sound (the latest-only stream).
     pub(crate) fn hear(&mut self, heard: Heard) {
         self.heard = Some(heard);
+    }
+
+    /// Whether the other device uses the song: the sound and the edits are its.
+    pub(crate) fn using(&self) -> bool {
+        self.output.is_some()
     }
 
     /// Whether everything asked is answered.
@@ -135,19 +150,11 @@ fn bitrate(relayed: bool) -> remote_audio::Bitrate {
 }
 
 impl Studio {
-    /// Another device starts operating this one: the sound goes nowhere here from now on (it
-    /// is sent), and the whole song goes first.
+    /// Another device linked to this one: it is told the songs it asks for, and nothing else
+    /// changes here until it uses a song.
     pub(crate) fn begin_operated(&mut self, now: Instant) -> Operated {
-        if self.transport.playing {
-            self.transport.pause();
-        }
-        let tap: TapSlot = Arc::default();
-        let output = self
-            .transport
-            .switch_output(OutputMode::Silent { paced: true }, Some(tap.clone()));
-        let project = self.project();
-        let mut op = Operated {
-            sent: project,
+        Operated {
+            sent: self.project(),
             foreign: 0,
             wholes: 0,
             asks: VecDeque::new(),
@@ -163,21 +170,47 @@ impl Studio {
             next_text: now,
             text_rate: 256 * 1024,
             heard: None,
-            output,
-            tap,
+            output: None,
+            opened: None,
+            was_using: false,
+            tap: Arc::default(),
             sender: None,
-        };
-        self.send_whole(&mut op);
-        op
+        }
     }
 
-    /// The other device is gone: what it asked and was not run is dropped, the sound goes
-    /// back to the device it went to before, and this screen takes edits again.
-    pub(crate) fn end_operated(&mut self, op: Operated) {
+    /// The other device uses the song from now on: the player stops, and the sound goes
+    /// nowhere here (it is sent).
+    fn begin_use(&mut self, op: &mut Operated) {
+        if op.using() {
+            return;
+        }
         if self.transport.playing {
             self.transport.pause();
         }
-        self.transport.switch_output(op.output, None);
+        op.output = Some(
+            self.transport
+                .switch_output(OutputMode::Silent { paced: true }, Some(op.tap.clone())),
+        );
+    }
+
+    /// The other device no longer uses the song (it is gone, or what it asked to open did not
+    /// open): the sound goes back to the device it went to before, and this screen takes edits
+    /// again.
+    fn end_use(&mut self, op: &mut Operated) {
+        let Some(output) = op.output.take() else {
+            return;
+        };
+        if self.transport.playing {
+            self.transport.pause();
+        }
+        self.transport.switch_output(output, None);
+        op.sender = None;
+        op.told = None;
+    }
+
+    /// The other device is gone: what it asked and was not run is dropped.
+    pub(crate) fn end_operated(&mut self, mut op: Operated) {
+        self.end_use(&mut op);
     }
 
     /// One step: the answer of the command running, the host's own changes, what was asked,
@@ -200,7 +233,9 @@ impl Studio {
             }
         }
         if op.job.is_none() && !self.busy() {
-            self.tell_changes(op);
+            if op.using() {
+                self.tell_changes(op);
+            }
             while op.job.is_none()
                 && !self.busy()
                 && let Some(ask) = op.asks.pop_front()
@@ -209,6 +244,9 @@ impl Studio {
             }
         }
         self.follow_open(op);
+        if !op.using() {
+            return;
+        }
         self.hear_drag(op);
         self.tell_playing(op, now);
         self.finish_check(op);
@@ -243,7 +281,7 @@ impl Studio {
             return;
         }
         let Ok(mut delta) = SongDelta::between(&op.sent, &now) else {
-            self.send_whole(op);
+            self.send_whole(op, false);
             return;
         };
         op.sent = now;
@@ -265,14 +303,13 @@ impl Studio {
         op.has.extend(delta.blobs.keys().cloned());
     }
 
-    /// The whole song, its long texts to follow. Returns its size and the texts'.
-    fn send_whole(&mut self, op: &mut Operated) -> (u64, u64) {
+    /// The whole song, its long texts to follow; `told`, its size is said first (the song
+    /// being opened). Returns the size of the texts.
+    fn send_whole(&mut self, op: &mut Operated, told: bool) -> u64 {
         let project = self.project();
         let Ok(mut song) = proto::whole(&project) else {
-            op.out.push(Outgoing::Op(ToNear::Refused {
-                reason: "曲を送れませんでした".into(),
-            }));
-            return (0, 0);
+            refuse(op, "曲を送れませんでした");
+            return 0;
         };
         let texts = std::mem::take(&mut song.blobs);
         let later: Vec<String> = texts
@@ -297,10 +334,16 @@ impl Studio {
             later,
             head,
         });
-        let size = body.len() as u64;
+        if told {
+            op.out.push(Outgoing::Op(ToNear::Opening {
+                stage: Stage::Sending {
+                    bytes: body.len() as u64,
+                },
+            }));
+        }
         op.out.push(Outgoing::Op(ToNear::Whole { serial }));
         op.out.push(Outgoing::Encoded(body));
-        (size, op.texts.iter().map(|(_, t)| t.len() as u64).sum())
+        op.texts.iter().map(|(_, t)| t.len() as u64).sum()
     }
 
     fn send_texts(&mut self, op: &mut Operated, now: Instant) {
@@ -325,8 +368,15 @@ impl Studio {
                 seen,
                 name,
                 args,
-            } => self.run_remote(op, seq, seen, &name, args),
-            ToHost::Play(play) => self.play_asked(play),
+            } if op.using() => self.run_remote(op, seq, seen, &name, args),
+            ToHost::Run { seq, .. } => {
+                self.answer(op, seq, Err(CmdError::conflict("曲を開いていません")));
+            }
+            ToHost::Play(play) => {
+                if op.using() {
+                    self.play_asked(play);
+                }
+            }
             ToHost::Songs => {
                 let recent = self.keep.recent();
                 op.songs = recent.iter().map(|r| r.dir.clone()).collect();
@@ -342,31 +392,37 @@ impl Studio {
                 op.out.push(Outgoing::Op(ToNear::Songs { songs }));
             }
             ToHost::Open { number } => match op.songs.get(number as usize).cloned() {
+                // The song open here is used as it is.
+                Some(dir) if self.song.record_dir().as_deref() == Some(dir.as_path()) => {
+                    self.open_asked(op, None);
+                }
                 Some(dir) => {
                     let request =
                         crate::opening::Request::File(crate::studio::FileRequest::Open, dir);
-                    self.open_asked(op, request);
+                    self.open_asked(op, Some(request));
                 }
                 None => refuse(op, "その曲は一覧にありません"),
             },
-            ToHost::New => self.open_asked(op, crate::opening::Request::New),
+            ToHost::New => self.open_asked(op, Some(crate::opening::Request::New)),
             ToHost::Answer { choice } => {
                 if op.asked {
                     op.asked = false;
-                    self.answer_save(match choice {
+                    let choice = match choice {
                         proto::Answer::Cancel => crate::unsaved::Choice::Cancel,
                         proto::Answer::Discard => crate::unsaved::Choice::Discard,
                         proto::Answer::Save => crate::unsaved::Choice::Save,
-                    });
-                    if self.save_question().is_none() && self.opening.is_none() {
-                        op.opening = false;
+                    };
+                    self.answer_save(choice);
+                    if choice == crate::unsaved::Choice::Cancel {
+                        // The song stays here as it was.
+                        self.open_failed(op);
                     }
                 }
             }
             ToHost::Peaks { .. } => refuse(op, "波形はまだ送れません"),
             ToHost::Check { seen, hash } => {
                 // A change on its way to the other side is compared once it has it.
-                if seen == op.foreign && op.check.is_none() {
+                if op.using() && seen == op.foreign && op.check.is_none() {
                     let song = self.project();
                     let (tx, rx) = mpsc::channel();
                     std::thread::spawn(move || {
@@ -377,7 +433,9 @@ impl Studio {
             }
             ToHost::Here => {}
             ToHost::Resend => {
-                self.send_whole(op);
+                // A device linked again goes on with the song open here.
+                self.begin_use(op);
+                self.send_whole(op, false);
             }
         }
     }
@@ -391,7 +449,7 @@ impl Studio {
                 let differ = ours != *theirs;
                 op.check = None;
                 if differ {
-                    self.send_whole(op);
+                    self.send_whole(op, false);
                 }
             }
             Err(mpsc::TryRecvError::Empty) => {}
@@ -484,21 +542,27 @@ impl Studio {
         }
     }
 
-    fn open_asked(&mut self, op: &mut Operated, request: crate::opening::Request) {
+    /// The other device uses a song from now on: `request` opens it, `None` is the song open
+    /// here as it is.
+    fn open_asked(&mut self, op: &mut Operated, request: Option<crate::opening::Request>) {
+        op.was_using = op.using();
+        self.begin_use(op);
         op.opening = true;
         op.out.push(Outgoing::Op(ToNear::Opening {
             stage: Stage::Opening,
         }));
-        if !self.request_open(request) && self.save_question().is_none() {
-            op.opening = false;
-            op.out.push(Outgoing::Op(ToNear::Opening {
-                stage: Stage::Failed,
-            }));
+        let opened = Rc::new(Cell::new(request.is_none()));
+        op.opened = Some(opened.clone());
+        // Refused at once (busy, recording), it did not open: [`Studio::follow_open`] says so.
+        if let Some(request) = request
+            && self.request_open(request)
+        {
+            self.after_open(move |_| opened.set(true));
         }
     }
 
     /// The question before the song is replaced goes to the other side; the song opened goes
-    /// whole.
+    /// whole, and one that did not open is said, with why.
     fn follow_open(&mut self, op: &mut Operated) {
         if !op.opening {
             return;
@@ -517,10 +581,17 @@ impl Studio {
             return;
         }
         op.opening = false;
-        let (bytes, extras) = self.send_whole(op);
-        op.out.push(Outgoing::Op(ToNear::Opening {
-            stage: Stage::Sending { bytes },
-        }));
+        if !op.opened.take().is_some_and(|o| o.get()) {
+            let why = self
+                .toast
+                .as_ref()
+                .filter(|t| t.alert)
+                .map_or_else(|| "曲を開けませんでした".into(), |t| scrub_paths(&t.text));
+            refuse(op, &why);
+            self.open_failed(op);
+            return;
+        }
+        let extras = self.send_whole(op, true);
         op.out.push(Outgoing::Op(ToNear::Opening {
             stage: if extras > 0 {
                 Stage::Extras { bytes: extras }
@@ -528,6 +599,20 @@ impl Studio {
                 Stage::Done
             },
         }));
+    }
+
+    /// What the other device asked to open did not open: it is told so (the screen there tells
+    /// it from a song that opened), and the song stays here as it was, used there only if it
+    /// was before.
+    fn open_failed(&mut self, op: &mut Operated) {
+        op.opening = false;
+        op.opened = None;
+        op.out.push(Outgoing::Op(ToNear::Opening {
+            stage: Stage::Failed,
+        }));
+        if !op.was_using {
+            self.end_use(op);
+        }
     }
 
     /// A drag on the other side sounds here as it goes, without a step of the history.

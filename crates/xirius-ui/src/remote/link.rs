@@ -12,7 +12,7 @@ use xirius_session::remote_audio::receive::{MAX_MS, RELAY_MAX_MS};
 
 use super::host::{Operated, Outgoing};
 use super::wire::{Event, Frame, Wire};
-use super::{Opening, Question, SongRow};
+use super::{DeviceId, Opening, Question, SongRow};
 use crate::studio::Studio;
 
 /// The host's end of a session.
@@ -72,9 +72,21 @@ impl Studio {
     }
 }
 
+/// What the screen shows of the near side, to tell whether a step moved it.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct Seen {
+    pub(crate) heard: u64,
+    pub(crate) playhead: xirius_core::time::Tick,
+    pub(crate) playing: bool,
+}
+
 /// The near side's end of a session.
 pub(crate) struct NearLink {
     pub(crate) wire: Box<dyn Wire>,
+    /// The host this link goes to.
+    pub(crate) host: DeviceId,
+    /// How many things have arrived: the screen is drawn again when this moves.
+    pub(crate) heard: u64,
     /// This side's fingerprint being worked out off the screen's thread.
     check: Option<mpsc::Receiver<(u64, String)>>,
     pub(crate) songs: Vec<SongRow>,
@@ -96,9 +108,11 @@ pub(crate) struct NearLink {
 }
 
 impl NearLink {
-    pub(crate) fn new(wire: Box<dyn Wire>) -> NearLink {
+    pub(crate) fn new(wire: Box<dyn Wire>, host: DeviceId) -> NearLink {
         NearLink {
             wire,
+            host,
+            heard: 0,
             check: None,
             songs: Vec::new(),
             opening: None,
@@ -115,8 +129,8 @@ impl NearLink {
 }
 
 impl Studio {
-    /// This device starts showing the host's song: it arrives whole first, and edits wait
-    /// for it.
+    /// This device starts showing the host's song, as it first arrives whole: before that,
+    /// this device's own song stays.
     pub(crate) fn begin_operating(&mut self, now: Instant) {
         let song = crate::song::Song::empty_after(&self.song);
         self.song = song;
@@ -132,8 +146,12 @@ impl Studio {
         } else {
             MAX_MS
         };
-        // design-lint: allow(ui-blocking-io) ARC-063: takes what the wire's threads queued, without waiting.
-        while let Some(event) = link.wire.recv(now) {
+        // Closed, the wire says so on every call: it was heard once.
+        while !link.closed
+            // design-lint: allow(ui-blocking-io) ARC-063: takes what the wire's threads queued, without waiting.
+            && let Some(event) = link.wire.recv(now)
+        {
+            link.heard += 1;
             match event {
                 Event::Closed => {
                     link.closed = true;
@@ -169,6 +187,10 @@ impl Studio {
             return;
         }
         if let ToNear::Whole { serial } = message {
+            if self.song.shadow().is_none() {
+                // The first song asked for: this device shows the host's from now on.
+                self.begin_operating(now);
+            }
             match link.early.take() {
                 Some((s, song)) if s == serial => self.near_bulk(link, song, now),
                 early => {
@@ -200,6 +222,9 @@ impl Studio {
     }
 
     fn near_lost(&mut self, link: &mut NearLink) {
+        // What was opening is not coming, and what the host asked is not waited for.
+        link.opening = None;
+        link.question = None;
         if let Some((shadow, session)) = self.song.shadow_mut() {
             link.dropped += shadow.lose_link(session);
         }
@@ -254,17 +279,14 @@ impl Studio {
                         received: 0,
                         total: bytes,
                     }),
-                    proto::Stage::Done | proto::Stage::Failed => None,
+                    proto::Stage::Done => None,
+                    proto::Stage::Failed => Some(Opening::Failed),
                 };
             }
             ToNear::Question { name, new_song } => {
                 link.question = Some(Question::Unsaved { name, new_song });
             }
             ToNear::Refused { reason } => self.error = Some(reason),
-            ToNear::TakenBack => {
-                link.closed = true;
-                self.near_lost(link);
-            }
             ToNear::Whole { .. } => {}
         }
     }

@@ -1113,6 +1113,26 @@ impl Studio {
         let Some(n) = row_number(act) else {
             return false;
         };
+        self.remote_open_number(n);
+        true
+    }
+
+    /// This PC's song gives its place to the other PC's: 「変更を保存しますか」 first when it
+    /// has changes not saved, and `then` once it is put away. True when `then` waits.
+    fn remote_leave_first(&mut self, then: impl FnOnce(&mut Studio) + 'static) -> bool {
+        if self.save_ask().is_none() {
+            return false;
+        }
+        if self.request_open(crate::opening::Request::New) {
+            self.after_open(then);
+        }
+        true
+    }
+
+    fn remote_open_number(&mut self, n: u32) {
+        if self.remote_leave_first(move |s| s.remote_open_number(n)) {
+            return;
+        }
         match self.remote_src_mut().open_song(n) {
             Ok(()) => {
                 let name = self
@@ -1126,13 +1146,17 @@ impl Studio {
             }
             Err(e) => self.warn(e.to_string(), None),
         }
-        true
     }
 
     /// 新規 on another PC: a new song there.
     pub(crate) fn remote_new_song(&mut self) -> bool {
         if self.home.as_ref().and_then(|h| h.host).is_none() || !self.remote_shown() {
             return false;
+        }
+        if self.remote_leave_first(|s| {
+            s.remote_new_song();
+        }) {
+            return true;
         }
         match self.remote_src_mut().new_song() {
             Ok(()) => self.remote_asked_open(super::far_open::NEW_SONG.into()),
