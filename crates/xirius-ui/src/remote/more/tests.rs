@@ -681,3 +681,43 @@ fn with_remote_control_off_nothing_of_this_is_made_or_changed() {
     assert_eq!(s.remote.far.meters_waiting(), 0);
     assert!(s.remote.far.plugins().is_none());
 }
+
+/// Files of this PC dragged from another app onto the host's song: no place shows for them,
+/// and the drop is refused, saying why. Nothing of them reaches the host.
+#[test]
+fn a_file_of_this_pc_dropped_on_the_host_s_song_is_refused() {
+    let folder = tempfile::tempdir().unwrap();
+    crate::import_shots::make_place(folder.path());
+    let mid = folder.path().join("a.mid");
+    std::fs::write(&mid, b"MThd").unwrap();
+    let files = [
+        folder.path().join("Drums/kick_01.wav"),
+        mid,
+        folder.path().join("b.dawproject"),
+    ];
+    let mut p = Pair::new();
+    let g = p.near.geometry(1440.0, 860.0);
+    let before = p.host.project().content_hash();
+    let (x, y) = (g.size.0 / 2.0, g.size.1 / 3.0);
+    for file in files {
+        p.near.toast = None;
+        p.near.error = None;
+        p.near
+            .files_moved(&g, x, y, std::slice::from_ref(&file), false);
+        assert!(
+            p.near.arrange.clip_drop.paths.is_empty(),
+            "{file:?}: no place shows"
+        );
+        p.near
+            .files_landed(&g, x, y, std::slice::from_ref(&file), false);
+        assert!(
+            p.near.saving.is_none() && p.near.opening.is_none(),
+            "{file:?}"
+        );
+        let said = p.near.toast.as_ref().map(|t| t.text.clone());
+        assert_eq!(said.as_deref(), Some(NO_FILES), "{file:?}");
+        p.steps(50);
+        assert!(p.near.song.shadow().is_some());
+        assert_eq!(p.host.project().content_hash(), before, "{file:?}");
+    }
+}
