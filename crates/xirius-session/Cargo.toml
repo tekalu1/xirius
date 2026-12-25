@@ -49,6 +49,8 @@ symphonia = { version = "0.6", default-features = false, features = [
 ] }
 # The one way a file's rate becomes the song's (ENG-022).
 rubato = "0.16"
+# The remote host's heard audio as Opus (ENG-082): pure Rust, so no C toolchain on any target.
+opus-pure = "0.2.7"
 # The app's own update (UI-282): the ed25519 signature of the installer, checked before it runs.
 ed25519-dalek = "3"
 sha2 = "0.10"
