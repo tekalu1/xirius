@@ -213,6 +213,10 @@ impl Studio {
         if self.input_blocked() {
             return false;
         }
+        // A host's song is saved there.
+        if self.far_command("project.save", serde_json::Map::new()) {
+            return true;
+        }
         // A device's knob still turning is saved with the song (M-par-1).
         self.device_sweep_end();
         if self.song.dir().is_none() {
@@ -254,7 +258,7 @@ impl Studio {
     }
 
     /// Where 「名前を付けて保存」 starts: beside the song, or beside the song saved last, or
-    /// the folder Xirius runs in. A song saved from another PC goes there with no window.
+    /// in the person's documents. A song saved from another PC goes there with no window.
     pub(crate) fn save_place(&self) -> std::path::PathBuf {
         self.song
             .dir()
@@ -265,6 +269,11 @@ impl Studio {
                     .iter()
                     .find(|r| !r.draft)
                     .and_then(|r| r.dir.parent().map(std::path::Path::to_path_buf))
+            })
+            .or_else(|| {
+                std::env::var_os("USERPROFILE")
+                    .or_else(|| std::env::var_os("HOME"))
+                    .map(|home| std::path::PathBuf::from(home).join("Documents"))
             })
             .unwrap_or_else(|| std::path::PathBuf::from("."))
     }
@@ -458,6 +467,9 @@ impl Studio {
         name: &str,
         raw: serde_json::Map<String, serde_json::Value>,
     ) {
+        if self.far_command(name, raw.clone()) {
+            return;
+        }
         let target = self.song.session().save_request(name, &raw).flatten();
         self.launch_save_with_capture(
             target,
@@ -519,6 +531,9 @@ impl Studio {
         name: &str,
         raw: serde_json::Map<String, serde_json::Value>,
     ) {
+        if self.far_command(name, raw.clone()) {
+            return;
+        }
         let mut raw = raw;
         if matches!(name, "mix.preview.base" | "mix.preview.draft") {
             if self.transport.recording || self.transport.take.is_some() {
@@ -708,6 +723,13 @@ impl Studio {
         mcp: Option<McpSave>,
         command: Option<SaveCommand>,
     ) {
+        if self.far_refuses("この PC には保存できません") {
+            if let Some(save) = mcp {
+                save.job
+                    .answer(Err(CmdError::conflict("ほかの PC の曲を操作しています")));
+            }
+            return;
+        }
         // A device's knob still turning is saved with the song, Save As too (N-par-1).
         self.device_sweep_end();
         if matches!(leaving, Some(Leave::Close)) {

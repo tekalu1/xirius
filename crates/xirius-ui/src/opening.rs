@@ -246,6 +246,9 @@ impl Studio {
         self.request_open(Request::File(request, path.to_path_buf()))
     }
     pub(crate) fn request_open(&mut self, request: Request) -> bool {
+        if self.far_refuses("この PC の曲は開けません") {
+            return false;
+        }
         if self.sound_preparing() || self.unsaved.is_some() {
             return false;
         }

@@ -507,6 +507,11 @@ impl Studio {
         } else {
             self.song.run_filled(&name, args)
         };
+        if name == "project.save-as" && result.is_ok() {
+            // Saved where the person can find it: a draft no longer (a window's save says so
+            // as it puts the session back).
+            self.song.mark_draft(false);
+        }
         self.after_edit();
         self.answer(op, seq, result);
     }

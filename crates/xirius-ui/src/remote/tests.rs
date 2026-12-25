@@ -531,6 +531,76 @@ fn looks_and_settings_of_this_side_change_the_copy_as_its_own() {
 }
 
 #[test]
+fn what_a_window_runs_on_a_worker_is_sent_and_what_is_this_pc_s_own_is_refused() {
+    let folder = tempfile::tempdir().unwrap();
+    let host = host_with_a_new_song(folder.path());
+    let name = xirius_session::export::sanitize(&host.project().name);
+    let mut p = Pair::link_to(host, wire::pair(ROUND_TRIP / 2));
+    p.near.remote.ask(ToHost::Resend).unwrap();
+    p.until(|p| p.near.song.shadow().is_some_and(|s| !s.is_offline()));
+    p.near
+        .song
+        .run("track.add.audio", json!({"name": "Undone"}))
+        .unwrap();
+    p.settle();
+    // An undo the window runs on a worker goes to the host.
+    p.near
+        .io_command_on_worker("history.undo", serde_json::Map::new());
+    assert!(p.near.saving.is_none(), "no worker took the copy");
+    p.settle();
+    assert!(
+        track_named(&p.host, "Undone").is_none(),
+        "undone on the host"
+    );
+    // Ctrl+S: the host saves its own song, there.
+    assert!(p.near.start_save());
+    assert!(p.near.saving.is_none() && p.near.file_request.is_none());
+    p.until_heard(|p| p.host.song.dir().is_some() || p.near.error.is_some());
+    assert_eq!(p.near.error, None);
+    assert_eq!(
+        p.host.song.dir(),
+        Some(folder.path().join("Songs").join(&name))
+    );
+    assert!(p.near.song.dir().is_none(), "nothing saved here");
+    // No draft or autosave of the copy here, and no question about saving it.
+    p.near
+        .song
+        .run("track.add.audio", json!({"name": "Kept there"}))
+        .unwrap();
+    p.settle();
+    p.near.keep_beat(xirius_core::store::now_ms() + 120_000);
+    assert!(p.near.song.record_dir().is_none(), "no draft of the copy");
+    assert!(p.near.saving.is_none());
+    assert_eq!(p.near.save_ask(), None);
+    // Opening this PC's song, recording and the AI's edits are refused, saying why.
+    p.near.error = None;
+    p.near.toast = None;
+    assert!(!p.near.request_open(crate::opening::Request::New));
+    assert!(p.near.song.shadow().is_some(), "the host's song stays");
+    let said = |s: &Studio| s.toast.as_ref().map(|t| t.text.clone()).unwrap_or_default();
+    assert!(
+        said(&p.near).contains("ほかの PC の曲を操作している"),
+        "{}",
+        said(&p.near)
+    );
+    p.near.toast = None;
+    assert!(!p.near.toggle_record());
+    assert!(said(&p.near).contains("録音"), "{}", said(&p.near));
+    let (job, answer) = xirius_mcp::Job::new(
+        "track.add.audio",
+        json!({"name": "By the AI"}).as_object().unwrap().clone(),
+        xirius_core::session::RunOptions::human(),
+    );
+    p.near.ai_job(job);
+    assert!(answer.recv().unwrap().is_err(), "the AI's edit is refused");
+    for _ in 0..50 {
+        p.step();
+    }
+    assert!(track_named(&p.host, "By the AI").is_none());
+    assert!(track_named(&p.near, "By the AI").is_none());
+}
+
+#[test]
 #[should_panic(expected = "without going through Song::run")]
 fn a_change_of_the_copy_that_is_not_sent_fails_a_test() {
     let mut p = Pair::new();

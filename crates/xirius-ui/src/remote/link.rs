@@ -5,6 +5,7 @@ use std::collections::VecDeque;
 use std::sync::{Arc, mpsc};
 use std::time::Instant;
 
+use serde_json::{Map, Value};
 use xirius_core::delta::SongDelta;
 use xirius_core::model::Project;
 use xirius_remote::proto::{self, Bulk, Heard, Malformed, ToHost, ToNear};
@@ -71,6 +72,9 @@ impl Studio {
         Ok(())
     }
 }
+
+/// Begins what is refused while this PC operates another's song.
+const OPERATING: &str = "ほかの PC の曲を操作している間は、";
 
 /// Said when the copy changed without being sent, and the host's song replaces it.
 const STRAYED: &str = "この画面での変更がホストに送られなかったため、ホストの曲を受け取り直します";
@@ -141,11 +145,38 @@ impl Studio {
     /// This device starts showing the host's song, as it first arrives whole: before that,
     /// this device's own song stays.
     pub(crate) fn begin_operating(&mut self, now: Instant) {
+        // This PC's player lets go: the sound is the host's from now on.
+        self.transport.reset();
         let song = crate::song::Song::empty_after(&self.song);
         self.song = song;
         self.song.show_remote(now);
         self.transport.far = Some(Box::default());
         self.after_edit();
+    }
+
+    /// On a host's song, a command the window would run on a worker of its own (a save, an
+    /// undo, an import) goes the way [`crate::song::Song::run`] sends it, or is refused there
+    /// with why: the worker would change the copy only. True when the song is a host's.
+    pub(crate) fn far_command(&mut self, command: &str, raw: Map<String, Value>) -> bool {
+        if self.song.shadow().is_none() {
+            return false;
+        }
+        // design-lint: allow(ui-blocking-io) ARC-064: on a host's song Song::run edits the copy in memory and sends the command, or refuses it.
+        match self.song.run(command, Value::Object(raw)) {
+            Ok(_) => self.after_edit(),
+            Err(e) => self.error = Some(e),
+        }
+        true
+    }
+
+    /// On a host's song, what works on this PC's own song only (opening one, keeping a draft,
+    /// writing the song) is refused, saying `why`. True when it is.
+    pub(crate) fn far_refuses(&mut self, why: &str) -> bool {
+        if self.song.shadow().is_none() {
+            return false;
+        }
+        self.warn(format!("{OPERATING}{why}"), None);
+        true
     }
 
     /// One step of the near side. `Err` as for [`Studio::host_step`].

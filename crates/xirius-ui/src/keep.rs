@@ -479,6 +479,10 @@ impl Studio {
 
     /// The song was edited: a never-saved song gets its draft folder, and the mark flashes.
     pub(crate) fn keep_edit(&mut self, now: u64) {
+        // A host's song is kept there: no draft of the copy here.
+        if self.song.shadow().is_some() {
+            return;
+        }
         if self
             .keep
             .seen
@@ -521,6 +525,10 @@ impl Studio {
     /// What the idle poll does for the record: notices an edit, makes the automatic
     /// save point when it is due, and lets the flash end. True when the mark changed.
     pub fn keep_beat(&mut self, now: u64) -> bool {
+        // A host's song is kept there: no draft or autosave of the copy here.
+        if self.song.shadow().is_some() {
+            return false;
+        }
         if self.input_blocked() {
             // A save or a question asks the plug-ins for itself; an answer to the draft's
             // question collected after it would be older than what it took (PRJ-034).
@@ -629,6 +637,10 @@ impl Studio {
     /// untouched new song, nor an empty draft (let go without asking), nor a saved song at its
     /// save.
     pub(crate) fn save_ask(&self) -> Option<bool> {
+        // A host's song is not this PC's to save: the host asks about it.
+        if self.song.shadow().is_some() {
+            return None;
+        }
         if self.song.dir().is_none() {
             let kept = self.song.record_dir().is_some() || self.keep.root().is_some();
             (kept && self.song.steps() > 0 && self.empty_draft().is_none()).then_some(true)
