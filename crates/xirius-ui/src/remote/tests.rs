@@ -903,6 +903,7 @@ fn loopback(folder: &std::path::Path) -> (Studio, Studio, super::DeviceId) {
         !h.remote.take_new_devices().is_empty()
     });
     assert_eq!(host.remote.devices().len(), 1);
+    assert!(host.remote.code().is_none(), "the code is used up");
     near.home = Some(crate::home::Home::default());
     near.remote_choose(Some(hosted.id));
     // Linked, and the host's list of songs has come: nothing else has changed on either side.
@@ -918,6 +919,22 @@ fn loopback(folder: &std::path::Path) -> (Studio, Studio, super::DeviceId) {
         Some(super::Route::Direct)
     );
     (host, near, hosted.id)
+}
+
+/// A code that ran out stays until the screen closes it, with no time left: the screen says
+/// 「期限切れ」 from that, not a code gone without a word.
+#[test]
+fn a_code_run_out_is_there_with_no_time_left_until_it_is_closed() {
+    let mut remote = super::Remote::default();
+    let now = Instant::now();
+    remote.code = Some(super::OpenCode {
+        text: "xirius-pair:2:AAAA".into(),
+        until: now,
+    });
+    assert_eq!(remote.code().map(|c| c.left(now)), Some(Duration::ZERO));
+    // Remote control is not running here: that is said, and the code is gone all the same.
+    assert!(matches!(remote.close_code(), Err(super::RemoteError::Off)));
+    assert!(remote.code().is_none());
 }
 
 /// The near side uses the song open on the host, as it is.

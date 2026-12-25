@@ -1,27 +1,33 @@
 //! The one-time pairing code.
 //!
-//! `xirius-pair:1:` and then, in base64url, the host's public key (32 bytes), a single-use
-//! secret (16 bytes) and the relay the host is reached through (the rest, as text; empty when the
-//! host uses the default relays, which the DNS finds). A code lives 10 minutes, is used once, and
-//! is closed by 5 wrong secrets. The text and the secret never appear in `Debug` or errors.
+//! `xirius-pair:2:` and then, in base64url, the host's public key (32 bytes), a single-use
+//! secret (16 bytes), when the code stops (milliseconds since 1970 on the host's clock, 8 bytes,
+//! big-endian) and the relay the host is reached through (the rest, as text; empty when the host
+//! uses the default relays, which the DNS finds). A code lives 10 minutes, is used once, and is
+//! closed by 5 wrong secrets; the other device tells a code run out from one used by when it
+//! stops. The text and the secret never appear in `Debug` or errors.
 
 use std::{
     fmt,
     str::FromStr,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 use iroh::{PublicKey, RelayUrl};
 use zeroize::Zeroize;
 
 /// The start of every code.
-pub const CODE_PREFIX: &str = "xirius-pair:1:";
+pub const CODE_PREFIX: &str = "xirius-pair:2:";
 /// How long a code is accepted.
 pub const CODE_LIFETIME: Duration = Duration::from_secs(10 * 60);
 /// Wrong secrets that close a code.
 pub const CODE_ATTEMPTS: u32 = 5;
 
 const SECRET_LEN: usize = 16;
+/// When the code stops, after the key and the secret.
+const UNTIL_LEN: usize = 8;
+/// The key, the secret and when the code stops.
+const FIXED_LEN: usize = 32 + SECRET_LEN + UNTIL_LEN;
 /// Longer text is not a code; it is refused before it is decoded.
 const TEXT_LIMIT: usize = 1024;
 const RELAY_LIMIT: usize = 512;
@@ -93,7 +99,15 @@ impl std::error::Error for CodeError {}
 pub struct PairCode {
     host: PublicKey,
     secret: Secret,
+    /// When the code stops: milliseconds since 1970, by the host's clock.
+    until: u64,
     relay: Option<RelayUrl>,
+}
+
+/// Milliseconds since 1970 at `t`; 0 before.
+fn millis(t: SystemTime) -> u64 {
+    t.duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
 impl fmt::Debug for PairCode {
@@ -105,12 +119,25 @@ impl fmt::Debug for PairCode {
 }
 
 impl PairCode {
-    pub(crate) fn new(host: PublicKey, secret: Secret, relay: Option<RelayUrl>) -> Self {
+    /// A code that stops at `until`.
+    pub(crate) fn new(
+        host: PublicKey,
+        secret: Secret,
+        until: SystemTime,
+        relay: Option<RelayUrl>,
+    ) -> Self {
         PairCode {
             host,
             secret,
+            until: millis(until),
             relay,
         }
+    }
+
+    /// Whether the code had stopped at `now`, as far as this device's clock agrees with the
+    /// host's.
+    pub fn ran_out(&self, now: SystemTime) -> bool {
+        millis(now) >= self.until
     }
 
     /// The host the code connects to.
@@ -135,9 +162,10 @@ impl PairCode {
             .as_ref()
             .map(|r| r.to_string())
             .unwrap_or_default();
-        let mut bytes = Vec::with_capacity(32 + SECRET_LEN + relay.len());
+        let mut bytes = Vec::with_capacity(FIXED_LEN + relay.len());
         bytes.extend_from_slice(self.host.as_bytes());
         bytes.extend_from_slice(self.secret.as_bytes());
+        bytes.extend_from_slice(&self.until.to_be_bytes());
         bytes.extend_from_slice(relay.as_bytes());
         let text = format!(
             "{CODE_PREFIX}{}",
@@ -179,13 +207,15 @@ impl PairCode {
     }
 
     fn from_bytes(bytes: &[u8]) -> Result<PairCode, CodeError> {
-        if bytes.len() < 32 + SECRET_LEN || bytes.len() > 32 + SECRET_LEN + RELAY_LIMIT {
+        if bytes.len() < FIXED_LEN || bytes.len() > FIXED_LEN + RELAY_LIMIT {
             return Err(CodeError::Malformed);
         }
         let (key, rest) = bytes.split_at(32);
-        let (secret, relay) = rest.split_at(SECRET_LEN);
+        let (secret, rest) = rest.split_at(SECRET_LEN);
+        let (until, relay) = rest.split_at(UNTIL_LEN);
         let host = PublicKey::try_from(key).map_err(|_| CodeError::Malformed)?;
         let secret = Secret(secret.try_into().map_err(|_| CodeError::Malformed)?);
+        let until = u64::from_be_bytes(until.try_into().map_err(|_| CodeError::Malformed)?);
         let relay = match relay {
             [] => None,
             text => Some(
@@ -198,13 +228,14 @@ impl PairCode {
         Ok(PairCode {
             host,
             secret,
+            until,
             relay,
         })
     }
 }
 
 fn is_newer_version(version: &str) -> bool {
-    version.parse::<u32>().is_ok_and(|v| v > 1)
+    version.parse::<u32>().is_ok_and(|v| v > 2)
 }
 
 /// The host's open code: its secret, when it stops, and the wrong secrets seen.
@@ -265,6 +296,7 @@ mod tests {
         PairCode::new(
             SecretKey::generate().public(),
             Secret::generate().unwrap(),
+            SystemTime::now() + CODE_LIFETIME,
             relay.map(|r| r.parse().unwrap()),
         )
     }
@@ -279,7 +311,17 @@ mod tests {
         let read = PairCode::parse(&pasted).unwrap();
         assert_eq!(read.host(), original.host());
         assert_eq!(read.relay(), original.relay());
+        assert_eq!(read.until, original.until);
         assert!(read.secret().matches(original.secret().as_bytes()));
+    }
+
+    #[test]
+    fn a_code_says_when_it_runs_out() {
+        let made = SystemTime::now();
+        let code = PairCode::parse(&code(None).to_text()).unwrap();
+        assert!(!code.ran_out(made));
+        assert!(!code.ran_out(made + CODE_LIFETIME - Duration::from_secs(1)));
+        assert!(code.ran_out(made + CODE_LIFETIME + Duration::from_secs(1)));
     }
 
     #[test]
@@ -295,12 +337,14 @@ mod tests {
         let good = code(None).to_text();
         let cases = [
             String::new(),
-            "xirius-pair:1:".into(),
-            "xirius-pair:2:AAAA".into(),
-            "xirius-pair:1:!!!!".into(),
+            CODE_PREFIX.into(),
+            "xirius-pair:3:AAAA".into(),
+            format!("{CODE_PREFIX}!!!!"),
             good[..good.len() - 7].into(),
             format!("{good}AAAA"),
-            good.replace("xirius-pair:1:", "xirius-pair:0:"),
+            good.replace(CODE_PREFIX, "xirius-pair:0:"),
+            // A code of the first version: no time it stops.
+            good.replace(CODE_PREFIX, "xirius-pair:1:"),
             "x".repeat(100_000),
             format!("{CODE_PREFIX}{}", "A".repeat(2000)),
         ];
@@ -308,7 +352,7 @@ mod tests {
             assert!(PairCode::parse(&case).is_err(), "{case:.40}");
         }
         assert_eq!(
-            PairCode::parse("xirius-pair:2:AAAA").unwrap_err(),
+            PairCode::parse("xirius-pair:3:AAAA").unwrap_err(),
             CodeError::NewerVersion
         );
     }

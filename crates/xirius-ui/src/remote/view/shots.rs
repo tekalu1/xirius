@@ -189,7 +189,7 @@ fn play(s: &mut Studio, g: &Geometry, n: u8) {
         }
         9 => {
             adding(s, g, stage::SAMPLE_CODE);
-            on(s).paired = Some(Err(RemoteError::Pair(PairError::Refused)));
+            on(s).paired = Some(Err(RemoteError::Pair(PairError::Expired)));
             settle(s, g);
         }
         10 => {
@@ -257,7 +257,7 @@ fn play(s: &mut Studio, g: &Geometry, n: u8) {
         21 => {
             settings(s, g, true);
             devices(s);
-            s.remote_view.expired = true;
+            s.remote_view.code_end = Some(super::CodeEnd::Expired);
         }
         22 | 23 => {
             settings(s, g, true);

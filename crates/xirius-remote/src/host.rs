@@ -91,6 +91,9 @@ pub(crate) enum PairReply {
     Accepted { name: String },
     /// Wrong, expired or used up.
     Refused,
+    /// The code was right, and the host could not write its list: nothing was registered,
+    /// and the code is used up.
+    NotSaved,
 }
 
 #[derive(Debug, Default)]
@@ -349,6 +352,7 @@ impl Host {
         Ok(PairCode::new(
             self.ctx.endpoint.id(),
             secret,
+            std::time::SystemTime::now() + lifetime,
             self.relay.clone(),
         ))
     }
@@ -577,27 +581,27 @@ impl Ctx {
                         st.allowed = before;
                     }
                     self.endpoint.set_alpns(st.alpns());
-                    saved.ok().map(|()| peer)
+                    saved.map(|()| peer).map_err(|_| PairReply::NotSaved)
                 }
-                Redeem::Wrong => None,
+                Redeem::Wrong => Err(PairReply::Refused),
                 Redeem::Closed => {
                     st.pairing = None;
                     self.endpoint.set_alpns(st.alpns());
-                    None
+                    Err(PairReply::Refused)
                 }
             }
         };
         secret.zeroize();
         let reply = match &paired {
-            Some(_) => PairReply::Accepted {
+            Ok(_) => PairReply::Accepted {
                 name: self.name.clone(),
             },
-            None => PairReply::Refused,
+            Err(refused) => refused.clone(),
         };
         let _ = tx.write_json(&reply).await;
         let _ = tx.get_mut().finish();
         close_after_answer(&conn, CloseCode::Normal, wait).await;
-        if let Some(peer) = paired {
+        if let Ok(peer) = paired {
             let _ = self.events.send(HostEvent::Paired(peer)).await;
         }
     }

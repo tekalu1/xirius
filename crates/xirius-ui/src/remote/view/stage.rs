@@ -136,8 +136,9 @@ impl Source for Stage {
     fn code(&self, _now: Instant) -> Option<(&str, Duration)> {
         self.code.as_ref().map(|(t, left)| (t.as_str(), *left))
     }
-    fn close_code(&mut self) {
+    fn close_code(&mut self) -> Result<(), RemoteError> {
         self.code = None;
+        Ok(())
     }
     fn devices(&self) -> Vec<PeerRow> {
         self.devices.clone()

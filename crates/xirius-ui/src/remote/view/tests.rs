@@ -92,6 +92,52 @@ fn off_nothing_is_added_and_nothing_is_taken() {
     );
 }
 
+/// The code shown is said 「使用済み」 once a PC registered with it, and 「期限切れ」 once its time
+/// ran out: either way it is gone, and a new one is made with 「作成」.
+#[test]
+fn a_code_used_is_told_apart_from_one_run_out() {
+    use super::CodeEnd;
+    use super::settings::{Act, EXPIRED, USED};
+    let (_folder, mut s, g) = start(true);
+    stage(&mut s).accepting = true;
+    s.open_settings(Section::General);
+    let section = |s: &Studio| super::settings::Section::of(s, std::time::Instant::now()).unwrap();
+    s.remote_settings_do(Act::MakeCode);
+    assert!(section(&s).code.is_some());
+    assert_eq!(section(&s).ended, None);
+    // A PC registers with it: the host takes the code off as it does.
+    stage(&mut s).code = None;
+    stage(&mut s)
+        .new_devices
+        .push(stage::sample_peer(1, LAPTOP, None));
+    assert!(s.remote_tick());
+    assert!(section(&s).code.is_none());
+    assert_eq!(section(&s).ended, Some(CodeEnd::Used));
+    let scene = s.settings_scene(&g);
+    assert!(scene.has_text(USED) && !scene.has_text(EXPIRED));
+    // Another one, whose time runs out.
+    s.remote_settings_do(Act::MakeCode);
+    assert_eq!(section(&s).ended, None);
+    stage(&mut s).code.as_mut().unwrap().1 = std::time::Duration::ZERO;
+    assert!(s.remote_tick());
+    assert!(section(&s).code.is_none());
+    assert_eq!(section(&s).ended, Some(CodeEnd::Expired));
+    let scene = s.settings_scene(&g);
+    assert!(scene.has_text(EXPIRED) && !scene.has_text(USED));
+}
+
+/// A code the host did not take says whether it was wrong, ran out or was used.
+#[test]
+fn a_code_not_taken_says_whether_it_was_wrong_ran_out_or_used() {
+    use super::home::{NOT_SAVED, OLD, USED, WRONG, why};
+    use crate::remote::RemoteError::Pair;
+    use xirius_remote::PairError;
+    assert_eq!(why(&Pair(PairError::Wrong)), (WRONG, true));
+    assert_eq!(why(&Pair(PairError::Expired)), (OLD, true));
+    assert_eq!(why(&Pair(PairError::Used)), (USED, true));
+    assert_eq!(why(&Pair(PairError::NotSaved)), (NOT_SAVED, false));
+}
+
 /// A pasted code takes the field's place whole: its line breaks and spaces go, and a second
 /// paste replaces the first.
 #[test]
