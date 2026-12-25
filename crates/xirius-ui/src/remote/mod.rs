@@ -28,6 +28,7 @@ pub(crate) mod near;
 pub(crate) mod net;
 #[cfg(test)]
 mod tests;
+pub(crate) mod update;
 pub mod view;
 pub(crate) mod wire;
 
@@ -193,6 +194,13 @@ pub struct Remote {
     pub(crate) served: more::host::Served,
     /// The host's peaks, meters, lists and plugins while operating it ([`more`]).
     pub(crate) far: more::near::Far,
+    /// Updates other devices asked of this one ([`update`]).
+    pub(crate) serving: update::host::Serving,
+    /// The update this device asked of a host, followed ([`update`]).
+    pub(crate) following: Option<update::near::Following>,
+    /// The song the host had open as it closed for its update, opened again once it is back,
+    /// and since when.
+    pub(crate) reopen: Option<(String, Instant)>,
 }
 
 impl fmt::Debug for Remote {
@@ -450,14 +458,20 @@ impl Remote {
         self.near.as_ref().and_then(|n| n.opening)
     }
 
-    /// What the host asks before it replaces its song.
+    /// What the host asks before it replaces its song, or before it closes for an update.
     pub fn question(&self) -> Option<&Question> {
-        self.near.as_ref().and_then(|n| n.question.as_ref())
+        self.near
+            .as_ref()
+            .and_then(|n| n.question.as_ref())
+            .or_else(|| self.following.as_ref().and_then(|f| f.question.as_ref()))
     }
 
     /// Answers [`Remote::question`].
     pub fn answer(&mut self, choice: crate::unsaved::Choice) {
         use xirius_remote::proto::Answer;
+        if self.answer_update(choice) {
+            return;
+        }
         let Some(near) = &mut self.near else {
             return;
         };
@@ -532,6 +546,12 @@ impl crate::studio::Studio {
             self.remote.net = None;
             return;
         }
+        if let Some(note) = net.resumed.take() {
+            self.update_resumed(note);
+        }
+        let Some(net) = self.remote.net.as_mut() else {
+            return;
+        };
         let Some(device) = &net.device else {
             return;
         };
@@ -544,6 +564,9 @@ impl crate::studio::Studio {
                     self.remote.new_devices.push(row(&peer));
                 }
                 xirius_remote::HostEvent::Session(session) => sessions.push(net.wire(session)),
+                xirius_remote::HostEvent::Update(link) => {
+                    self.remote.serving.incoming.push(Box::new(link));
+                }
             }
         }
         if let Some(rx) = &net.pairing
@@ -637,8 +660,10 @@ impl crate::studio::Studio {
     /// True when something changed for the screen.
     pub(crate) fn remote_step(&mut self, now: Instant, drawn: bool) -> bool {
         self.poll_net(now);
+        // An update while the versions differ: no session, drawn or not (ARC-066).
+        let updated = self.update_serve(now) | self.update_follow(now);
         if !self.remote.active() {
-            return false;
+            return updated;
         }
         let recent = self
             .remote
@@ -648,7 +673,7 @@ impl crate::studio::Studio {
             self.advance();
         }
         self.remote.advanced_at = Some(now);
-        let mut changed = false;
+        let mut changed = updated;
         if let Some(mut link) = self.remote.host.take() {
             let was = link.op.using();
             self.remote.in_use = was;

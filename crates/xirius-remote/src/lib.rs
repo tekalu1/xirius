@@ -15,6 +15,8 @@
 //!   4 KiB until the other device is confirmed and 64 MiB after. What the frames hold is left
 //!   to the next work.
 //! - [`hello`]: the versions exchanged first.
+//! - [`update`]: while the versions differ, the device may ask the host to update itself from
+//!   its own release feed; nothing else passes until they match.
 //!
 //! With `remote.preview` off ([`net::Settings::enabled`]), [`device::Device::start`] returns
 //! before making a key, a folder or a socket.
@@ -32,16 +34,17 @@ pub mod proto;
 pub mod session;
 pub mod state;
 pub mod store;
+pub mod update;
 
 pub use code::{CodeError, PairCode};
 pub use device::Device;
-pub use guest::{Guest, LinkHandle, PairError};
+pub use guest::{Guest, LinkHandle, PairError, UpdateHandle};
 pub use hello::{Hello, HelloReply, PROTOCOL_VERSION};
 pub use host::{GateCounts, Host, HostEvent};
 pub use net::{CloseCode, LinkError, Network, Options, RelayChoice, Settings, SettingsError};
 pub use session::{BulkReceiver, Closed, Inbound, LatestReceiver, LatestSender, Link, Session};
 pub use state::{LinkState, OfflineReason};
-pub use store::{Peer, PeerList, Standing, Store};
+pub use store::{Peer, PeerList, Resume, Standing, Store};
 
 /// Re-exported so the next work names keys without depending on iroh itself.
 pub use iroh::{PublicKey, RelayUrl};

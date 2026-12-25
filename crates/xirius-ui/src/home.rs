@@ -809,6 +809,7 @@ impl Studio {
             if let Some(home) = self.home.as_mut() {
                 home.touched = true;
             }
+            self.remote_update_here(g, part);
             self.remote_home_press(part);
             return true;
         }
@@ -933,6 +934,7 @@ impl Studio {
         if let Some(Focus::Remote(part)) = self.home.as_ref().map(|h| h.focus) {
             match key {
                 "enter" | "space" => {
+                    self.remote_update_here(g, part);
                     self.remote_home_press(part);
                     return true;
                 }

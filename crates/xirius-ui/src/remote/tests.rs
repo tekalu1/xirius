@@ -889,7 +889,7 @@ fn the_host_s_sound_reaches_the_near_side_where_the_host_plays_and_is_not_silent
 
 /// Steps both sides in real time until `done`, for at most a minute: the link's own threads
 /// move on their own clock.
-fn until_net(
+pub(crate) fn until_net(
     host: &mut Studio,
     near: &mut Studio,
     mut done: impl FnMut(&mut Studio, &mut Studio) -> bool,
@@ -909,8 +909,15 @@ fn until_net(
 /// Two devices on this machine, paired over the loopback, the near side linked to the host
 /// (each with the folder of its keys in `folder`).
 fn loopback(folder: &std::path::Path) -> (Studio, Studio, super::DeviceId) {
+    loopback_with(folder, Studio::sample())
+}
+
+/// As [`loopback`], with `host` as the host.
+pub(crate) fn loopback_with(
+    folder: &std::path::Path,
+    mut host: Studio,
+) -> (Studio, Studio, super::DeviceId) {
     use xirius_remote::{Settings, Store};
-    let mut host = Studio::sample();
     let mut near = Studio::sample();
     let start = |name: &str| {
         let store = Store::new(folder.join(name));

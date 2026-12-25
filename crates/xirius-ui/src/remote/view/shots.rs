@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use super::home::Part;
 use super::settings::Act;
 use super::stage::{self, LAPTOP, LIVING, STUDIO, Stage};
+use crate::remote::update::FarUpdate;
 use crate::remote::{LinkState, OfflineReason, Opening, Question, RemoteError};
 use crate::settings::Section;
 use crate::shot::{Act as Do, Play, Shot};
@@ -59,6 +60,13 @@ pub const SHOTS: &[Shot] = shots![
     "5-34-host-back" => 25,
     "6-35-ver-this" => 26,
     "6-36-ver-far" => 27,
+    "6-37-ver-update" => 42,
+    "6-37-ver-checking" => 43,
+    "6-37-ver-download" => 44,
+    "6-37-ver-restart" => 45,
+    "6-37-ver-failed" => 46,
+    "6-37-ver-gone" => 47,
+    "6-37-ver-cannot" => 48,
     "7-37-far-ask" => 29,
     "7-38-far-open" => 30,
     "7-39-start-fail" => 31,
@@ -787,6 +795,36 @@ fn play(s: &mut Studio, g: &Geometry, n: u8) {
                 local: version("1.2.0"),
             }),
         ),
+        // The studio PC's is older and can be updated from here (ARC-066): the offer, its
+        // steps as the card follows them, one that did not take, one that did not come back,
+        // and the studio PC busy with a recording.
+        42..=48 => {
+            chosen(
+                s,
+                g,
+                Some(LinkState::Version {
+                    host: version("1.1.0"),
+                    local: version("1.2.0"),
+                }),
+            );
+            let st = on(s);
+            st.offer = Some(xirius_remote::update::Offer {
+                cannot: (n == 48).then(|| crate::remote::update::host::CANNOT_RECORDING.into()),
+                ..Default::default()
+            });
+            st.far_update = match n {
+                43 => Some(FarUpdate::Checking),
+                44 => Some(FarUpdate::Downloading(42)),
+                45 => Some(FarUpdate::Restarting),
+                46 => Some(FarUpdate::Failed(
+                    crate::remote::update::near::NOT_TAKEN.into(),
+                )),
+                47 => Some(FarUpdate::Gone),
+                _ => None,
+            }
+            .map(|u| (("1.2.0".into(), "1.1.0".into()), u));
+            settle(s, g);
+        }
         // A narrow window: the mark is only its icon.
         28 => editing(s, g),
         // The studio PC's song has changes not saved: asked here, saying whose song it is.

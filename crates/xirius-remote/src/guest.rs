@@ -23,9 +23,11 @@ use crate::{
     hello::{Hello, HelloReply},
     host::{PairReply, PairRequest},
     net::{CloseCode, LinkError, Options, PAIR_ALPN, REMOTE_ALPN},
+    proto::Answer,
     session::{Closed, Session},
     state::{LinkState, OfflineReason},
     store::{DirLock, Peer, PeerList, Store},
+    update::{Ask, Greeting, Offer, Step, UpdateState},
 };
 
 /// Why redeeming a pairing code failed. Holds none of the code.
@@ -79,6 +81,8 @@ struct Inner {
     store: Store,
     hosts: Mutex<PeerList>,
     direct: Mutex<HashMap<PublicKey, Vec<SocketAddr>>>,
+    /// What each host whose version differs last said of its update from here.
+    offers: Mutex<HashMap<PublicKey, Option<Offer>>>,
     options: Options,
     name: String,
     _lock: Arc<DirLock>,
@@ -118,6 +122,7 @@ impl Guest {
                 store,
                 hosts: Mutex::new(hosts),
                 direct: Mutex::new(HashMap::new()),
+                offers: Mutex::new(HashMap::new()),
                 options,
                 name,
                 _lock: lock,
@@ -237,6 +242,186 @@ impl Guest {
             stop: stop_tx,
         }
     }
+
+    /// What `host` said of its update from here when it last answered that its version
+    /// differs: `None` before it did, or from a host that cannot be updated from here.
+    pub fn update_offer(&self, host: &PublicKey) -> Option<Offer> {
+        lock(&self.inner.offers).get(host).cloned().flatten()
+    }
+
+    /// Asks `host`, whose version differs, to update itself ([`Ask::Start`]), or watches the
+    /// update going on there ([`Ask::Watch`]). One attempt, not retried: the screen decides
+    /// whether to ask again.
+    pub fn update(&self, host: PublicKey, ask: Ask) -> UpdateHandle {
+        let (state_tx, state_rx) = watch::channel(UpdateState::Connecting);
+        let (answer_tx, answer_rx) = mpsc::channel(1);
+        let (stop_tx, stop_rx) = watch::channel(false);
+        tokio::spawn(run_update(
+            self.inner.clone(),
+            host,
+            ask,
+            state_tx,
+            answer_rx,
+            stop_rx,
+        ));
+        UpdateHandle {
+            state: state_rx,
+            answers: answer_tx,
+            stop: stop_tx,
+        }
+    }
+}
+
+/// An update asked of a host, or watched there.
+#[derive(Debug)]
+pub struct UpdateHandle {
+    state: watch::Receiver<UpdateState>,
+    answers: mpsc::Sender<Answer>,
+    stop: watch::Sender<bool>,
+}
+
+impl UpdateHandle {
+    /// Where it is now.
+    pub fn state(&self) -> UpdateState {
+        self.state.borrow().clone()
+    }
+
+    /// The state, to wait on changes.
+    pub fn watch(&self) -> watch::Receiver<UpdateState> {
+        self.state.clone()
+    }
+
+    /// Answers the host's [`Step::Unsaved`]. `false` if it could not go (the link is gone, or
+    /// an answer is still on its way).
+    pub fn answer(&self, choice: Answer) -> bool {
+        self.answers.try_send(choice).is_ok()
+    }
+
+    /// Stops watching; the host goes on with an update it started.
+    pub fn stop(&self) {
+        self.stop.send_replace(true);
+    }
+}
+
+impl Drop for UpdateHandle {
+    fn drop(&mut self) {
+        self.stop.send_replace(true);
+    }
+}
+
+async fn run_update(
+    inner: Arc<Inner>,
+    host: PublicKey,
+    ask: Ask,
+    state: watch::Sender<UpdateState>,
+    mut answers: mpsc::Receiver<Answer>,
+    mut stop: watch::Receiver<bool>,
+) {
+    let addr = inner.addr_of(host, None);
+    let conn = tokio::select! {
+        c = timeout(inner.options.connect_timeout, inner.endpoint.connect(addr, REMOTE_ALPN)) => c,
+        _ = stopped(&mut stop) => return,
+    };
+    let conn = match conn {
+        Ok(Ok(conn)) => conn,
+        Ok(Err(e)) => {
+            state.send_replace(match CloseCode::of_connect(&e) {
+                Some(CloseCode::UnknownKey | CloseCode::Revoked) => UpdateState::Refused,
+                _ => UpdateState::Ended { last: None },
+            });
+            return;
+        }
+        Err(_) => {
+            state.send_replace(UpdateState::Ended { last: None });
+            return;
+        }
+    };
+    let greeting = Greeting {
+        hello: inner.options.hello.clone(),
+        update: Some(ask),
+    };
+    let answer = timeout(inner.options.handshake_timeout, async {
+        let (send, recv) = conn.open_bi().await.map_err(|_| LinkError::Closed)?;
+        let mut tx = FrameWriter::new(send, HANDSHAKE_LIMIT);
+        let mut rx = FrameReader::new(recv, HANDSHAKE_LIMIT);
+        tx.write_json(&greeting).await?;
+        let reply = rx.read_json::<HelloReply>().await?;
+        Ok::<_, LinkError>((tx, rx, reply))
+    })
+    .await;
+    let (mut tx, mut rx) = match answer {
+        Ok(Ok((
+            tx,
+            rx,
+            Some(HelloReply::Version {
+                update: Some(offer),
+                ..
+            }),
+        ))) => {
+            lock(&inner.offers).insert(host, Some(offer.clone()));
+            state.send_replace(UpdateState::Taken(offer));
+            (tx, rx)
+        }
+        other => {
+            let closed_by = conn.close_reason().as_ref().and_then(CloseCode::of);
+            conn.close(CloseCode::Normal.var(), b"");
+            state.send_replace(match other {
+                Ok(Ok((_, _, Some(HelloReply::Version { host: theirs, .. })))) => {
+                    lock(&inner.offers).insert(host, None);
+                    UpdateState::NotOffered { host: theirs }
+                }
+                // A host of this version: there is nothing to update.
+                Ok(Ok((_, _, Some(HelloReply::Current { host: theirs }))))
+                | Ok(Ok((_, _, Some(HelloReply::Ok { host: theirs })))) => {
+                    UpdateState::Current { host: theirs }
+                }
+                _ => match closed_by {
+                    Some(CloseCode::UnknownKey | CloseCode::Revoked) => UpdateState::Refused,
+                    _ => UpdateState::Ended { last: None },
+                },
+            });
+            return;
+        }
+    };
+    // The host's steps are read by a task of their own, so an answer sent meanwhile never
+    // cuts a frame in half.
+    let (step_tx, mut step_rx) = mpsc::channel::<Option<Step>>(8);
+    let reader = tokio::spawn(async move {
+        loop {
+            match rx.read_json::<Step>().await {
+                Ok(Some(step)) => {
+                    if step_tx.send(Some(step)).await.is_err() {
+                        return;
+                    }
+                }
+                _ => {
+                    let _ = step_tx.send(None).await;
+                    return;
+                }
+            }
+        }
+    });
+    let mut last: Option<Step> = None;
+    loop {
+        tokio::select! {
+            step = step_rx.recv() => match step.flatten() {
+                Some(step) => {
+                    last = Some(step.clone());
+                    state.send_replace(UpdateState::Step(step));
+                }
+                None => break,
+            },
+            Some(choice) = answers.recv() => {
+                if tx.write_json(&Ask::Answer { choice }).await.is_err() {
+                    break;
+                }
+            }
+            _ = stopped(&mut stop) => break,
+        }
+    }
+    reader.abort();
+    conn.close(CloseCode::Normal.var(), b"");
+    state.send_replace(UpdateState::Ended { last });
 }
 
 /// Whether the host itself turned the connection down (rather than not being reached).
@@ -301,8 +486,16 @@ impl Inner {
                 let link = conn.clone();
                 Attempt::Ready(Box::new(Session::new(conn, tx, rx, theirs)), link)
             }
-            Ok(Ok((_, _, Some(HelloReply::Version { host: theirs })))) => {
+            Ok(Ok((
+                _,
+                _,
+                Some(HelloReply::Version {
+                    host: theirs,
+                    update,
+                }),
+            ))) => {
                 conn.close(CloseCode::Normal.var(), b"");
+                lock(&self.offers).insert(host, update);
                 Attempt::Version(theirs)
             }
             Ok(Ok((_, _, Some(HelloReply::Busy)))) => {

@@ -21,8 +21,11 @@ const KEY_FILE: &str = "key";
 const ALLOWED_FILE: &str = "allowed.json";
 const HOSTS_FILE: &str = "hosts.json";
 const LOCK_FILE: &str = "lock";
+const RESUME_FILE: &str = "resume.json";
 /// A list is a few hundred bytes per device; anything this large is not one of ours.
 const LIST_LIMIT: u64 = 1 << 20;
+/// A note older than this is not an update's: it is thrown away unread.
+pub const RESUME_FOR: u64 = 15 * 60;
 /// The longest device name kept, in characters.
 pub const NAME_LIMIT: usize = 64;
 
@@ -138,6 +141,33 @@ impl Store {
 
     pub fn save_hosts(&self, list: &PeerList) -> io::Result<()> {
         write_list(&self.dir, &self.dir.join(HOSTS_FILE), list)
+    }
+
+    /// Leaves the note an update asked from another device reads as Xirius starts again
+    /// (ARC-066).
+    pub fn save_resume(&self, note: &Resume) -> io::Result<()> {
+        write_list(&self.dir, &self.dir.join(RESUME_FILE), note)
+    }
+
+    /// Throws the note away (the update did not go ahead).
+    pub fn drop_resume(&self) -> io::Result<()> {
+        match fs::remove_file(self.dir.join(RESUME_FILE)) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        }
+    }
+
+    /// Takes the note once: it is gone after this. `None` when there is none, it cannot be
+    /// read, or it is older than [`RESUME_FOR`] (`now` in seconds since the Unix epoch).
+    pub fn take_resume(&self, now: u64) -> Option<Resume> {
+        let path = self.dir.join(RESUME_FILE);
+        let file = private_file(&path, false).ok()?;
+        let mut text = Vec::new();
+        let read = file.take(LIST_LIMIT + 1).read_to_end(&mut text);
+        let _ = fs::remove_file(&path);
+        read.ok()?;
+        let note: Resume = serde_json::from_slice(&text).ok()?;
+        (note.at <= now && now - note.at <= RESUME_FOR).then_some(note)
     }
 
     /// Takes the folder for this process, so a second Xirius cannot write the lists from an
@@ -319,7 +349,22 @@ fn read_list(path: &Path) -> io::Result<PeerList> {
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "登録した端末の一覧を読めません"))
 }
 
-fn write_list(dir: &Path, path: &Path, list: &PeerList) -> io::Result<()> {
+/// What Xirius, closed to put in an update another device asked for, picks up as it starts
+/// again (ARC-066): it takes devices again, and the device that asked opens the song.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Resume {
+    /// The version that closed: starting again in it means the update did not take.
+    pub from: String,
+    /// When it closed, in seconds since the Unix epoch.
+    pub at: u64,
+}
+
+/// Seconds since the Unix epoch, as the notes keep time.
+pub fn now_secs() -> u64 {
+    now()
+}
+
+fn write_list<T: Serialize>(dir: &Path, path: &Path, list: &T) -> io::Result<()> {
     fs::create_dir_all(dir)?;
     let text = serde_json::to_vec_pretty(list).map_err(io::Error::other)?;
     let temp = temp_path(path)?;
@@ -543,6 +588,33 @@ mod tests {
             store.allowed().unwrap_err().kind(),
             io::ErrorKind::InvalidData
         );
+    }
+
+    #[test]
+    fn an_update_s_note_is_read_once_and_not_when_old_or_broken() {
+        let (_d, store) = store();
+        let now = 1_000_000;
+        assert_eq!(store.take_resume(now), None);
+        let note = Resume {
+            from: "1.1.0".into(),
+            at: now - 60,
+        };
+        store.save_resume(&note).unwrap();
+        assert_eq!(store.take_resume(now), Some(note.clone()));
+        assert_eq!(store.take_resume(now), None, "once");
+        // Older than a quarter of an hour, or from a clock ahead: not an update's.
+        for at in [now - RESUME_FOR - 1, now + 5] {
+            store.save_resume(&Resume { at, ..note.clone() }).unwrap();
+            assert_eq!(store.take_resume(now), None);
+            assert!(!store.dir().join(RESUME_FILE).exists(), "thrown away");
+        }
+        fs::write(store.dir().join(RESUME_FILE), b"{\"from\":").unwrap();
+        assert_eq!(store.take_resume(now), None);
+        assert!(!store.dir().join(RESUME_FILE).exists());
+        store.save_resume(&note).unwrap();
+        store.drop_resume().unwrap();
+        store.drop_resume().unwrap();
+        assert_eq!(store.take_resume(now), None);
     }
 
     #[test]

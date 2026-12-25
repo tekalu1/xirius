@@ -9,17 +9,25 @@ use std::time::{Duration, Instant};
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 use xirius_remote::{
-    Device, Inbound, LatestSender, LinkError, LinkHandle, Options, PairError, Peer, Session,
-    Settings, Store,
+    Device, Inbound, LatestSender, LinkError, LinkHandle, Options, PairError, Peer, Resume,
+    Session, Settings, Store,
 };
 
 use super::wire::{Event, Frame, Wire};
 
+/// What starting the device gives: the device, and the note an update asked from another
+/// device left (ARC-066).
+type Started = Result<(Device, Option<Resume>), LinkError>;
+
 /// The device starting, then running.
 pub(crate) struct Net {
     rt: Runtime,
-    starting: Option<mpsc::Receiver<Result<Device, LinkError>>>,
+    starting: Option<mpsc::Receiver<Started>>,
     pub(crate) device: Option<Device>,
+    /// The folder of the keys, where an update's note is left.
+    store: Store,
+    /// The note an update asked from another device left, until it is taken (ARC-066).
+    pub(crate) resumed: Option<Resume>,
     /// The code being redeemed.
     pub(crate) pairing: Option<mpsc::Receiver<Result<Peer, PairError>>>,
     /// The link to the host this device operates.
@@ -29,20 +37,36 @@ pub(crate) struct Net {
 impl Net {
     /// Starts the device on threads of its own; [`Net::device`] is there once it started.
     pub(crate) fn start(settings: Settings, store: Store, name: String) -> std::io::Result<Net> {
+        Net::start_with(settings, store, name, Options::default())
+    }
+
+    /// As [`Net::start`], with the link's options (tests give other versions).
+    pub(crate) fn start_with(
+        settings: Settings,
+        store: Store,
+        name: String,
+        options: Options,
+    ) -> std::io::Result<Net> {
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .thread_name("remote")
             .enable_all()
             .build()?;
         let (tx, rx) = mpsc::channel();
+        let kept = store.clone();
         rt.spawn(async move {
-            let started = Device::start(&settings, store, &name, Options::default()).await;
+            let started = Device::start(&settings, store.clone(), &name, options)
+                .await
+                // The note is read by the Xirius that holds the folder, once.
+                .map(|device| (device, store.take_resume(xirius_remote::store::now_secs())));
             let _ = tx.send(started);
         });
         Ok(Net {
             rt,
             starting: Some(rx),
             device: None,
+            store: kept,
+            resumed: None,
             pairing: None,
             link: None,
         })
@@ -56,7 +80,9 @@ impl Net {
         match rx.try_recv() {
             Ok(started) => {
                 self.starting = None;
-                self.device = Some(started?);
+                let (device, resumed) = started?;
+                self.device = Some(device);
+                self.resumed = resumed;
                 Ok(())
             }
             Err(mpsc::TryRecvError::Empty) => Ok(()),
@@ -86,6 +112,29 @@ impl Net {
         let _guard = self.rt.enter();
         let handle = device.guest().connect(host);
         self.link = Some((host, handle));
+    }
+
+    /// Asks `host`, whose version differs, to update itself, or watches its update (ARC-066).
+    pub(crate) fn update(
+        &self,
+        host: xirius_remote::PublicKey,
+        ask: xirius_remote::update::Ask,
+    ) -> Option<xirius_remote::UpdateHandle> {
+        let device = self.device.as_ref()?;
+        let _guard = self.rt.enter();
+        Some(device.guest().update(host, ask))
+    }
+
+    /// Leaves the note this Xirius reads as it starts again after an update another device
+    /// asked for, or throws it away (`None`), on the link's threads (ARC-066).
+    pub(crate) fn note_resume(&self, note: Option<Resume>) {
+        let store = self.store.clone();
+        self.rt.spawn_blocking(move || {
+            let _ = match note {
+                Some(note) => store.save_resume(&note),
+                None => store.drop_resume(),
+            };
+        });
     }
 
     /// Runs `f` where the link's tasks may be started (a pairing code's timer, a revocation's

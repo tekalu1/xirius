@@ -197,6 +197,8 @@ pub fn of_hit(hit: Hit) -> Option<(&'static str, &'static str)> {
                     R::Field => return None,
                     R::Cancel => ("home.remote.cancel", "remote.pair_cancel"),
                     R::Submit => ("home.remote.submit", "remote.pair_submit"),
+                    R::Update => ("home.remote.update", "remote.update_host"),
+                    R::UpdateHere => ("home.remote.update_here", "app.update.check"),
                 }
             }
         },

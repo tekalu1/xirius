@@ -175,8 +175,9 @@ impl Studio {
             }
             Choice::Save if ask.new_song => {
                 self.save_as_after = Some(after);
-                if self.remote.operated() {
-                    // Asked from another PC: no window opens here, where nobody may be.
+                if self.remote.operated() || self.remote.serving.running() {
+                    // Asked from another PC (an edit there, or its update of this one, ARC-066):
+                    // no window opens here, where nobody may be.
                     self.save_asked_remotely();
                 } else {
                     self.file_request = Some(crate::studio::FileRequest::SaveAs);
@@ -194,8 +195,9 @@ impl Studio {
     /// saying which PC's song it is. It goes when the host stops asking (the link is lost). True
     /// when the screen changed.
     pub(crate) fn remote_question_tick(&mut self) -> bool {
-        // A link lost meanwhile: the host answers nothing, its card says so instead.
-        let asked = if self.remote_ready() {
+        // A link lost meanwhile: the host answers nothing, its card says so instead. The
+        // host's update asks with no song linked (ARC-066).
+        let asked = if self.remote_ready() || self.remote_src().far_update().is_some() {
             self.remote_src().question()
         } else {
             None

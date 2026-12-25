@@ -1312,12 +1312,21 @@ fn watch_editor_bar(window: &Window, cx: &mut Context<Screen>) {
 fn drive_remote(window: &Window, cx: &mut Context<Screen>) {
     cx.spawn_in(window, async move |this, cx| {
         loop {
-            let active = this.update(cx, |this, cx| {
+            let active = this.update_in(cx, |this, window, cx| {
                 let Ok(mut studio) = this.studio.try_borrow_mut() else {
                     return true;
                 };
                 if studio.remote_step(std::time::Instant::now(), false) {
                     cx.notify();
+                }
+                // An update another PC asked for closes the window as 「更新して再起動」 does,
+                // drawn or not (ARC-066).
+                if studio.remote_update_quit() {
+                    drop(studio);
+                    this.device_windows.close(cx);
+                    this.loading_windows.close(cx);
+                    window.defer(cx, |window, _| window.remove_window());
+                    return true;
                 }
                 studio.remote.active()
             });

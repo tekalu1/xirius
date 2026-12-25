@@ -385,6 +385,11 @@ impl Update {
         self.holding.is_some()
     }
 
+    /// Is the downloaded installer being checked once more, before the close is asked for?
+    pub(crate) fn arming(&self) -> bool {
+        self.arm.is_some()
+    }
+
     /// Was the installer started? Then the window is going.
     pub fn launched(&self) -> bool {
         self.launched.load(std::sync::atomic::Ordering::SeqCst)
@@ -1778,7 +1783,7 @@ impl Studio {
     }
 
     /// Starts the download off the window's thread; [`Studio::poll_update`] takes it.
-    fn start_update_download(&mut self) -> Result<(), String> {
+    pub(crate) fn start_update_download(&mut self) -> Result<(), String> {
         if self.update.asking() || self.update.check == CheckState::Checking {
             return Err("更新を確認中です".into());
         }
@@ -1821,7 +1826,7 @@ impl Studio {
     /// Schedules the checked installer for the end of this window (UI-282). It is checked once
     /// more, and no other Xirius program may still be running (the silent installer would wait
     /// for it and give up).
-    fn arm_install(&mut self) -> Result<(), String> {
+    pub(crate) fn arm_install(&mut self) -> Result<(), String> {
         if self.update.asking() || self.update.check == CheckState::Checking {
             return Err("更新を確認中です".into());
         }
@@ -1955,6 +1960,8 @@ impl Studio {
                 self.update
                     .launched
                     .store(true, std::sync::atomic::Ordering::SeqCst);
+                // Asked from another PC: it is told this one starts again (ARC-066).
+                self.update_launched();
                 true
             }
             Err(e) => {
@@ -2834,7 +2841,7 @@ used {} {}
         }
     }
 
-    fn newer_version() -> &'static str {
+    pub(crate) fn newer_version() -> &'static str {
         static VERSION: std::sync::OnceLock<String> = std::sync::OnceLock::new();
         VERSION.get_or_init(|| {
             let major = env!("CARGO_PKG_VERSION_MAJOR").parse::<u64>().unwrap() + 1;
@@ -2928,7 +2935,7 @@ used {} {}
         }
     }
 
-    fn scratch(tag: &str) -> crate::shot::TestFolder {
+    pub(crate) fn scratch(tag: &str) -> crate::shot::TestFolder {
         crate::shot::TestFolder::new(&format!("xirius-ui-update-{tag}-"))
     }
 
@@ -2941,7 +2948,7 @@ used {} {}
     }
 
     /// A signed manifest and the three small files of a release (UI-282).
-    fn signed_release(
+    pub(crate) fn signed_release(
         version: &'static str,
         body: &'static [u8],
     ) -> (update::Release, update::Fetch, String) {
@@ -3004,7 +3011,7 @@ used {} {}
     }
 
     /// A download that writes `body` to the file, within the size cap.
-    fn download_of(body: &'static [u8]) -> update::Download {
+    pub(crate) fn download_of(body: &'static [u8]) -> update::Download {
         std::sync::Arc::new(move |_, path, max, progress| {
             assert!(body.len() as u64 <= max, "the size cap");
             std::fs::write(path, body).map_err(|e| e.to_string())?;

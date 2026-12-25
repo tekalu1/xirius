@@ -35,10 +35,11 @@ use zeroize::Zeroize;
 use crate::{
     code::{PairCode, Pairing, Redeem, Secret},
     frame::{FrameReader, FrameWriter, HANDSHAKE_LIMIT},
-    hello::{Hello, HelloReply},
+    hello::HelloReply,
     net::{CloseCode, LinkError, Options, PAIR_ALPN, REMOTE_ALPN},
     session::{Session, close_after_answer},
     store::{DirLock, Peer, PeerList, Standing, Store},
+    update::{self, Ask, Greeting, Offer, UpdateLink},
 };
 
 /// What the host tells the screen.
@@ -48,6 +49,10 @@ pub enum HostEvent {
     Paired(Peer),
     /// A registered device connected and passed `Hello`.
     Session(Session),
+    /// A registered device whose version differs asked to update this one, or to watch the
+    /// update going on ([`crate::update`]). Only while the screen offers it
+    /// ([`Host::set_update_offer`]).
+    Update(UpdateLink),
 }
 
 /// How many incoming connections the gate let through or refused, and how many streams the
@@ -109,6 +114,9 @@ struct HostState {
     conns: Vec<(PublicKey, WeakConnectionHandle)>,
     /// The device operating the host.
     active: Option<(PublicKey, WeakConnectionHandle)>,
+    /// Whether, and how, this device can be updated from a device whose version differs;
+    /// `None`: not offered (the screen sets it).
+    offer: Option<Offer>,
 }
 
 impl HostState {
@@ -294,6 +302,12 @@ impl Host {
         }
     }
 
+    /// Offers the update from a device whose version differs, telling how it stands; `None`
+    /// withdraws it (that device is then shown only the versions, as by a host without it).
+    pub fn set_update_offer(&self, offer: Option<Offer>) {
+        self.ctx.shared.lock().offer = offer;
+    }
+
     /// The registered devices.
     pub fn allowed(&self) -> PeerList {
         self.ctx.shared.lock().allowed.clone()
@@ -477,20 +491,62 @@ impl Ctx {
         let Some((mut tx, mut rx)) = self.first_stream(&conn).await else {
             return;
         };
-        let hello = match timeout(wait, rx.read_json::<Hello>()).await {
-            Ok(Ok(Some(hello))) => hello,
+        let (hello, ask) = match timeout(wait, rx.read_json::<Greeting>()).await {
+            // An answer belongs on an update's stream, never in the first message.
+            Ok(Ok(Some(Greeting {
+                update: Some(Ask::Answer { .. }),
+                ..
+            }))) => {
+                conn.close(CloseCode::Protocol.var(), b"");
+                return;
+            }
+            Ok(Ok(Some(g))) => (g.hello, g.update),
             _ => {
                 conn.close(CloseCode::Protocol.var(), b"");
                 return;
             }
         };
         if !self.options.hello.matches(&hello) {
+            // Checked again here: the device may have been revoked since the gate.
+            let (offer, peer, refuse) = {
+                let st = self.shared.lock();
+                let refuse = match st.allowed.standing(&key) {
+                    _ if !st.accepting => Some(CloseCode::NotAccepting),
+                    Standing::Revoked => Some(CloseCode::Revoked),
+                    Standing::Unknown => Some(CloseCode::UnknownKey),
+                    Standing::Allowed => None,
+                };
+                (st.offer.clone(), st.allowed.get(&key).cloned(), refuse)
+            };
+            if let Some(code) = refuse {
+                conn.close(code.var(), b"");
+                return;
+            }
             let reply = HelloReply::Version {
+                host: self.options.hello.clone(),
+                update: offer.clone(),
+            };
+            if let (Some(ask), Some(_), Some(peer)) = (ask, offer, peer) {
+                if tx.write_json(&reply).await.is_err() {
+                    return;
+                }
+                let link = update::serve(conn, tx, rx, peer, ask, wait);
+                let _ = self.events.send(HostEvent::Update(link)).await;
+                return;
+            }
+            let _ = tx.write_json(&reply).await;
+            let _ = tx.get_mut().finish();
+            close_after_answer(&conn, CloseCode::Version, wait).await;
+            return;
+        }
+        if ask.is_some() {
+            // Nothing to update: the device connects again without asking.
+            let reply = HelloReply::Current {
                 host: self.options.hello.clone(),
             };
             let _ = tx.write_json(&reply).await;
             let _ = tx.get_mut().finish();
-            close_after_answer(&conn, CloseCode::Version, wait).await;
+            close_after_answer(&conn, CloseCode::Normal, wait).await;
             return;
         }
 
