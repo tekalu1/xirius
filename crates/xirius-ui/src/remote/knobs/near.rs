@@ -83,13 +83,8 @@ impl Studio {
         {
             return true;
         }
+        // The list is asked for with what goes to the host next.
         self.remote.far.knobs = Some(Panel::new(id, t));
-        self.remote.far.knobs_asks.push(Ask::List {
-            plugin: id.to_string(),
-        });
-        if let Some(k) = self.remote.far.knobs.as_mut() {
-            k.asked = Some(Instant::now());
-        }
         true
     }
 
@@ -207,8 +202,10 @@ impl Studio {
         let far = &mut self.remote.far;
         if let Some(k) = far.knobs.as_mut() {
             let plugin = k.plugin.to_string();
+            // Held by the clock they were set by.
+            let wall = Instant::now();
             k.held
-                .retain(|_, (_, at)| now.saturating_duration_since(*at) < HELD * 2);
+                .retain(|_, (_, at)| wall.saturating_duration_since(*at) < HELD * 2);
             if k.loading()
                 && k.asked
                     .is_none_or(|t| now.saturating_duration_since(t) >= RETRY)

@@ -59,6 +59,8 @@ pub(crate) struct Serving {
     reads: Vec<(u64, Read, Instant)>,
     polled_at: Option<Instant>,
     shape_at: Option<Instant>,
+    /// The time of the last step: what is asked between steps is timed by the same clock.
+    clock: Option<Instant>,
 }
 
 impl Serving {
@@ -125,15 +127,17 @@ impl Studio {
         Ok((id, x.name.clone()))
     }
 
+    /// Now, by the clock the steps go by.
+    fn knobs_clock(&self) -> Instant {
+        self.remote.served.knobs.clock.unwrap_or_else(Instant::now)
+    }
+
     /// Asks the plugin's process; `None` when the plugin is not in one.
     fn knobs_read(&mut self, id: PluginId, asks: Vec<ParamAsk>, read: Read) -> Option<()> {
+        let now = self.knobs_clock();
         let host = self.transport.host()?;
         let request = host.plugins().read_params(id, asks)?;
-        self.remote
-            .served
-            .knobs
-            .reads
-            .push((request, read, Instant::now()));
+        self.remote.served.knobs.reads.push((request, read, now));
         Some(())
     }
 
@@ -177,7 +181,7 @@ impl Studio {
 
     /// Takes what the other PC asked of the list.
     pub(crate) fn served_knobs_ask(&mut self, op: &mut Operated, ask: Ask) {
-        let now = Instant::now();
+        let now = self.knobs_clock();
         if let Ask::List { plugin } = &ask {
             self.served_knobs_forget();
             match self.knobs_plugin(plugin) {
@@ -320,6 +324,7 @@ impl Studio {
     /// Lets go of the list and of its reads.
     pub(crate) fn served_knobs_forget(&mut self) {
         let k = std::mem::take(&mut self.remote.served.knobs);
+        self.remote.served.knobs.clock = k.clock;
         if let (Some(id), Some(host)) = (k.plugin, self.transport.host()) {
             for (request, ..) in k.reads {
                 host.plugins().forget_read(id, request);
@@ -330,6 +335,7 @@ impl Studio {
     /// One step: the answers that came, the list once the plugin is open, the values of the
     /// knobs that show.
     pub(crate) fn served_knobs_step(&mut self, op: &mut Operated, now: Instant) {
+        self.remote.served.knobs.clock = Some(now);
         let Some(id) = self.remote.served.knobs.plugin else {
             return;
         };

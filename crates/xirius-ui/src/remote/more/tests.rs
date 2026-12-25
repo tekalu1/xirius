@@ -273,16 +273,20 @@ fn the_host_s_meters_reach_the_near_side_while_it_plays_and_stop_with_it() {
             .map(|d| (d.len(), Meters::decode(&d[1..]).expect("whole meters")))
             .collect()
     };
-    p.until_real(|_| meters(&heard).len() > 20);
+    // The first ones may go before the engine measured anything (a loaded PC starts late).
+    let master = |got: &[(usize, Meters)]| {
+        got.iter()
+            .any(|(_, m)| m.strips.iter().any(|(id, _)| *id == MASTER))
+    };
+    p.until_real(|_| {
+        let got = meters(&heard);
+        got.len() > 20 && master(&got)
+    });
     let got = meters(&heard);
     assert!(got.iter().all(|(len, _)| *len <= METERS_MAX));
     assert!(got.iter().all(|(_, m)| m.playing));
     assert!(got.windows(2).all(|w| w[0].1.at <= w[1].1.at), "in order");
-    assert!(
-        got.iter()
-            .any(|(_, m)| m.strips.iter().any(|(id, _)| *id == MASTER)),
-        "the master"
-    );
+    assert!(master(&got), "the master");
     // About 25 a second on the link's clock, not one a step.
     let before = got.len();
     let steps = 100;
@@ -317,7 +321,8 @@ fn a_meter_shows_when_its_moment_is_heard_and_falls_when_the_song_stops() {
         playing: true,
         strips: vec![(MASTER, sent), (7, [100, 0, 90, 0])],
     };
-    let now = p.now;
+    // When they came, on the clock the screen reads them by (not the test's steps).
+    let now = Instant::now();
     p.near.far_meters(&loud.encode(kind)[0][1..], now);
     assert!(
         p.near.remote_levels(BTreeMap::new()).is_empty(),

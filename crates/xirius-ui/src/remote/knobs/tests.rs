@@ -81,7 +81,10 @@ impl Pair {
             self.step();
             std::thread::sleep(Duration::from_millis(1));
         }
-        panic!("not done in a minute: {what}");
+        panic!(
+            "not done in a minute: {what} (here: {:?}, host: {:?})",
+            self.near.error, self.host.error
+        );
     }
 
     fn steps(&mut self, n: usize) {
