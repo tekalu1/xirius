@@ -20,6 +20,9 @@ pub(crate) struct FarPlayer {
     told: Playing,
     /// The song as a drag sounds it, not sent yet.
     heard: Option<Arc<Project>>,
+    /// The song's own sound is to be sent even though it is the song's (a drag ended without
+    /// an edit).
+    again: bool,
     /// The host's sound, on this device's output.
     sound: Option<Sound>,
     /// The host's sound is lost to this device (no output could be opened): why.
@@ -45,8 +48,19 @@ impl FarPlayer {
         self.heard = Some(Arc::new(song.clone()));
     }
 
-    pub(crate) fn take_heard(&mut self) -> Option<Arc<Project>> {
-        self.heard.take()
+    /// A drag ended without going into the song (a list shut mid-drag): the host plays `song`
+    /// as it is again.
+    pub(crate) fn hear_song(&mut self, song: &Project) {
+        self.heard = Some(Arc::new(song.clone()));
+        self.again = true;
+    }
+
+    /// The sound to send the host, against `song`: one the song does not have, or the song's
+    /// own when a drag ended without an edit.
+    pub(crate) fn take_heard(&mut self, song: &Project) -> Option<Arc<Project>> {
+        let heard = self.heard.take()?;
+        let again = std::mem::take(&mut self.again);
+        (again || *heard != *song).then_some(heard)
     }
 
     pub(crate) fn told(&self) -> &Playing {

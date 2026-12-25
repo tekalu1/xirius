@@ -88,10 +88,18 @@ impl Studio {
         true
     }
 
-    /// Shuts the list: the host stops reading the plugin for it.
+    /// Shuts the list: the host stops reading the plugin for it. A drag not let go of never
+    /// went into the song: the host plays the song as it is again.
     pub(crate) fn far_knobs_close(&mut self) {
-        if self.remote.far.knobs.take().is_some() {
-            self.remote.far.knobs_asks.push(Ask::Close);
+        let Some(k) = self.remote.far.knobs.take() else {
+            return;
+        };
+        self.remote.far.knobs_asks.push(Ask::Close);
+        if k.drag.is_some_and(|d| d.moved) {
+            let song = self.auto_heard(&self.project());
+            if let Some(far) = self.transport.far.as_mut() {
+                far.hear_song(&song);
+            }
         }
     }
 
@@ -199,7 +207,19 @@ impl Studio {
     /// What goes to the host this step: the list until it came, the knobs that show, and the
     /// choices of the menus that show.
     pub(crate) fn far_knobs_send(&mut self, out: &mut Vec<more::Ask>, now: Instant) {
+        // The plugin taken out (on the host, or by an undo here): its drag ends with it.
+        let gone = self.remote.far.knobs.as_ref().is_some_and(|k| {
+            k.drag.is_some()
+                && !self
+                    .project()
+                    .tracks
+                    .get(&k.track)
+                    .is_some_and(|t| t.inserts.iter().any(|x| x.id == k.plugin))
+        });
         let far = &mut self.remote.far;
+        if gone && let Some(k) = far.knobs.as_mut() {
+            k.drag = None;
+        }
         if let Some(k) = far.knobs.as_mut() {
             let plugin = k.plugin.to_string();
             // Held by the clock they were set by.

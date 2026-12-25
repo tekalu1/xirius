@@ -227,8 +227,12 @@ pub fn check_incoming(
     let raw = Registry::spelled(def, raw)?;
     let mut paths = Vec::new();
     for a in def.args.iter().filter(|a| a.path) {
-        if let Some(v) = raw.get(a.name) {
-            paths_in(v, &mut paths);
+        match raw.get(a.name) {
+            // A preset's bare name is one of the song PC's own presets, found in its own
+            // folder; only a file is a path.
+            Some(Value::String(s)) if NAMED.contains(&(name, a.name)) && bare_name(s) => {}
+            Some(v) => paths_in(v, &mut paths),
+            None => {}
         }
     }
     if paths.is_empty() {
@@ -242,6 +246,19 @@ pub fn check_incoming(
         )),
         None => Ok(()),
     }
+}
+
+/// The (command, argument) pairs whose text is a name unless it looks like a file.
+const NAMED: &[(&str, &str)] = &[("preset.load", "preset")];
+
+/// A name, not a file: no folder in it and not a `.xpreset` (as the session reads it), and
+/// nothing that climbs or names a drive.
+fn bare_name(s: &str) -> bool {
+    !s.is_empty()
+        && !s.contains(['/', '\\', ':'])
+        && !s.to_lowercase().ends_with(".xpreset")
+        && s != "."
+        && s != ".."
 }
 
 /// The paths of an argument marked [`crate::command::ArgDef::path`]: a text, or in a list of

@@ -416,9 +416,8 @@ impl Studio {
                     .into_iter()
                     .map(|p| Frame::Op(proto::encode(&ToHost::Play(p)))),
             );
-            if let Some(song) = far.take_heard()
+            if let Some(song) = far.take_heard(&project)
                 && let Some((seen, base)) = &heard
-                && *song != *project
                 && let Ok(delta) = SongDelta::between(base, &song)
             {
                 out.push(Frame::Latest(proto::encode(&Heard { seen: *seen, delta })));

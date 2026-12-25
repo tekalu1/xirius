@@ -204,6 +204,32 @@ fn a_path_the_song_names_passes() {
 }
 
 #[test]
+fn a_preset_by_its_name_may_load_from_afar_and_a_file_of_it_may_not() {
+    let (s, a, _, eq) = song();
+    let r = s.registry().clone();
+    let load = |preset: &str| {
+        let args = json!({"track": a, "of": eq, "preset": preset});
+        check_incoming(&r, "preset.load", &map(args), s.project())
+    };
+    // A name: one of the song PC's own presets, found in its own folder.
+    for name in ["Bright", "ボーカルを明るく", "v1.2"] {
+        load(name).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+    }
+    // A file, or what climbs or names a drive, is a path the song does not name.
+    for file in [
+        "C:/presets/Bright.xpreset",
+        "../Bright",
+        "presets\\Bright",
+        "Bright.XPRESET",
+        "C:Bright",
+        "..",
+    ] {
+        let e = load(file).expect_err(file);
+        assert_eq!(e.code, ErrorCode::Denied, "{file}: {e:?}");
+    }
+}
+
+#[test]
 fn filled_arguments_make_the_same_edit_whatever_is_selected() {
     let (host, a, clip, _) = song();
     let mut host = host;

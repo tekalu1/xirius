@@ -270,7 +270,9 @@ impl Studio {
                 self.browser.tab,
                 crate::browser::RailTab::Instruments | crate::browser::RailTab::Effects
             );
-        if (self.instruments.open.is_empty() && self.mixer.editors.is_empty() && !listed)
+        // The list of a plugin of the host's song steps through the host's presets too.
+        let knobs = self.remote.far.knobs.is_some();
+        if (self.instruments.open.is_empty() && self.mixer.editors.is_empty() && !listed && !knobs)
             || self
                 .instruments
                 .presets

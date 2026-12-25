@@ -589,6 +589,8 @@ fn far_knobs(s: &mut Studio, g: &Geometry, shown: Knobs) {
         .expect("the synth was added");
     s.song.show_remote(Instant::now());
     s.far_settle();
+    // The browser lists the studio PC's plugins, as once they came.
+    far_plugins(s);
     assert!(s.far_knobs_open(keys, id));
     let plugin = id.to_string();
     match shown {
