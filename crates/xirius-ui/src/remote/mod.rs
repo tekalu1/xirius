@@ -170,6 +170,8 @@ pub struct Remote {
     failed: Option<String>,
     /// Another device operates this one.
     pub(crate) host: Option<link::HostLink>,
+    /// It uses a song: kept here too, as the link is out of [`Remote::host`] while it steps.
+    in_use: bool,
     /// This device operates another.
     pub(crate) near: Option<link::NearLink>,
     /// 「ここで操作する」 was pressed: the next step ends the session.
@@ -303,7 +305,7 @@ impl Remote {
     /// The device operating this one now: one that is linked and has a song in use. A device
     /// that is only linked lists the songs and leaves this screen alone.
     pub fn operator(&self) -> Option<view::Operator> {
-        self.host.as_ref().filter(|h| h.op.using())?;
+        self.host.as_ref().filter(|_| self.in_use)?;
         let named = self.device().ok().and_then(|d| d.host().operator());
         Some(match named {
             Some(p) => view::Operator {
@@ -467,7 +469,7 @@ impl Remote {
     /// Whether another device operates this one, a song in use: this screen takes no edits.
     /// A device that is only linked leaves this screen as it is.
     pub(crate) fn operated(&self) -> bool {
-        self.host.as_ref().is_some_and(|h| h.op.using())
+        self.in_use
     }
 }
 
@@ -602,6 +604,7 @@ impl crate::studio::Studio {
                 // The gate lets only the same device in again: its new link is the one used.
                 old.wire.close(xirius_remote::CloseCode::Normal);
                 self.end_operated(old.op);
+                self.remote.in_use = false;
             }
             let op = self.begin_operated(now);
             self.remote.host = Some(link::HostLink::new(wire, op, now));
@@ -627,7 +630,9 @@ impl crate::studio::Studio {
         let mut changed = false;
         if let Some(mut link) = self.remote.host.take() {
             let was = link.op.using();
+            self.remote.in_use = was;
             let step = self.host_step(&mut link, now);
+            self.remote.in_use = link.op.using();
             let why = if std::mem::take(&mut self.remote.take_back) {
                 // The code says it: the operating device does not connect again by itself.
                 Some(xirius_remote::CloseCode::TakenBack)
@@ -640,6 +645,7 @@ impl crate::studio::Studio {
                 Some(why) => {
                     link.wire.close(why);
                     self.end_operated(link.op);
+                    self.remote.in_use = false;
                     changed = true;
                 }
                 None => {

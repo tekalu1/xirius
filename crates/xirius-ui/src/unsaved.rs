@@ -175,7 +175,12 @@ impl Studio {
             }
             Choice::Save if ask.new_song => {
                 self.save_as_after = Some(after);
-                self.file_request = Some(crate::studio::FileRequest::SaveAs);
+                if self.remote.operated() {
+                    // Asked from another PC: no window opens here, where nobody may be.
+                    self.save_asked_remotely();
+                } else {
+                    self.file_request = Some(crate::studio::FileRequest::SaveAs);
+                }
             }
             Choice::Save => match after {
                 After::Close => self.save_before_close(),
@@ -231,6 +236,14 @@ impl Studio {
     }
 
     /// The save question being asked, if it is that one.
+    /// The question whether to open without the plug-ins' states, which could not be taken.
+    pub(crate) fn asks_open_without_states(&self) -> bool {
+        matches!(
+            self.unsaved.as_ref().map(|q| &q.pending),
+            Some(Pending::Open(_))
+        )
+    }
+
     pub(crate) fn save_question(&self) -> Option<&SaveAsk> {
         match self.unsaved.as_ref().map(|q| &q.pending) {
             Some(Pending::Save(ask)) => Some(ask),

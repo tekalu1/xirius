@@ -59,6 +59,9 @@ pub(crate) struct Shadow {
     /// The long texts (a plugin's state) had, by hash; the song waits for the others.
     texts: HashMap<String, String>,
     waits: bool,
+    /// The copy as this side last left it: one that changed otherwise changed without
+    /// [`crate::song::Song::run`], and was never sent.
+    shown: Option<Arc<Project>>,
 }
 
 impl Shadow {
@@ -78,7 +81,21 @@ impl Shadow {
             checked: true,
             texts: HashMap::new(),
             waits: false,
+            shown: None,
         }
+    }
+
+    /// The copy is as `session` has it now, by this side's own doing.
+    pub(crate) fn saw(&mut self, session: &Session) {
+        self.shown = Some(session.project_arc());
+    }
+
+    /// The copy changed since this side last left it, by something that did not go through
+    /// [`crate::song::Song::run`]: the host never heard of it.
+    pub(crate) fn strayed(&self, session: &Session) -> bool {
+        self.shown
+            .as_ref()
+            .is_some_and(|s| !Arc::ptr_eq(s, &session.project_arc()))
     }
 
     pub(crate) fn head(&self) -> &Head {
@@ -123,6 +140,7 @@ impl Shadow {
         self.offline = true;
         // The screen keeps the last confirmed song.
         let _ = follow_to(session, &self.base);
+        self.saw(session);
         lost
     }
 
@@ -143,7 +161,9 @@ impl Shadow {
         if mark == Some(Mark::Near) {
             return None;
         }
-        Some(self.run_marked(session, &canonical, mark, args, now))
+        let result = self.run_marked(session, &canonical, mark, args, now);
+        self.saw(session);
+        Some(result)
     }
 
     fn run_marked(
@@ -227,13 +247,26 @@ impl Shadow {
         self.seen = seen;
         self.head = head;
         self.offline = false;
-        self.rebase(session)?;
+        let rebased = self.rebase(session);
+        self.saw(session);
+        rebased?;
         self.touch(now);
         Ok(())
     }
 
     /// Takes a message of the operation stream.
     pub(crate) fn take(
+        &mut self,
+        session: &mut Session,
+        message: ToNear,
+        now: Instant,
+    ) -> Result<(), CmdError> {
+        let taken = self.take_message(session, message, now);
+        self.saw(session);
+        taken
+    }
+
+    fn take_message(
         &mut self,
         session: &mut Session,
         message: ToNear,
@@ -347,7 +380,9 @@ impl Shadow {
         let known = |h: &str| self.texts.get(h).cloned();
         self.base = Arc::new(xirius_core::delta::fill_waiting(&self.base, known)?);
         let shown = xirius_core::delta::fill_waiting(&session.project_arc(), known)?;
-        follow_to(session, &shown)?;
+        let followed = follow_to(session, &shown);
+        self.saw(session);
+        followed?;
         self.waits = !xirius_core::delta::waiting_in(&self.base)?.is_empty();
         Ok(())
     }
