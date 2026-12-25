@@ -288,6 +288,11 @@ pub struct SessionState {
 pub struct RunOptions {
     pub author: Author,
     pub dry_run: bool,
+    /// The arguments were filled where the command was asked ([`Session::filled_args`]):
+    /// this session takes them as they are, without its selection, preferences or plug-in
+    /// list (ARC-060).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub filled: bool,
 }
 
 impl Default for RunOptions {
@@ -295,6 +300,7 @@ impl Default for RunOptions {
         RunOptions {
             author: Author::Human,
             dry_run: false,
+            filled: false,
         }
     }
 }
@@ -306,11 +312,16 @@ impl RunOptions {
     pub fn ai(name: impl Into<String>) -> RunOptions {
         RunOptions {
             author: Author::Ai(name.into()),
-            dry_run: false,
+            ..RunOptions::default()
         }
     }
     pub fn dry(mut self) -> RunOptions {
         self.dry_run = true;
+        self
+    }
+    /// See [`RunOptions::filled`].
+    pub fn filled(mut self) -> RunOptions {
+        self.filled = true;
         self
     }
 }
@@ -1485,11 +1496,8 @@ impl Session {
 
         let mut raw = Registry::spelled(def, raw)?;
         raw.remove("dry_run");
-        if self.uses_selection(def) {
-            self.fill_from_selection(def, &mut raw);
-        }
-        for ext in &mut self.extensions {
-            ext.fill_args(def, &mut raw)?;
+        if !opts.filled {
+            self.fill_args(def, &mut raw)?;
         }
         let args = registry.normalize(def, &raw)?;
 
@@ -1552,6 +1560,44 @@ impl Session {
             (Risk::Guarded, AiPermission::Edit) if confirm.save => Ok(Gate::Confirm),
             (Risk::Guarded, _) => deny("保存には「編集と保存・書き出し」の権限が必要です"),
         }
+    }
+
+    /// What a left-out argument means here: the selection, the preferences, the plug-in list.
+    fn fill_args(&mut self, def: &CommandDef, raw: &mut Map<String, Value>) -> CmdResult<()> {
+        if self.uses_selection(def) {
+            self.fill_from_selection(def, raw);
+        }
+        for ext in &mut self.extensions {
+            ext.fill_args(def, raw)?;
+        }
+        Ok(())
+    }
+
+    /// `raw` as a run of `name` here would take it, with every left-out argument filled from
+    /// this session (its selection, preferences and plug-in list). Another session given it
+    /// with [`RunOptions::filled`] makes the same edit whatever its own selection and
+    /// preferences are (ARC-060).
+    pub fn filled_args(
+        &mut self,
+        name: &str,
+        raw: &Map<String, Value>,
+    ) -> CmdResult<Map<String, Value>> {
+        let registry = self.registry.clone();
+        let def = registry.get(name).ok_or_else(|| {
+            CmdError::new(
+                ErrorCode::UnknownCommand,
+                format!("コマンド `{name}` が見つかりません"),
+            )
+        })?;
+        let mut raw = Registry::spelled(def, raw)?;
+        raw.remove("dry_run");
+        self.fill_args(def, &mut raw)?;
+        // A copy runs on both sides and reads the selection where it runs: it is given this
+        // side's.
+        if !self.uses_selection(def) && def.remote() == Some(crate::command::Remote::Both) {
+            self.fill_from_selection(def, &mut raw);
+        }
+        Ok(raw)
     }
 
     fn uses_selection(&self, def: &CommandDef) -> bool {
@@ -1883,6 +1929,20 @@ impl Session {
         self.check_available()?;
         let to = self.redo_target(count)?;
         self.jump(to)
+    }
+
+    /// Takes how the song changed on the PC it is on, when this session is its copy on another
+    /// one (ARC-060): an undo there, a bounce, a plug-in's state. Like a jump, it makes no step
+    /// here. The ids this copy hands out next stay the ones the song's PC hands out: the floor
+    /// keeps every `next_id` the song has had.
+    pub fn follow(&mut self, delta: &crate::delta::SongDelta) -> CmdResult<ChangeSet> {
+        self.check_available()?;
+        let p = delta.apply(&self.current)?;
+        let changes = diff(&self.current, &p);
+        self.hist.id_floor = self.hist.id_floor.max(p.next_id);
+        self.current = Arc::new(p);
+        self.prune_selection();
+        Ok(changes)
     }
 
     /// Changes the song at the cursor in place, without a step of the history:

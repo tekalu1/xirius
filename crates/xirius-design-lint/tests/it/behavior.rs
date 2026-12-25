@@ -102,6 +102,64 @@ fn config_needs_a_reason_and_rejects_unknown_keys() {
     assert!(c.design_crates.contains(&"xirius-design".to_string()));
 }
 
+/// 曲を持つ PC だけの仕事の場所は、表の数とぴったりのときだけ通る。多くても少なくても、表に無い
+/// ファイルでも、表のファイルが無くても落ちる。履歴・保存の状態を直に聞く所は表があっても落ちる。
+#[test]
+fn host_only_places_pass_only_at_the_counted_number() {
+    let root_tmp = temp_workspace("host-only");
+    let root = root_tmp.path().to_path_buf();
+    let two = "fn f(s: &mut Studio) {\n    s.transport.host_mut();\n    s.transport.host();\n}\n";
+    write(&root, "crates/xirius-ui/src/saving.rs", two);
+    write(&root, "crates/xirius-ui/src/other.rs", two);
+    let rules = |count: usize, extra: &str| {
+        let config = Config::parse(&format!(
+            "[[host_only]]\nfile = \"crates/xirius-ui/src/saving.rs\"\ncount = {count}\n\
+             reason = \"保存\"\n{extra}"
+        ))
+        .unwrap();
+        let report = lint_workspace(&root, &config).unwrap();
+        report
+            .violations
+            .iter()
+            .map(|v| (v.file.clone(), v.line))
+            .collect::<Vec<_>>()
+    };
+    let other = |line| ("crates/xirius-ui/src/other.rs".to_string(), line);
+    let saving = |line| ("crates/xirius-ui/src/saving.rs".to_string(), line);
+    // ちょうどの数なら、表のファイルは通り、表に無いファイルは 1 か所ずつ落ちる。
+    assert_eq!(rules(2, ""), vec![other(2), other(3)]);
+    // 多いと 1 か所ずつ、少ないと表を直すように落ちる。
+    assert_eq!(rules(1, ""), vec![other(2), other(3), saving(2), saving(3)]);
+    assert_eq!(rules(3, ""), vec![other(2), other(3), saving(1)]);
+    // 表のファイルが無い・2 度書いた表も落ちる。
+    let gone =
+        "[[host_only]]\nfile = \"crates/xirius-ui/src/gone.rs\"\ncount = 1\nreason = \"x\"\n";
+    assert!(
+        rules(2, gone)
+            .iter()
+            .any(|(file, _)| file == "design-lint.toml")
+    );
+    let twice =
+        "[[host_only]]\nfile = \"crates/xirius-ui/src/saving.rs\"\ncount = 2\nreason = \"x\"\n";
+    assert!(
+        rules(2, twice)
+            .iter()
+            .any(|(file, _)| file == "design-lint.toml")
+    );
+
+    write(
+        &root,
+        "crates/xirius-ui/src/saving.rs",
+        "fn f(s: &mut Studio) {\n    s.transport.host_mut();\n    s.song.session().unsaved();\n}\n",
+    );
+    assert_eq!(rules(1, ""), vec![other(2), other(3), saving(3)]);
+
+    // 理由の無い表、数が 0 の表は読めない。
+    assert!(Config::parse("[[host_only]]\nfile = \"a.rs\"\ncount = 1\nreason = \" \"\n").is_err());
+    assert!(Config::parse("[[host_only]]\nfile = \"a.rs\"\ncount = 0\nreason = \"x\"\n").is_err());
+    let _ = fs::remove_dir_all(&root);
+}
+
 #[test]
 fn a_missing_config_file_means_defaults() {
     let c = Config::load(std::path::Path::new("definitely/not/here.toml")).unwrap();

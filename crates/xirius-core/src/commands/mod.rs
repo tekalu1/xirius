@@ -72,6 +72,7 @@ pub use rack::split_fits;
 pub use range_lane::{RangeMove, bpm_at, moved_lane, moved_tempo, stretch};
 mod receipts;
 mod record;
+pub mod remote;
 mod ripple;
 mod roll_view;
 pub mod samples;

@@ -12,3 +12,78 @@ include_tests = false
 #   crate = "<crate 名>"
 #   reason = "<外す理由と、いつ消すか>"
 # 今は外している crate は無い（xirius-ui は UI-049 で xirius-design に乗り換えた）。
+
+# 画面が再生機の中身（`transport.host()`・`host_mut()`）に触ってよい、曲を持つ PC だけの仕事
+# （owner-reads）。ファイルごとに数をぴったり固定する。増やすときは理由ごと書き足し、減ったら数を
+# 直す。読むだけの値は `Transport::readings` と Transport の読み取りの関数を通す。
+# 遠隔で操作するときは再生機の中身が無く、ここは今の「再生機が無い」道を通る。
+
+[[host_only]]
+file = "crates/xirius-ui/src/clip_ara.rs"
+count = 2
+reason = "ARA の編集画面を開くことと、ARA の解析の結果を受け取ること"
+
+[[host_only]]
+file = "crates/xirius-ui/src/cpu_list.rs"
+count = 1
+reason = "処理の重さの一覧が、プラグインを動かしているプロセスの負荷と時間を読む"
+
+[[host_only]]
+file = "crates/xirius-ui/src/draft_states.rs"
+count = 2
+reason = "自動の保存の前に、プラグインの今の状態を集める"
+
+[[host_only]]
+file = "crates/xirius-ui/src/fx_preset.rs"
+count = 1
+reason = "プリセットを書く前に、プラグインの状態を曲に取り込む"
+
+[[host_only]]
+file = "crates/xirius-ui/src/health.rs"
+count = 2
+reason = "プラグインを動かすプロセスが落ちた報告と、その立ち上げ直し"
+
+[[host_only]]
+file = "crates/xirius-ui/src/insert_states.rs"
+count = 3
+reason = "差し替え・削除の前に、プラグインの状態を曲に取り込む"
+
+[[host_only]]
+file = "crates/xirius-ui/src/instrument/sample_status.rs"
+count = 1
+reason = "読み込んだサンプルを、鳴らしている再生機に渡す"
+
+[[host_only]]
+file = "crates/xirius-ui/src/io_command.rs"
+count = 1
+reason = "プラグインを分ける設定が変わったとき、それを動かすプロセスを作り直す"
+
+[[host_only]]
+file = "crates/xirius-ui/src/midi_watch.rs"
+count = 1
+reason = "抜けた MIDI の装置を、録音の入力から手放す"
+
+[[host_only]]
+file = "crates/xirius-ui/src/mixer/editors.rs"
+count = 13
+reason = "他社のプラグインの窓を開く・閉じる・位置を覚える"
+
+[[host_only]]
+file = "crates/xirius-ui/src/opening.rs"
+count = 3
+reason = "曲を開き直す前のプラグインの状態の取り込みと、ARA の受け取り"
+
+[[host_only]]
+file = "crates/xirius-ui/src/plugin_keys.rs"
+count = 1
+reason = "他社のプラグインの窓の鍵盤が求めた再生を受け取る"
+
+[[host_only]]
+file = "crates/xirius-ui/src/prepare_card.rs"
+count = 4
+reason = "プラグインの状態の保存に失敗した後の、組み直しのやり直し"
+
+[[host_only]]
+file = "crates/xirius-ui/src/saving.rs"
+count = 8
+reason = "保存のときのプラグインの状態の取り込み、ARA、録音の後片付け"

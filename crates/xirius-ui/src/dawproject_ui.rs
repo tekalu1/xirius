@@ -179,7 +179,7 @@ impl Studio {
         if self.input_blocked() || self.busy_dawproject() {
             return false;
         }
-        if self.transport.host().is_some() {
+        if self.transport.has_player() {
             self.export_with_plugin_states(out.to_path_buf());
             return true;
         }

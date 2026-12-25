@@ -30,7 +30,8 @@ fn editing() -> Vec<CommandDef> {
                 ArgDef::text(
                     "media_folder",
                     "録音・バウンス・フリーズ・コピーしたファイルの置き場所（曲のフォルダーからの相対パスか絶対パス。既定は Media）",
-                ),
+                )
+                .path(),
                 ArgDef::flag(
                     "copy_imports",
                     "曲のフォルダーの外からインポートしたファイルを、置き場所の Imports にコピーします（false でコピーしません。既定は true）",

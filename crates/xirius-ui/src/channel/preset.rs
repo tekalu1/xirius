@@ -260,7 +260,7 @@ impl Studio {
         for c in chains(&rack_of(track)) {
             splitters(c, &mut splits);
         }
-        self.song.session_mut().begin_group();
+        self.song.begin_group();
         let mut done = true;
         if !effects.is_empty() {
             let ids: Vec<String> = effects.iter().map(ToString::to_string).collect();
@@ -272,7 +272,7 @@ impl Studio {
             // design-lint: allow(ui-blocking-io) PRJ-031 review: guarded UI dispatcher; Session I/O is deferred and macros await the actual owner before continuing.
             done &= self.run_command("rack.split.remove", json!({ "id": id.to_string() }));
         }
-        self.song.session_mut().end_group();
+        self.song.end_group();
         // A refused step leaves effects on: the tag names what is there, not Default.
         if done && let Some(track) = self.project().tracks.get(&t) {
             let shape = shape_of(track, kind);

@@ -30,5 +30,13 @@ opt-level = 3
 [profile.dev.package.ebur128]
 opt-level = 3
 
+# The remote audio (ENG-082) encodes, decodes and resamples every 20 ms. Unoptimized, its
+# simulated 10 minutes take minutes instead of seconds.
+[profile.dev.package.opus-pure]
+opt-level = 3
+
+[profile.dev.package.rubato]
+opt-level = 3
+
 [profile.test]
 debug = "line-tables-only"

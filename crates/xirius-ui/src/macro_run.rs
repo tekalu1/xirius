@@ -37,7 +37,7 @@ impl Studio {
         // review 15).
         self.close_wheel_group();
         self.viewport_size.set(g.size);
-        self.song.session_mut().begin_group();
+        self.song.begin_group();
         self.macro_run = Some(Run {
             steps: steps.into(),
             owner: self.song.session().uses_id(),
@@ -95,7 +95,7 @@ impl Studio {
                 break;
             }
         }
-        self.song.session_mut().end_group();
+        self.song.end_group();
         self.macro_stepping = false;
         true
     }

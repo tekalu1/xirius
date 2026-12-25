@@ -81,7 +81,7 @@ impl Studio {
     /// runs. What makes it fail at once (nothing to bounce, a frozen track) shows as any failed
     /// command does. False when it did not start nor wait.
     pub(crate) fn job_start(&mut self, name: &str, args: Value) -> bool {
-        let mark = self.song.session().cursor();
+        let mark = self.song.cursor();
         if self.job.is_some() {
             let Some((_, clips, _)) = self.job_check(name, args.clone()) else {
                 return false;
@@ -219,7 +219,7 @@ impl Studio {
 
     /// Whether Ctrl+Z takes back a job: the newest one asked for, when nothing was done after.
     pub fn job_undoable(&self) -> bool {
-        let at = self.song.session().cursor();
+        let at = self.song.cursor();
         match self.job_queue.back() {
             Some(q) => q.mark >= at,
             None => self
@@ -282,7 +282,7 @@ impl Studio {
     /// Puts what `job` wrote into the song. The jobs waiting since before it went in still come
     /// after it in the history, so Ctrl+Z still takes them back first.
     fn job_apply(&mut self, job: &Job, done: CmdResult<Plan>) {
-        let before = self.song.session().cursor();
+        let before = self.song.cursor();
         match done {
             Ok(plan) => {
                 let mut broke = None;
@@ -304,7 +304,7 @@ impl Studio {
             }
             Err(e) => self.warn(failed(&job.name, &e.message), None),
         }
-        let after = self.song.session().cursor();
+        let after = self.song.cursor();
         for q in &mut self.job_queue {
             if q.mark >= before {
                 q.mark = after;
@@ -324,7 +324,7 @@ impl Studio {
 
     /// Renders again the sound of `clips` that could not be made (EDT-007).
     pub(crate) fn retry_processed(&mut self, clips: &[ClipId]) {
-        let Some(rate) = self.transport.host().map(|h| h.rate()) else {
+        let Some(rate) = self.transport.readings().rate else {
             return;
         };
         let p = self.project();

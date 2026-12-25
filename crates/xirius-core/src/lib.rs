@@ -13,6 +13,7 @@ pub mod command;
 pub mod commands;
 pub mod controls;
 pub mod dawproject;
+pub mod delta;
 pub mod diff;
 pub mod drum;
 pub mod editing;

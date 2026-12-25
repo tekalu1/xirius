@@ -162,7 +162,7 @@ fn project_bytes(p: &Project, pretty: bool) -> CmdResult<Vec<u8>> {
     .map_err(|e| CmdError::io(e.to_string()))
 }
 
-fn extract_blobs(v: &mut Value, out: &mut Vec<(String, String)>) {
+pub(crate) fn extract_blobs(v: &mut Value, out: &mut Vec<(String, String)>) {
     match v {
         Value::String(s) if s.len() >= BLOB_MIN_BYTES => {
             let hash = sha256_hex(s.as_bytes());
@@ -241,13 +241,13 @@ fn leave_blobs(v: &mut Value, rel: &str) -> CmdResult<()> {
 
 /// A blob's name is the SHA-256 of its text in lowercase hex, so it can only name a file in
 /// `history/blobs/`.
-fn is_valid_blob_hash(hash: &str) -> bool {
+pub(crate) fn is_valid_blob_hash(hash: &str) -> bool {
     hash.len() == 64 && hash.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 /// The hash in `{"$blob": "<hash>"}`, the one shape `extract_blobs` writes. A song's own map
 /// may hold the key `$blob` (a parameter's name), but its value is never a string.
-fn blob_ref(o: &serde_json::Map<String, Value>) -> Option<&str> {
+pub(crate) fn blob_ref(o: &serde_json::Map<String, Value>) -> Option<&str> {
     match o.get("$blob") {
         Some(Value::String(hash)) if o.len() == 1 => Some(hash),
         _ => None,

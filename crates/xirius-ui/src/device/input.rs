@@ -465,11 +465,11 @@ impl Studio {
         let Some(before) = self.device_value(plugin, k) else {
             return false;
         };
-        let was = self.song.session().last_step();
+        let was = self.song.last_step();
         let done = self.device_set(plugin, k, 1.0 - before.round());
         // A switch the song did not take (a save holds it) is no step: a double press then
         // sets the band back rather than undo a step of its own (review 2 L1).
-        let step = Some(self.song.session().last_step()).filter(|&n| n != was);
+        let step = Some(self.song.last_step()).filter(|&n| n != was);
         if done && let Some(p) = &mut self.instruments.pressed {
             p.flip = Some((k, before, step));
         }

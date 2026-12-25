@@ -1856,6 +1856,12 @@ impl Studio {
     /// The clock moved (a frame or the idle poll); true when the screen moves.
     pub fn settings_tick(&mut self) -> bool {
         self.poll_io();
+        self.settings_step()
+    }
+
+    /// The settings' own state follows the clock (what they said fades); true when the screen
+    /// moves.
+    pub(crate) fn settings_step(&mut self) -> bool {
         match &mut self.settings {
             Some(ui) => ui.step(Instant::now()),
             None => false,

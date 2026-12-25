@@ -4,7 +4,6 @@
 
 use serde_json::{Value, json};
 use xirius_core::auto::AutoTarget;
-use xirius_core::command::Author;
 use xirius_core::error::ErrorCode;
 use xirius_core::model::{ClipBody, Project};
 use xirius_core::session::{RunOptions, RunResult, Session};
@@ -441,10 +440,7 @@ fn the_ai_pastes_notes_marked_as_its_own() {
     g.s.run_value(
         "edit.paste",
         json!({"clip": g.clip, "at": 1920}),
-        &RunOptions {
-            author: Author::Ai("test".into()),
-            dry_run: false,
-        },
+        &RunOptions::ai("test"),
     )
     .unwrap();
     let (_, c) = g.s.project().clip(g.clip.parse().unwrap()).unwrap();

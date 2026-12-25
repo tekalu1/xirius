@@ -1,13 +1,14 @@
 """Tests of scripts/licenses.py: python scripts/test_licenses.py
 
 They do not run cargo-about: they check that the code copied under vendor/ and third_party/ is
-listed with its licence text (LIC-021).
+listed with its licence text (LIC-021), and check the root certificate exception (LIC-044).
 """
 
 import importlib.util
 import subprocess
 import sys
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
 
@@ -18,6 +19,27 @@ sys.modules["licenses"] = lic
 spec.loader.exec_module(lic)
 
 MIT = "MIT License\n\nCopyright (c) 2020 Someone\n\nPermission is hereby granted.\n"
+
+
+class RootCertificateTests(unittest.TestCase):
+    def test_cdla_is_only_for_webpki_roots_and_shipped(self):
+        license_id = "CDLA-Permissive-2.0"
+        deny = tomllib.loads((lic.ROOT / "deny.toml").read_text(encoding="utf-8"))["licenses"]
+        about = tomllib.loads((lic.ROOT / "about.toml").read_text(encoding="utf-8"))
+        self.assertNotIn(license_id, deny["allow"])
+        self.assertNotIn(license_id, about["accepted"])
+        self.assertEqual(
+            [e["crate"] for e in deny["exceptions"] if license_id in e["allow"]],
+            ["webpki-roots"],
+        )
+        self.assertEqual(
+            [k for k, v in about.items() if isinstance(v, dict) and license_id in v.get("accepted", [])],
+            ["webpki-roots"],
+        )
+        text = (lic.ROOT / "THIRD-PARTY-LICENSES.txt").read_text(encoding="utf-8")
+        section = text.split(f"==== {license_id}\n", 1)[1].split("\n==== ", 1)[0]
+        self.assertTrue(section.startswith("used webpki-roots "))
+        self.assertIn("Community Data License Agreement - Permissive - Version 2.0", section)
 
 
 class VendoredTests(unittest.TestCase):

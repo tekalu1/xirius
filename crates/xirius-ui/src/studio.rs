@@ -3158,7 +3158,7 @@ impl Studio {
         if self.transport.recording {
             return Ok(None);
         }
-        if self.song.session().draft_project().is_some() {
+        if self.song.has_draft_project() {
             return Err(
                 xirius_core::CmdError::conflict(xirius_session::cleanup::WORK_COPY).to_string(),
             );

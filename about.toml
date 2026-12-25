@@ -29,3 +29,8 @@ targets = [
 ignore-dev-dependencies = true
 ignore-build-dependencies = true
 private = { ignore = true }
+
+# 1 つのクレートだけに許すライセンス（deny.toml の [licenses] の exceptions と同じ）。
+# iroh（LIC-044）が使うルート証明書のデータ。
+[webpki-roots]
+accepted = ["CDLA-Permissive-2.0"]
