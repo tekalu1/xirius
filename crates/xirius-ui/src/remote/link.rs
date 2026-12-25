@@ -5,6 +5,7 @@ use std::collections::VecDeque;
 use std::sync::{Arc, mpsc};
 use std::time::Instant;
 
+use serde_json::{Map, Value};
 use xirius_core::delta::SongDelta;
 use xirius_core::model::Project;
 use xirius_remote::proto::{self, Bulk, Heard, Malformed, ToHost, ToNear};
@@ -50,7 +51,9 @@ impl Studio {
                 }
                 Event::Frame(Frame::Op(body)) => link.op.ask(proto::decode::<ToHost>(&body)?),
                 Event::Frame(Frame::Latest(body)) => link.op.hear(proto::decode::<Heard>(&body)?),
-                Event::Frame(Frame::Bulk(_) | Frame::Datagram(_)) => return Err(Malformed),
+                Event::Frame(Frame::Bulk { .. } | Frame::Datagram(_)) | Event::Arriving { .. } => {
+                    return Err(Malformed);
+                }
             }
         }
         if now.saturating_duration_since(link.heard_at) > proto::GONE_AFTER {
@@ -62,8 +65,11 @@ impl Studio {
         for out in link.op.take_out() {
             let frame = match out {
                 Outgoing::Op(m) => Frame::Op(proto::encode(&m)),
-                Outgoing::Bulk(b) => Frame::Bulk(proto::encode(&b)),
-                Outgoing::Encoded(b) => Frame::Bulk(b),
+                Outgoing::Bulk(b) => Frame::Bulk {
+                    tag: 0,
+                    body: proto::encode(&b),
+                },
+                Outgoing::Whole { serial, body } => Frame::Bulk { tag: serial, body },
                 Outgoing::Datagram(d) => Frame::Datagram(d),
             };
             link.wire.send(frame, now);
@@ -71,6 +77,9 @@ impl Studio {
         Ok(())
     }
 }
+
+/// Begins what is refused while this PC operates another's song.
+const OPERATING: &str = "ほかの PC の曲を操作している間は、";
 
 /// Said when the copy changed without being sent, and the host's song replaces it.
 const STRAYED: &str = "この画面での変更がホストに送られなかったため、ホストの曲を受け取り直します";
@@ -135,17 +144,57 @@ impl NearLink {
             said_at: None,
         }
     }
+
+    /// Part of a bulk item arrived: `got` of the `of` bytes sent. Of the whole song being
+    /// opened, the screen shows as much of the size the host said.
+    fn arriving(&mut self, tag: u64, got: u64, of: u64) {
+        // Tag 0 is anything but a whole song; once the operation stream named the song, only it.
+        if tag == 0 || of == 0 || self.awaiting.is_some_and(|serial| serial != tag) {
+            return;
+        }
+        if let Some(Opening::Song { received, total }) = &mut self.opening {
+            let part = u128::from(*total) * u128::from(got.min(of)) / u128::from(of);
+            *received = u64::try_from(part).unwrap_or(*total);
+        }
+    }
 }
 
 impl Studio {
     /// This device starts showing the host's song, as it first arrives whole: before that,
     /// this device's own song stays.
     pub(crate) fn begin_operating(&mut self, now: Instant) {
+        // This PC's player lets go: the sound is the host's from now on.
+        self.transport.reset();
         let song = crate::song::Song::empty_after(&self.song);
         self.song = song;
         self.song.show_remote(now);
         self.transport.far = Some(Box::default());
         self.after_edit();
+    }
+
+    /// On a host's song, a command the window would run on a worker of its own (a save, an
+    /// undo, an import) goes the way [`crate::song::Song::run`] sends it, or is refused there
+    /// with why: the worker would change the copy only. True when the song is a host's.
+    pub(crate) fn far_command(&mut self, command: &str, raw: Map<String, Value>) -> bool {
+        if self.song.shadow().is_none() {
+            return false;
+        }
+        // design-lint: allow(ui-blocking-io) ARC-064: on a host's song Song::run edits the copy in memory and sends the command, or refuses it.
+        match self.song.run(command, Value::Object(raw)) {
+            Ok(_) => self.after_edit(),
+            Err(e) => self.error = Some(e),
+        }
+        true
+    }
+
+    /// On a host's song, what works on this PC's own song only (opening one, keeping a draft,
+    /// writing the song) is refused, saying `why`. True when it is.
+    pub(crate) fn far_refuses(&mut self, why: &str) -> bool {
+        if self.song.shadow().is_none() {
+            return false;
+        }
+        self.warn(format!("{OPERATING}{why}"), None);
+        true
     }
 
     /// One step of the near side. `Err` as for [`Studio::host_step`].
@@ -181,9 +230,10 @@ impl Studio {
                 Event::Frame(Frame::Op(body)) => {
                     self.near_op(link, proto::decode::<ToNear>(&body)?, now);
                 }
-                Event::Frame(Frame::Bulk(body)) => {
+                Event::Frame(Frame::Bulk { body, .. }) => {
                     self.near_bulk_in(link, proto::decode::<Bulk>(&body)?, now);
                 }
+                Event::Arriving { tag, got, of } => link.arriving(tag, got, of),
                 Event::Frame(Frame::Datagram(d)) => {
                     let (kind, rest) = d.split_first().ok_or(Malformed)?;
                     if proto::Datagram::of(*kind) == Some(proto::Datagram::Sound) {
@@ -256,7 +306,10 @@ impl Studio {
 
     fn near_told(&mut self, link: &mut NearLink, message: ToNear, now: Instant) {
         match message {
-            m @ (ToNear::Done { .. } | ToNear::Retry { .. } | ToNear::Changed { .. }) => {
+            m @ (ToNear::Done { .. }
+            | ToNear::Retry { .. }
+            | ToNear::Changed { .. }
+            | ToNear::Head(_)) => {
                 if let ToNear::Done { result: Err(e), .. } = &m {
                     self.error = Some(e.message.clone());
                 }
@@ -317,6 +370,11 @@ impl Studio {
     fn near_bulk(&mut self, link: &mut NearLink, bulk: Bulk, now: Instant) {
         if let Bulk::Peaks { clip, peaks } = &bulk {
             return self.far_peaks_came(clip, peaks);
+        }
+        if let (Bulk::Texts { texts }, Some(Opening::Extras { received, .. })) =
+            (&bulk, &mut link.opening)
+        {
+            *received += texts.iter().map(|(_, t)| t.len() as u64).sum::<u64>();
         }
         let Some((shadow, session)) = self.song.shadow_mut() else {
             return;

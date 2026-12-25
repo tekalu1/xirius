@@ -5,6 +5,7 @@ use std::{
     fmt,
     net::SocketAddr,
     sync::{Arc, Mutex, MutexGuard},
+    time::SystemTime,
 };
 
 use iroh::{
@@ -30,8 +31,15 @@ use crate::{
 /// Why redeeming a pairing code failed. Holds none of the code.
 #[derive(Debug)]
 pub enum PairError {
-    /// The host answered: the code is wrong, expired or used up, or the host is not accepting.
-    Refused,
+    /// The host has a code open, and this is not it.
+    Wrong,
+    /// The code ran out (by when it says it stops).
+    Expired,
+    /// The host has no code open before this one ran out: it was used, closed on the host
+    /// (another made, the screen left) or closed by wrong secrets, or the host is not accepting.
+    Used,
+    /// The code was right, and the host could not register this device.
+    NotSaved,
     /// The host could not be reached.
     Unreachable,
     Link(LinkError),
@@ -40,8 +48,17 @@ pub enum PairError {
 impl fmt::Display for PairError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            PairError::Refused => f.write_str(
-                "接続コードが違うか、切れています。ホストで新しいコードを作ってください",
+            PairError::Wrong => f.write_str(
+                "接続コードが違います。ホストに出ている接続コードを確かめてください",
+            ),
+            PairError::Expired => f.write_str(
+                "接続コードの期限が切れています。ホストで新しいコードを作ってください",
+            ),
+            PairError::Used => f.write_str(
+                "接続コードは使用済みか、ホストで閉じられています。ホストで新しいコードを作ってください",
+            ),
+            PairError::NotSaved => f.write_str(
+                "ホストでこの PC を登録できませんでした。ホストで新しいコードを作ってください",
             ),
             PairError::Unreachable => f.write_str("ホストにつながりません"),
             PairError::Link(e) => e.fmt(f),
@@ -141,6 +158,14 @@ impl Guest {
         let inner = &self.inner;
         let addr = inner.addr_of(code.host(), code.relay().cloned());
         let wait = inner.options.handshake_timeout;
+        // The host keeps no code that ended: when this one says it stops tells why.
+        let ended = || {
+            if code.ran_out(SystemTime::now()) {
+                PairError::Expired
+            } else {
+                PairError::Used
+            }
+        };
         let conn = match timeout(
             inner.options.connect_timeout,
             inner.endpoint.connect(addr, PAIR_ALPN),
@@ -148,7 +173,7 @@ impl Guest {
         .await
         {
             Ok(Ok(conn)) => conn,
-            Ok(Err(e)) if refused(&e) => return Err(PairError::Refused),
+            Ok(Err(e)) if refused(&e) => return Err(ended()),
             _ => return Err(PairError::Unreachable),
         };
         let request = PairRequest {
@@ -177,9 +202,14 @@ impl Guest {
                 }
                 Ok(peer)
             }
-            Ok(Ok(Some(PairReply::Refused))) => Err(PairError::Refused),
+            // A code was open: this one is not it, unless it ran out on the way.
+            Ok(Ok(Some(PairReply::Refused))) => Err(match ended() {
+                PairError::Expired => PairError::Expired,
+                _ => PairError::Wrong,
+            }),
+            Ok(Ok(Some(PairReply::NotSaved))) => Err(PairError::NotSaved),
             _ => match closed_by_host {
-                Some(CloseCode::PairingClosed | CloseCode::Revoked) => Err(PairError::Refused),
+                Some(CloseCode::PairingClosed | CloseCode::Revoked) => Err(ended()),
                 _ => Err(PairError::Unreachable),
             },
         }

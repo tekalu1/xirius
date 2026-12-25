@@ -61,7 +61,7 @@ pub trait Source {
     fn open_code(&mut self) -> Result<(), RemoteError>;
     /// The open pairing code, and how long it stays good from `now`.
     fn code(&self, now: Instant) -> Option<(&str, Duration)>;
-    fn close_code(&mut self);
+    fn close_code(&mut self) -> Result<(), RemoteError>;
     fn devices(&self) -> Vec<PeerRow>;
     fn revoke(&mut self, id: DeviceId) -> Result<(), RemoteError>;
     fn take_new_devices(&mut self) -> Vec<PeerRow>;
@@ -104,7 +104,7 @@ impl Source for Remote {
     fn code(&self, now: Instant) -> Option<(&str, Duration)> {
         Remote::code(self).map(|c| (c.text(), c.left(now)))
     }
-    fn close_code(&mut self) {
+    fn close_code(&mut self) -> Result<(), RemoteError> {
         Remote::close_code(self)
     }
     fn devices(&self) -> Vec<PeerRow> {
@@ -167,6 +167,15 @@ impl Source for Remote {
 }
 
 /// What the screens of remote control hold between frames.
+/// Why the pairing code shown is gone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CodeEnd {
+    /// It ran out while it was shown: 「期限切れ」.
+    Expired,
+    /// A PC was registered with it, and it is good for no other: 「使用済み」.
+    Used,
+}
+
 #[derive(Default)]
 pub struct View {
     /// A script's stand-in for [`Remote`] (pictures only).
@@ -184,8 +193,8 @@ pub struct View {
     /// The link was ready once since it was made: a lost link then is a lost song, not a host
     /// that cannot be reached.
     pub was_ready: bool,
-    /// The last code ran out while it was shown: 「期限切れ」 until another is made.
-    pub expired: bool,
+    /// Why the last code shown is gone, said until another is made.
+    pub code_end: Option<CodeEnd>,
     /// 「コピー」 was pressed: a check on it until then.
     pub copied_until: Option<Instant>,
     /// What the system last said of starting at sign-in, and when it was read.
@@ -326,6 +335,13 @@ impl Studio {
         Some((link, name))
     }
 
+    /// Closes the pairing code shown, saying so if it could not be.
+    fn remote_close_code(&mut self) {
+        if let Err(e) = self.remote_src_mut().close_code() {
+            self.warn(format!("接続コードを閉じられませんでした（{e}）"), None);
+        }
+    }
+
     /// Once a frame: what remote control has to say goes on the screen. True when the screen
     /// changed.
     pub(crate) fn remote_tick(&mut self) -> bool {
@@ -340,9 +356,10 @@ impl Studio {
         changed |= self.remote_question_tick();
         changed |= self.remote_opening_tick(crate::wait::now());
         changed |= self.remote_login_tick(now);
-        // A device registered: said, with 「取り消す」.
+        // A device registered, with the code shown: said, with 「取り消す」; the code is used.
         for peer in self.remote_src_mut().take_new_devices() {
             self.remote_registered(peer);
+            self.remote_view.code_end = Some(CodeEnd::Used);
             changed = true;
         }
         // A code pasted on the start screen was taken or refused.
@@ -358,12 +375,12 @@ impl Studio {
         let code = self.remote_src().code(now).map(|(_, left)| left);
         match code {
             Some(left) if left.is_zero() => {
-                self.remote_src_mut().close_code();
-                self.remote_view.expired = true;
+                self.remote_close_code();
+                self.remote_view.code_end = Some(CodeEnd::Expired);
                 changed = true;
             }
             Some(_) if !on_page => {
-                self.remote_src_mut().close_code();
+                self.remote_close_code();
                 changed = true;
             }
             _ => {}

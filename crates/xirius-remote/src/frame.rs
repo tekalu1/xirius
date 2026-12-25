@@ -149,14 +149,26 @@ impl<R: AsyncRead + Unpin> FrameReader<R> {
     /// The next frame's body, or `None` if the stream ended cleanly between frames.
     /// Cancel-safe: see [`FrameReader`].
     pub async fn read(&mut self) -> Result<Option<Vec<u8>>, FrameError> {
-        let result = self.step().await;
+        self.read_seen(|_, _| {}).await
+    }
+
+    /// As [`FrameReader::read`], telling `seen` how much of the body has arrived, as sent, and
+    /// of how much, each time more of it does.
+    pub async fn read_seen(
+        &mut self,
+        mut seen: impl FnMut(usize, usize),
+    ) -> Result<Option<Vec<u8>>, FrameError> {
+        let result = self.step(&mut seen).await;
         if result.is_err() {
             self.state = ReadState::start();
         }
         result
     }
 
-    async fn step(&mut self) -> Result<Option<Vec<u8>>, FrameError> {
+    async fn step(
+        &mut self,
+        seen: &mut impl FnMut(usize, usize),
+    ) -> Result<Option<Vec<u8>>, FrameError> {
         let FrameReader {
             inner,
             limit,
@@ -196,6 +208,7 @@ impl<R: AsyncRead + Unpin> FrameReader<R> {
                         if (&mut *inner).take(rest).read_buf(body).await? == 0 {
                             return Err(FrameError::Io(io::ErrorKind::UnexpectedEof.into()));
                         }
+                        seen(body.len(), *len);
                     }
                     let compressed = *compressed;
                     let body = std::mem::take(body);

@@ -246,7 +246,13 @@ impl Remote {
 
     /// Lets registered devices connect, or turns them away (closing the one connected).
     pub fn set_accepting(&mut self, on: bool) -> Result<(), RemoteError> {
-        self.within(|d| d.host().set_accepting(on))
+        self.within(|d| d.host().set_accepting(on))?;
+        if !on {
+            // Turning devices away closes the code too: it is not shown again when they may
+            // connect once more.
+            self.code = None;
+        }
+        Ok(())
     }
 
     /// Runs `f` on the device, where the link's tasks may be started.
@@ -268,17 +274,17 @@ impl Remote {
         Ok(())
     }
 
-    /// The pairing code open now.
+    /// The pairing code open now, until it is closed: one run out says so with no time left,
+    /// for the screen to say 「期限切れ」.
     pub fn code(&self) -> Option<&OpenCode> {
-        self.code
-            .as_ref()
-            .filter(|c| !c.left(Instant::now()).is_zero())
+        self.code.as_ref()
     }
 
-    /// Throws the open pairing code away.
-    pub fn close_code(&mut self) {
-        let _ = self.within(|d| d.host().close_pairing());
+    /// Throws the open pairing code away. `Err` when remote control is not running, and the
+    /// code is closed with it.
+    pub fn close_code(&mut self) -> Result<(), RemoteError> {
         self.code = None;
+        self.within(|d| d.host().close_pairing())
     }
 
     /// The devices that may operate this one.
@@ -532,7 +538,11 @@ impl crate::studio::Studio {
         let mut sessions = Vec::new();
         while let Some(event) = device.host().try_event() {
             match event {
-                xirius_remote::HostEvent::Paired(peer) => self.remote.new_devices.push(row(&peer)),
+                xirius_remote::HostEvent::Paired(peer) => {
+                    // The code is used up: the host took it off as it registered the device.
+                    self.remote.code = None;
+                    self.remote.new_devices.push(row(&peer));
+                }
                 xirius_remote::HostEvent::Session(session) => sessions.push(net.wire(session)),
             }
         }

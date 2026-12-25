@@ -22,6 +22,7 @@ pub const CODE: &str = "接続コード";
 pub const MAKE: &str = "作成";
 pub const COPY: &str = "コピー";
 pub const EXPIRED: &str = "期限切れ";
+pub const USED: &str = "使用済み";
 pub const ALLOWED: &str = "許可した PC";
 pub const NONE: &str = "なし";
 pub const LIVE: &str = "接続中";
@@ -79,7 +80,8 @@ pub struct Section {
     pub login: Option<bool>,
     /// The start of the open code (cut to its box) and the time left, `m:ss`.
     pub code: Option<(String, String)>,
-    pub expired: bool,
+    /// Why the last code is gone.
+    pub ended: Option<super::CodeEnd>,
     pub copied: bool,
     pub peers: Vec<Peer>,
 }
@@ -91,7 +93,7 @@ impl std::fmt::Debug for Section {
             .field("accepting", &self.accepting)
             .field("login", &self.login)
             .field("code", &self.code.as_ref().map(|(_, left)| left))
-            .field("expired", &self.expired)
+            .field("ended", &self.ended)
             .field("copied", &self.copied)
             .field("peers", &self.peers)
             .finish()
@@ -144,7 +146,7 @@ impl Section {
                     super::mmss(left),
                 )
             }),
-            expired: s.remote_view.expired,
+            ended: s.remote_view.code_end,
             copied: s.remote_view.copied_until.is_some_and(|t| t > now),
             peers,
         })
@@ -245,11 +247,15 @@ pub fn section(b: &mut B, sec: &Section, x: f32, y: f32, w: f32) -> f32 {
                 MAKE,
                 Do::Remote(Act::MakeCode),
             );
-            if sec.expired {
-                let ew = scene::width(EXPIRED, FontSize::Caption);
+            if let Some(end) = sec.ended {
+                let word = match end {
+                    super::CodeEnd::Expired => EXPIRED,
+                    super::CodeEnd::Used => USED,
+                };
+                let ew = scene::width(word, FontSize::Caption);
                 right -= 12.0 + ew;
                 b.text(
-                    EXPIRED,
+                    word,
                     FontSize::Caption,
                     Weight::Regular,
                     c.ink,
@@ -466,7 +472,7 @@ impl Studio {
                 if let Err(e) = self.remote_src_mut().set_accepting(on) {
                     self.remote_settings_tell(e.to_string());
                 }
-                self.remote_view.expired = false;
+                self.remote_view.code_end = None;
             }
             Act::Login(on) => {
                 if self.remote_view.stage.is_some() {
@@ -489,7 +495,7 @@ impl Studio {
                 }
             }
             Act::MakeCode => {
-                self.remote_view.expired = false;
+                self.remote_view.code_end = None;
                 self.remote_view.copied_until = None;
                 if let Err(e) = self.remote_src_mut().open_code() {
                     self.remote_settings_tell(e.to_string());

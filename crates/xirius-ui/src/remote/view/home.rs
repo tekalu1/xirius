@@ -27,6 +27,8 @@ pub const SUBMIT: &str = "追加";
 pub const CHECKING: &str = "確かめています";
 pub const WRONG: &str = "接続コードが違います";
 pub const OLD: &str = "接続コードの期限が切れています";
+pub const USED: &str = "接続コードは使用済みか、閉じられています";
+pub const NOT_SAVED: &str = "相手の PC でこの PC を登録できませんでした";
 pub const FAR: &str = "相手の PC につながりません";
 pub const ONLY_HERE: &str = "この PC の曲だけ開けます";
 pub const UNREACHABLE_WHY: &str = "電源かインターネットが切れているか、Xirius が起動していません";
@@ -409,7 +411,10 @@ pub fn why(e: &RemoteError) -> (&'static str, bool) {
         RemoteError::Code(CodeError::NewerVersion) => {
             ("新しいバージョンの Xirius で作られた接続コードです", true)
         }
-        RemoteError::Pair(PairError::Refused) => (OLD, true),
+        RemoteError::Pair(PairError::Wrong) => (WRONG, true),
+        RemoteError::Pair(PairError::Expired) => (OLD, true),
+        RemoteError::Pair(PairError::Used) => (USED, true),
+        RemoteError::Pair(PairError::NotSaved) => (NOT_SAVED, false),
         _ => (FAR, false),
     }
 }

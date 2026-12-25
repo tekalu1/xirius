@@ -556,6 +556,13 @@ impl Studio {
             )));
             return;
         }
+        // A host's song: the AI's edits would change the copy here only.
+        if self.song.shadow().is_some() && !looks_only(&job.command) {
+            job.answer(Err(CmdError::conflict(
+                "ほかの PC の曲を操作している間は、AI からの編集は受けられません",
+            )));
+            return;
+        }
         if self.input_blocked() || self.macro_run.is_some() {
             job.answer(Err(CmdError::conflict(if self.opening.is_some() {
                 crate::opening::BUSY

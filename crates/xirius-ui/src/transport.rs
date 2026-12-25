@@ -642,6 +642,10 @@ impl Transport {
 
     /// Starts the player for `p` if there is none (or the song moved).
     fn ensure(&mut self, p: &Project, dir: Option<PathBuf>) -> Result<&mut Player, String> {
+        // A host's song sounds there: no player of its plug-ins here.
+        if self.far.is_some() {
+            return Err("ほかの PC の曲は、その PC で鳴らします".into());
+        }
         if self.prepared_start.is_some() {
             return Err(PREPARING.into());
         }
@@ -1788,6 +1792,9 @@ impl Studio {
     /// MIDI input) is said in the message line; the others record.
     pub fn toggle_record(&mut self) -> bool {
         if self.sound_preparing() || self.unsaved.is_some() {
+            return false;
+        }
+        if self.far_refuses("録音はできません") {
             return false;
         }
         self.stop_export_preview();

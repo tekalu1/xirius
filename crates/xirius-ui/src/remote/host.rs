@@ -28,7 +28,7 @@ use xirius_core::{CmdError, ErrorCode};
 use xirius_engine::tap::HeardTap;
 use xirius_remote::more::Ask as More;
 use xirius_remote::proto::{
-    self, Bulk, Head, Heard, Play, Playing, Seq, SongEntry, Stage, ToHost, ToNear,
+    self, Bulk, Head, Heard, Play, Playing, SaveState, Seq, SongEntry, Stage, ToHost, ToNear,
 };
 use xirius_session::output::OutputMode;
 use xirius_session::remote_audio;
@@ -43,8 +43,12 @@ const TELL_EVERY: Duration = Duration::from_millis(500);
 pub(crate) enum Outgoing {
     Op(ToNear),
     Bulk(Bulk),
-    /// A bulk message already encoded (to know its size).
-    Encoded(Vec<u8>),
+    /// The whole song `serial`, already encoded (to know its size): its bulk stream is tagged
+    /// with the serial, so the other side tells how much of it has arrived.
+    Whole {
+        serial: u64,
+        body: Vec<u8>,
+    },
     Datagram(Vec<u8>),
 }
 
@@ -69,6 +73,8 @@ pub(crate) fn hand_tap(slot: &Option<TapSlot>, audio: &mut xirius_engine::AudioE
 pub(crate) struct Operated {
     /// The song as last told.
     sent: Arc<Project>,
+    /// The history and the saving as last told.
+    head: Head,
     /// The host's own changes told.
     foreign: u64,
     /// The whole songs sent.
@@ -95,6 +101,11 @@ pub(crate) struct Operated {
     text_rate: u64,
     /// The newest drag's sound.
     heard: Option<Heard>,
+    /// An edit was sent back to be sent again ([`ToNear::Retry`]): this side's own changes are
+    /// told once it comes, or after [`RESEND_WAIT`], so that it can land on a song that keeps
+    /// changing.
+    retried: bool,
+    quiet_until: Option<Instant>,
     /// The output before the other device took over, to go back to: `Some` while the other
     /// device uses the song.
     output: Option<OutputMode>,
@@ -153,6 +164,9 @@ impl Operated {
     }
 }
 
+/// How long this side's own changes wait for an edit sent back to come again.
+const RESEND_WAIT: Duration = Duration::from_secs(1);
+
 fn bitrate(relayed: bool) -> remote_audio::Bitrate {
     if relayed {
         remote_audio::Bitrate::Kbps96
@@ -167,6 +181,7 @@ impl Studio {
     pub(crate) fn begin_operated(&mut self, now: Instant) -> Operated {
         Operated {
             sent: self.project(),
+            head: Head::default(),
             foreign: 0,
             wholes: 0,
             asks: VecDeque::new(),
@@ -182,6 +197,8 @@ impl Studio {
             next_text: now,
             text_rate: 256 * 1024,
             heard: None,
+            retried: false,
+            quiet_until: None,
             output: None,
             opened: None,
             was_using: false,
@@ -245,9 +262,18 @@ impl Studio {
                 }
             }
         }
+        if std::mem::take(&mut op.retried) {
+            op.quiet_until = Some(now + RESEND_WAIT);
+        }
+        if op.quiet_until.is_some_and(|until| now >= until) {
+            op.quiet_until = None;
+        }
         if op.job.is_none() && !self.busy() {
-            if op.using() {
+            // A song being opened goes whole once it is open ([`Studio::follow_open`]), not
+            // first as a change.
+            if op.using() && op.quiet_until.is_none() && !op.opening {
                 self.tell_changes(op);
+                self.tell_head_alone(op);
             }
             while op.job.is_none()
                 && !self.busy()
@@ -278,6 +304,7 @@ impl Studio {
     }
 
     fn head(&self) -> Head {
+        use crate::keep::SaveMark;
         Head {
             cursor: self.song.cursor(),
             can_undo: self.song.can_undo(),
@@ -285,6 +312,28 @@ impl Studio {
             label: self.song.current_label(),
             unsaved: self.song.unsaved(),
             name: self.project().name.clone(),
+            mark: match self.save_mark() {
+                SaveMark::Hidden => SaveState::Hidden,
+                SaveMark::Unsaved => SaveState::Unsaved,
+                SaveMark::Saving => SaveState::Saving,
+                SaveMark::Saved => SaveState::Saved,
+                SaveMark::Failed => SaveState::Failed,
+            },
+        }
+    }
+
+    /// The history and the saving, as told now with the song or a change.
+    fn tell_head(&self, op: &mut Operated) -> Head {
+        op.head = self.head();
+        op.head.clone()
+    }
+
+    /// The history or the saving changed without the song (a save that ended): told alone.
+    fn tell_head_alone(&self, op: &mut Operated) {
+        let head = self.head();
+        if head != op.head {
+            op.head = head.clone();
+            op.out.push(Outgoing::Op(ToNear::Head(head)));
         }
     }
 
@@ -304,7 +353,7 @@ impl Studio {
         }
         op.foreign += 1;
         self.forget_had(op, &mut delta);
-        let head = self.head();
+        let head = self.tell_head(op);
         op.out.push(Outgoing::Op(ToNear::Changed {
             seen: op.foreign,
             delta,
@@ -312,9 +361,14 @@ impl Studio {
         }));
     }
 
+    /// The long texts a change names go after it, on the bulk streams at their pace: the
+    /// operation stream never carries megabytes of a plug-in's state ahead of the next edit.
     fn forget_had(&self, op: &mut Operated, delta: &mut SongDelta) {
-        delta.forget_blobs(|h| op.has.contains(h));
-        op.has.extend(delta.blobs.keys().cloned());
+        for (hash, text) in std::mem::take(&mut delta.blobs) {
+            if !op.has.contains(&hash) && !op.texts.iter().any(|(h, _)| *h == hash) {
+                op.texts.push_back((hash, text));
+            }
+        }
     }
 
     /// The whole song, its long texts to follow; `told`, its size is said first (the song
@@ -340,7 +394,7 @@ impl Studio {
         op.sent = project;
         op.wholes += 1;
         let serial = op.wholes;
-        let head = self.head();
+        let head = self.tell_head(op);
         let body = proto::encode(&Bulk::Song {
             serial,
             seen: op.foreign,
@@ -356,7 +410,7 @@ impl Studio {
             }));
         }
         op.out.push(Outgoing::Op(ToNear::Whole { serial }));
-        op.out.push(Outgoing::Encoded(body));
+        op.out.push(Outgoing::Whole { serial, body });
         op.texts.iter().map(|(_, t)| t.len() as u64).sum()
     }
 
@@ -493,8 +547,11 @@ impl Studio {
         }
         if seen != op.foreign {
             op.out.push(Outgoing::Op(ToNear::Retry { seq }));
+            op.retried = true;
             return;
         }
+        // What was sent again came: this side's changes are told again from now on.
+        op.quiet_until = None;
         let registry = self.song.registry();
         let mut name = registry.canonical(name).to_string();
         let mark = registry.get(&name).and_then(|d| d.remote());
@@ -523,6 +580,11 @@ impl Studio {
         } else {
             self.song.run_filled(&name, args)
         };
+        if name == "project.save-as" && result.is_ok() {
+            // Saved where the person can find it: a draft no longer (a window's save says so
+            // as it puts the session back).
+            self.song.mark_draft(false);
+        }
         self.after_edit();
         self.answer(op, seq, result);
     }
@@ -532,7 +594,7 @@ impl Studio {
         let mut delta = SongDelta::between(&op.sent, &now).unwrap_or_default();
         op.sent = now;
         self.forget_had(op, &mut delta);
-        let head = self.head();
+        let head = self.tell_head(op);
         op.out.push(Outgoing::Op(ToNear::Done {
             seq,
             result: result.map(|r| r.data).map_err(scrub),

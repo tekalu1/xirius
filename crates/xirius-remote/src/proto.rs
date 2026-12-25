@@ -104,6 +104,23 @@ pub struct Head {
     pub unsaved: bool,
     /// The song's name.
     pub name: String,
+    /// What the host's top bar says of saving it, for the near side to say the same.
+    pub mark: SaveState,
+}
+
+/// What the host's top bar says of saving the song.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SaveState {
+    /// Nothing: a new song with nothing in it.
+    #[default]
+    Hidden,
+    Unsaved,
+    /// Just saved.
+    Saving,
+    Saved,
+    /// Keeping or saving it failed there.
+    Failed,
 }
 
 /// The transport, as the near side shows it.
@@ -140,6 +157,8 @@ pub enum ToNear {
         delta: SongDelta,
         head: Head,
     },
+    /// The history or the saving changed without the song (a save that ended).
+    Head(Head),
     /// The transport changed.
     Playing(Playing),
     /// The recent songs: names, times and numbers, never their paths.
