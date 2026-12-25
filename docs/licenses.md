@@ -53,6 +53,7 @@ python scripts/licenses.py --check  # 古いと exit 1
 Xirius 自身は `MIT OR Apache-2.0`。依存の追加・更新では、推移的な依存と、写して組み込むコードも同じ条件で確かめる。
 MIT・Apache-2.0・BSD・ISC・Zlib などの許可型を使う。許す SPDX の識別子の完全な一覧は `deny.toml` の `[licenses].allow`、生成する一覧の条件は `about.toml` にある。
 MPL-2.0 はファイル単位の条件を守って使える。変更した MPL のファイルはその条件で公開する。二重ライセンスは許す側を選ぶ。
+許可リストの外で 1 つのクレートだけに許すのは、`webpki-roots` の CDLA-Permissive-2.0（ルート証明書のデータ。遠隔の接続の iroh が中継と DNS の TLS で使う。LIC-044）だけ。表示を残せば使える許可型のデータの条文で、条文は `THIRD-PARTY-LICENSES.txt` に入る。`deny.toml` の `[licenses].exceptions` と `about.toml` の `[webpki-roots]` に書き、ほかのクレートが同じライセンスを持てば落ちる。
 
 GPL・AGPL・LGPL・SSPL と、許可リストに無い独自ライセンスのコードをアプリに組み込まない。次のものは使わない。
 

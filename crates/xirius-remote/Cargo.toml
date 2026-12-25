@@ -1,0 +1,54 @@
+[package]
+name = "xirius-remote"
+description = "Links two registered Xirius devices over iroh: device keys, one-time pairing codes, revocation and framed streams"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# The format version exchanged in `Hello` (remote-host design § 2-5).
+xirius-core = { path = "../xirius-core" }
+# The link between devices (ARC-061). Pinned: the hooks and presets are read from this version's
+# source. Without the default `metrics`; the rest of the defaults stay (direct paths through the
+# router, the faster datapath on macOS, ring with ML-KEM).
+iroh = { version = "=1.7.0", default-features = false, features = ["tls-ring-ml-kem", "portmapper", "fast-apple-datapath"] }
+tokio = { version = "1", features = ["rt", "sync", "time", "macros", "io-util"] }
+# Datagrams are `Bytes` in iroh's API.
+bytes = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# Frames over 1 KiB are compressed (design § 2-1). Already used by xirius-core.
+flate2 = "1"
+# The pairing code's text (base64url) and the stored keys' text. Already in iroh's tree.
+data-encoding = "2.6"
+# The pairing secret.
+getrandom = "0.4"
+# The device key's bytes are wiped after reading. Already in iroh's tree.
+zeroize = "1"
+# The pkarr relay's address (iroh takes a `url::Url`). Already in iroh's tree.
+url = "2"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+# The key file's ACL grants only the current user, like the MCP endpoint's file (MCP-007).
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_System_Threading",
+] }
+
+[dev-dependencies]
+# A test's folder under the temp folder, removed when dropped even if the test fails (ARC-028).
+tempfile = "3"
+tokio = { version = "1", features = ["rt-multi-thread", "net"] }
+# Reads back what would be published to the public DNS (design § 3-3).
+iroh-dns = { version = "=1.7.0", default-features = false }

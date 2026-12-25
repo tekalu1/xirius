@@ -34,6 +34,12 @@ allow = [
 ]
 confidence-threshold = 0.9
 unused-allowed-license = "allow"
+# 1 つのクレートだけに許すライセンス。ほかのクレートが持てば落ちる。
+exceptions = [
+    # 遠隔の接続（iroh、LIC-044）が中継と DNS の TLS で使うルート証明書のデータ。
+    # 表示を残せば使える許可型のデータの条文。条文は THIRD-PARTY-LICENSES.txt に入る。
+    { crate = "webpki-roots", allow = ["CDLA-Permissive-2.0"] },
+]
 
 [bans]
 multiple-versions = "warn"
