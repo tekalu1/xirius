@@ -9353,6 +9353,13 @@ phase = "v1.1"
 source = "2026-12-25 の持ち主の依頼（離れた自分の PC からの操作）。設計は remote-host/design.md § 1-3・§ 2・§ 5-4"
 after = ["ARC-006", "ARC-007"]
 done_when = "履歴に残る全コマンドの列を、設定と選択の違う写しとホスト役に流して毎回曲が一致し、差分を当てた曲が元と一致する。遠隔の可否の印が無い Session のコマンドがあると、試験が名前を挙げて落ちる"
+status = "done"
+tests = [
+    "xirius-core::it core::every_history_command_undoes_and_redoes",
+    "xirius-core::it remote::the_delta_makes_the_song_it_was_taken_from",
+    "xirius-prefs::it remote::filled_arguments_make_the_same_edit_whatever_the_settings_and_selection",
+    "xirius-session::it remote_marks::every_command_has_a_remote_mark",
+]
 
 [[item]]
 id = "ARC-061"
@@ -9362,6 +9369,15 @@ phase = "v1.1"
 source = "2026-12-25 の持ち主の依頼（離れた自分の PC からの操作）。設計は remote-host/design.md § 3・§ 5"
 after = ["LIC-044"]
 done_when = "既定では端点も鍵も作らない。許可すると、接続コード（10 分・1 回）で登録した鍵だけがつながり、知らない鍵・切れたコード・取り消した鍵はストリームを 1 本も受けずに切れる。Windows と macOS の CI でビルドと試験が通る"
+status = "partial"
+remaining = "登録と接続、期限切れ・使用済みのコードと未登録・取り消し済みの鍵の拒否は実装済み。Windows と macOS の両方の CI でビルドと試験が通ることを確かめる"
+tests = [
+    "xirius-remote::it link::nothing_is_made_while_remote_is_off",
+    "xirius-remote::it link::a_device_pairs_and_uses_every_kind_of_flow",
+    "xirius-remote::it link::an_unknown_key_is_closed_before_any_stream",
+    "xirius-remote::it link::an_expired_code_and_a_used_code_are_closed_before_any_stream",
+    "xirius-remote::it link::revoking_closes_the_open_link_and_a_new_code_registers_the_device_again",
+]
 
 [[item]]
 id = "ARC-062"
@@ -9371,6 +9387,12 @@ phase = "v1.1"
 source = "2026-12-25 の持ち主の依頼（離れた自分の PC からの操作）。設計は remote-host/design.md § 1"
 after = ["ARC-009"]
 done_when = "再生の状態を読む所が 1 つの写しを通り、履歴と保存の状態を読む所が Song の関数を通る。手元だけで使うときの動きと描画の時間が変わらない"
+status = "done"
+tests = [
+    "xirius-ui transport::tests::the_readings_are_what_the_player_says",
+    "xirius-ui transport::tests::advance_moves_the_playhead_and_ends_a_job_with_nothing_drawn",
+    "xirius-design-lint::it behavior::host_only_places_pass_only_at_the_counted_number",
+]
 
 [[item]]
 id = "ARC-063"
@@ -9379,7 +9401,7 @@ area = "ARC"
 phase = "v1.1"
 source = "2026-12-25 の持ち主の依頼（離れた自分の PC からの操作）。設計は remote-host/design.md § 2・§ 5-4・§ 5-6"
 after = ["ARC-060", "ARC-061", "ARC-062", "ENG-082"]
-done_when = "断るコマンドと、曲が参照していないファイルのパスは、曲もディスクも変えずに断られる。窓の最小化と画面のロックの間も、音と操作が 10 分続く。つないでいる間は自動でスリープしない"
+done_when = "断るコマンドと、曲が参照していないファイルのパスは、曲もディスクも変えずに断られる。描画が 1 回も起きなくても（窓の最小化・画面のロック）、曲・命令・音が進み続けることを自動の試験で確かめる。つないでいる間は自動でスリープしない"
 
 [[item]]
 id = "ARC-064"
@@ -9415,6 +9437,13 @@ area = "ENG"
 phase = "v1.1"
 source = "2026-12-25 の持ち主の依頼（離れた自分の PC からの操作）。設計は remote-host/design.md § 4-1"
 done_when = "無音の出力でも、装置へ出るはずの音と同じサンプルが曲の位置つきで取れる。受け手が遅れても描画は止まらず、落とした数が分かる"
+status = "done"
+tests = [
+    "xirius-engine::it mix::heard_matches_device_bit_for_bit_even_when_silent",
+    "xirius-engine::it mix::heard_drops_whole_segments_when_either_ring_fills",
+    "xirius-engine::it mix::heard_tracks_seek_loop_stop_and_song_end",
+    "xirius-engine::no_alloc heard_one_frame_loops_and_overflow_do_not_allocate",
+]
 
 [[item]]
 id = "ENG-082"
@@ -9424,6 +9453,12 @@ phase = "v1.1"
 source = "2026-12-25 の持ち主の依頼（離れた自分の PC からの操作）。設計は remote-host/design.md § 4"
 after = ["ENG-081"]
 done_when = "欠け 5 %・ばらつき 50 ms・時計のずれ 200 ppm を作った 10 分の試験で、途切れが決めた数以下に収まり、ためる量が増え続けない。再生位置の表示が、鳴っている音の位置と 1 フレーム（20 ms）以内で合う"
+status = "done"
+tests = [
+    "xirius-session::it remote_audio::ten_minutes_of_loss_jitter_and_drift_keep_the_buffer_at_its_target",
+    "xirius-session::it remote_audio::the_heard_position_follows_the_device_through_seek_stop_and_loop",
+    "xirius-session::it remote_audio::positions_hold_across_rates_other_than_48_khz",
+]
 
 [[item]]
 id = "UI-391"
@@ -9450,6 +9485,10 @@ area = "LIC"
 phase = "v1.1"
 source = "2026-12-25 の持ち主の依頼（離れた自分の PC からの操作）。設計は remote-host/design.md § 人に決めてもらうこと"
 done_when = "例外が webpki-roots だけに付き、条文が THIRD-PARTY-LICENSES.txt に入り、4 つの対象の cargo deny が通る"
+status = "done"
+tests = [
+    "scripts/test_licenses.py RootCertificateTests.test_cdla_is_only_for_webpki_roots_and_shipped",
+]
 
 [[item]]
 id = "UI-392"
@@ -9459,3 +9498,12 @@ phase = "later"
 source = "2026-12-25 の持ち主の依頼（離れた自分の PC からの操作）。設計は remote-host/design.md § 6"
 after = ["UI-391"]
 done_when = "macOS と Windows の実機の組み合わせで、手元とホストの両方の役を務め、UI-391 の流れが通る"
+
+[[item]]
+id = "UI-393"
+title = "ホストの画面をロックしたまま、遠隔の音と操作が続くことを実機で確かめる"
+area = "UI"
+phase = "later"
+source = "2026-12-26 の持ち主の依頼（ロックに対応し、実機の確認は別に行う）"
+after = ["UI-391"]
+done_when = "Windows のホストの画面をロックして 10 分、手元で音が途切れず、ミュートとフェーダーが効く"
