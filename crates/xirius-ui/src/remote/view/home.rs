@@ -1084,6 +1084,10 @@ impl Studio {
 
     /// The card's field, while it takes the IME's text.
     pub(crate) fn remote_field(&self) -> Option<&Field> {
+        // The search or a value typed in the list of a plugin's knobs (PLG-080).
+        if let Some(f) = self.knobs_field() {
+            return Some(f);
+        }
         if !self.remote_shown() || !self.home_shown() || self.remote_src().pairing() {
             return None;
         }
@@ -1095,6 +1099,9 @@ impl Studio {
     }
 
     pub(crate) fn remote_field_mut(&mut self) -> Option<&mut Field> {
+        if self.knobs_field().is_some() {
+            return self.knobs_field_mut();
+        }
         self.remote_field()?;
         let card = self.remote_view.add.as_mut()?;
         card.error = None;
@@ -1103,6 +1110,9 @@ impl Studio {
 
     /// Where the card's text is drawn (the IME's window goes under it).
     pub(crate) fn remote_field_rect(&self, g: &Geometry) -> Option<Rect> {
+        if self.knobs_field().is_some() {
+            return self.knobs_field_rect(g);
+        }
         self.remote_field()?;
         let f = card_parts(g).field;
         Some(Rect::new(f.x + 10.0, f.y, f.w - 20.0, f.h))

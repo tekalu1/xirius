@@ -54,6 +54,10 @@ impl Studio {
         // A press past the dialogs, the settings and the palette takes the keys from what had
         // them.
         self.press_keys(g, x, y);
+        // The list of a plugin's knobs floats over everything but a menu (PLG-080).
+        if self.knobs_down(g, x, y, clicks, mods) {
+            return PressOut::NOTIFY;
+        }
         // The windows that float over the screen take a press before what is under them.
         if self.popup.is_none()
             && (self.value_press(g, x, y, clicks, mods)

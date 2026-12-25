@@ -169,7 +169,7 @@ pub fn of_hit(hit: Hit) -> Option<(&'static str, &'static str)> {
             match spot {
                 R::Tag => ("bar.remote", "remote.menu"),
                 R::MenuCut => ("bar.remote.cut", "remote.disconnect"),
-                R::Menu | R::MenuLatency | R::Away => return None,
+                R::Menu | R::MenuLatency | R::Away | R::Knobs(_) => return None,
                 R::Button(B::Cut) => ("remote.card.cut", "remote.disconnect"),
                 R::Button(B::Again) => ("remote.card.again", "remote.connect"),
                 R::Button(B::Take) => ("remote.card.take", "remote.take"),

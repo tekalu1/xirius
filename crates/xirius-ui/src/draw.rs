@@ -658,6 +658,8 @@ pub fn paint_overlay(pen: &mut Pen, studio: &Studio, g: &Geometry) {
     crate::name_drag::paint(pen, studio, g);
     crate::insert_drag::paint(pen, studio, g);
     crate::fx_preset::paint(pen, studio);
+    // The list of a plugin's knobs, over the song and under the menus (PLG-080).
+    crate::remote::knobs::view::paint(pen, studio, g);
     crate::hover_tip::paint(pen, studio, g);
     crate::gain_tip::paint(pen, studio, g);
     crate::head_fader::paint(pen, studio, g);

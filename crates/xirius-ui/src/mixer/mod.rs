@@ -1951,6 +1951,10 @@ impl Studio {
             self.show_instrument_from(t, id, foreground_from);
             return true;
         }
+        // A plugin of another PC's song: the list of its knobs, in place of its window (PLG-080).
+        if self.far_knobs_open(t, id) {
+            return true;
+        }
         let title = format!("{} · {}", plugin.name, track.shown_name());
         self.supersede_pending_views(id, plugin.kind);
         match self.open_vst3_window(plugin, title, foreground_from) {

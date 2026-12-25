@@ -60,6 +60,8 @@ pub enum Spot {
     /// Anywhere else while a card covers the screen, or the menu is open: a press there does
     /// nothing (it closes the menu).
     Away,
+    /// A part of the list of a plugin's knobs (PLG-080).
+    Knobs(crate::remote::knobs::view::Part),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -358,6 +360,12 @@ impl Studio {
                 return Some(Hit::Remote(Spot::Away));
             }
         }
+        // The list of a plugin's knobs floats over the song (PLG-080).
+        if !self.remote_view.menu
+            && let Some(part) = self.knobs_hit(g, x, y)
+        {
+            return Some(Hit::Remote(Spot::Knobs(part)));
+        }
         let l = self.bar_layout(g.size.0);
         let tag = tag(self, &l)?;
         if self.remote_view.menu {
@@ -400,7 +408,7 @@ impl Studio {
                     .find(|(s, _)| *s == spot)
                     .map(|(_, r)| r)
             }
-            Spot::Away => None,
+            Spot::Away | Spot::Knobs(_) => None,
         }
     }
 
@@ -417,6 +425,8 @@ impl Studio {
             Spot::MenuCut => self.remote_cut(),
             Spot::Away => self.remote_view.menu = false,
             Spot::Button(b) => self.remote_card_button(b),
+            // A press by the pointer went to the list before; this one is a screen reader's.
+            Spot::Knobs(part) => self.knobs_press(g, part, 0.0, 0.0, 1),
         }
         true
     }
@@ -756,6 +766,8 @@ pub fn marks(s: &Studio, g: &Geometry) -> Vec<crate::a11y::Mark> {
         out.push(dialog);
         return out;
     }
+    // The list of a plugin's knobs (PLG-080).
+    out.extend(crate::remote::knobs::view::marks(s, g));
     let Some(tag) = tag(s, &s.bar_layout(g.size.0)) else {
         return out;
     };

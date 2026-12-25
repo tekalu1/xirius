@@ -21,6 +21,7 @@ use wire::Wire as _;
 pub(crate) mod awake;
 pub(crate) mod far;
 pub(crate) mod host;
+pub(crate) mod knobs;
 pub(crate) mod link;
 pub(crate) mod more;
 pub(crate) mod near;

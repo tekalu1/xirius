@@ -108,6 +108,12 @@ pub(crate) struct Operated {
 }
 
 impl Operated {
+    /// The host's own changes told so far: what an edit sent as it stands names as seen.
+    #[cfg(test)]
+    pub(crate) fn foreign(&self) -> u64 {
+        self.foreign
+    }
+
     pub(crate) fn take_out(&mut self) -> Vec<Outgoing> {
         std::mem::take(&mut self.out)
     }
@@ -494,6 +500,7 @@ impl Studio {
         let mark = registry.get(&name).and_then(|d| d.remote());
         let opts = RunOptions::human().filled();
         let mut args = args;
+        self.served_knobs_clamp(&name, &mut args);
         if name == "project.save" && self.song.dir().is_none() {
             // Never saved: no window opens here, where nobody may be. It goes where the window
             // would start, under its name, numbered when that is taken.

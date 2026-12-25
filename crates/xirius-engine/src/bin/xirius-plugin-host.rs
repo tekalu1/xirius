@@ -55,6 +55,8 @@ use xirius_vst3::{Control, Editor, Module, Note, ParamChange, Plugin, PluginStat
 
 #[path = "plugin_host/formats.rs"]
 mod formats;
+#[path = "plugin_host/params.rs"]
+mod params;
 
 use formats::{Audio, Loaded};
 
@@ -575,6 +577,7 @@ impl Host {
             | ToHost::SetEditorBar { slot, .. }
             | ToHost::SetCaption { slot, .. }
             | ToHost::CaptureState { slot, .. }
+            | ToHost::ReadParams { slot, .. }
             | ToHost::SimulateEdit { slot, .. }
             | ToHost::Fault { slot, .. } => *slot,
         };
@@ -792,6 +795,22 @@ impl Host {
                         values: Vec::new(),
                     });
                 }
+            }
+            ToHost::ReadParams {
+                slot,
+                request,
+                asks,
+            } => {
+                // Here, on the thread every call into the plugin is made from (PLG-080).
+                let result = match self.instances.get(&slot) {
+                    Some(inst) => inst.plugin.answer(&asks),
+                    None => Err("プラグインが開かれていません".into()),
+                };
+                self.send(&FromHost::ParamsRead {
+                    slot,
+                    request,
+                    result,
+                });
             }
             ToHost::SimulateEdit { slot, id, values } => {
                 if let Some(inst) = self.instances.get(&slot) {

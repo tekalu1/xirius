@@ -236,6 +236,11 @@ impl Screen {
         }
         let g = geometry(&studio, window);
         let (x, y) = in_body(ev.position);
+        // A knob of the list of a plugin's knobs held (PLG-080).
+        if ev.pressed_button.is_some() && studio.knobs_moved(&g, x, y, mods(ev.modifiers)) {
+            cx.notify();
+            return;
+        }
         // What covers the body takes the move below, before the press flow: the pointer's
         // place and shape still follow it.
         if (studio.saving.is_some()
@@ -523,6 +528,11 @@ impl Screen {
             cx.notify();
             return;
         }
+        // The list of a plugin's knobs (PLG-080): its fields and the knob that has the keys.
+        if studio.knobs_key(&k.key, m) {
+            cx.notify();
+            return;
+        }
         // A field of text takes its editing keys first (Ctrl+A/Z/Y/C/X/V and the selecting keys).
         if text_key_with_clipboard(&mut studio, &k.key, m, cx) {
             cx.notify();
@@ -617,6 +627,12 @@ impl Screen {
             }
             s.pointer_held = false;
             s.text_drag = false;
+            // A knob of the list of a plugin's knobs let go: its value goes in (PLG-080).
+            if s.knobs_up() {
+                drop(s);
+                cx.notify();
+                return;
+            }
         }
         if consumed {
             return;

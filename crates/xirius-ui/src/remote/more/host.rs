@@ -51,6 +51,8 @@ pub(crate) struct Served {
     /// The loudest levels since the last meters went.
     levels: BTreeMap<Strip, MeterReading>,
     meters_at: Option<Instant>,
+    /// The list of a plugin's knobs the other PC shows (PLG-080).
+    pub(crate) knobs: crate::remote::knobs::host::Serving,
 }
 
 impl Served {
@@ -99,6 +101,7 @@ impl Studio {
                 // The list is read now if it was not.
                 let _ = self.plugin_catalog();
             }
+            Ask::Knobs(ask) => self.served_knobs_ask(op, ask),
         }
     }
 
@@ -212,6 +215,7 @@ impl Studio {
             op.tell(Outgoing::Op(ToNear::More(Told::Plugins { plugins })));
         }
         self.served_meters(op, now);
+        self.served_knobs_step(op, now);
     }
 
     /// While the song plays, the loudest levels since the last ones, stamped with where the
@@ -246,6 +250,7 @@ impl Studio {
 
     /// The other device stopped operating this one: peaks still being made are not wanted.
     pub(crate) fn served_end(&mut self) {
+        self.served_knobs_forget();
         for (_, request) in std::mem::take(&mut self.remote.served).peaks {
             peaks::discard(&request);
         }
@@ -257,6 +262,8 @@ impl Studio {
         name: &str,
         args: &Map<String, Value>,
     ) -> Result<(), CmdError> {
+        // A value of an external plugin's knob (PLG-080).
+        self.served_knobs_check(name, args)?;
         let name = self.song.registry().canonical(name).to_string();
         if !ADDS_PLUGIN.contains(&name.as_str()) {
             return Ok(());

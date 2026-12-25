@@ -43,6 +43,12 @@ pub const SHOTS: &[Shot] = shots![
     "3-17-edit-back" => 15,
     "3-18-edit-lost" => 16,
     "3-19-edit-taken" => 17,
+    "4-21-pw-list" => 36,
+    "4-22-pw-search" => 37,
+    "4-23-pw-nohit" => 38,
+    "4-24-pw-load" => 39,
+    "4-25-pw-none" => 40,
+    "4-26-pw-cut" => 41,
     "5-27-set-off" => 18,
     "5-28-set-on" => 19,
     "5-29-set-code" => 20,
@@ -258,6 +264,381 @@ fn far_plugins(s: &mut Studio) {
     s.far_told(Told::Plugins { plugins }, Instant::now());
 }
 
+/// The knobs of a made-up synth, as the studio PC tells them: each knob, its value, the
+/// plugin's text for it and, for one of named choices, their names.
+fn synth() -> Vec<(xirius_remote::knobs::Knob, f64, String, Option<Vec<String>>)> {
+    type Text = fn(f64) -> String;
+    fn pct(v: f64) -> String {
+        format!("{} %", (v * 100.0).round())
+    }
+    fn signed(v: f64, a: f64, unit: &str) -> String {
+        let n = ((v * 2.0 - 1.0) * a).round() as i64;
+        format!("{}{n}{unit}", if n > 0 { "+" } else { "" })
+    }
+    fn st(v: f64) -> String {
+        signed(v, 24.0, " st")
+    }
+    fn ct(v: f64) -> String {
+        signed(v, 100.0, " ct")
+    }
+    fn pan(v: f64) -> String {
+        signed(v, 100.0, "")
+    }
+    fn amount(v: f64) -> String {
+        signed(v, 100.0, " %")
+    }
+    fn hz(v: f64) -> String {
+        let f = 20.0 * 1000f64.powf(v);
+        if f < 1000.0 {
+            format!("{} Hz", f.round())
+        } else {
+            format!("{:.1} kHz", f / 1000.0)
+        }
+    }
+    fn ms(v: f64) -> String {
+        let t = v.powi(3) * 10_000.0;
+        if t < 1000.0 {
+            format!("{} ms", t.round())
+        } else {
+            format!("{:.2} s", t / 1000.0)
+        }
+    }
+    fn db(v: f64) -> String {
+        if v <= 0.0 {
+            "-∞ dB".into()
+        } else {
+            format!("{:.1} dB", (v * 2.0 - 1.0) * 24.0)
+        }
+    }
+    fn degrees(v: f64) -> String {
+        format!("{}°", (v * 360.0).round())
+    }
+    fn unison(v: f64) -> String {
+        format!("{}", 1.0 + (v * 15.0).round())
+    }
+    fn rate(v: f64) -> String {
+        format!("{:.2} Hz", 0.05 * 400f64.powf(v))
+    }
+    type Row = (xirius_remote::knobs::Knob, f64, String, Option<Vec<String>>);
+    fn push(out: &mut Vec<Row>, name: String, steps: u32, list: bool, at: (f64, f64)) -> &mut Row {
+        out.push((
+            xirius_remote::knobs::Knob {
+                id: 0,
+                name,
+                unit: String::new(),
+                steps,
+                list,
+                default: at.1,
+                read_only: false,
+            },
+            at.0,
+            String::new(),
+            None,
+        ));
+        out.last_mut().unwrap()
+    }
+    /// A knob that glides, its text by `f`, turning from `from`.
+    fn k(out: &mut Vec<Row>, name: String, v: f64, f: Text, from: f64) {
+        push(out, name, 0, false, (v, from)).2 = f(v);
+    }
+    /// A switch.
+    fn t(out: &mut Vec<Row>, name: String, on: bool) {
+        let v = if on { 1.0 } else { 0.0 };
+        push(out, name, 1, false, (v, 0.0)).2 = if on { "On" } else { "Off" }.into();
+    }
+    /// One of `names`.
+    fn c(out: &mut Vec<Row>, name: String, at: usize, names: &[&str]) {
+        let steps = names.len() as u32 - 1;
+        let row = push(out, name, steps, true, (at as f64 / f64::from(steps), 0.0));
+        row.2 = names[at].to_string();
+        row.3 = Some(names.iter().map(|s| s.to_string()).collect());
+    }
+    let mut out = Vec::new();
+    let waves = ["Sine", "Triangle", "Saw", "Square", "Noise"];
+    let curves = ["Linear", "Exp", "S-Curve"];
+    for i in 1..=3 {
+        let p = format!("Osc {i} ");
+        t(&mut out, format!("{p}On"), i < 3);
+        c(
+            &mut out,
+            format!("{p}Wave"),
+            if i == 1 { 2 } else { 3 },
+            &waves,
+        );
+        k(
+            &mut out,
+            format!("{p}Pitch"),
+            if i == 2 { 0.75 } else { 0.5 },
+            st,
+            0.5,
+        );
+        k(
+            &mut out,
+            format!("{p}Fine"),
+            if i == 2 { 0.56 } else { 0.5 },
+            ct,
+            0.5,
+        );
+        k(
+            &mut out,
+            format!("{p}Level"),
+            0.8 - 0.1 * f64::from(i),
+            pct,
+            0.0,
+        );
+        k(&mut out, format!("{p}Pan"), 0.5, pan, 0.5);
+        k(&mut out, format!("{p}Phase"), 0.0, degrees, 0.0);
+        k(&mut out, format!("{p}Unison"), 0.3, unison, 0.0);
+        k(&mut out, format!("{p}Detune"), 0.22, pct, 0.0);
+        k(&mut out, format!("{p}Width"), 0.6, pct, 0.0);
+    }
+    for i in 1..=2 {
+        let p = format!("Filter {i} ");
+        t(&mut out, format!("{p}On"), i == 1);
+        c(
+            &mut out,
+            format!("{p}Type"),
+            0,
+            &["Low Pass", "Band Pass", "High Pass", "Notch"],
+        );
+        k(
+            &mut out,
+            format!("{p}Cutoff"),
+            if i == 1 { 0.62 } else { 0.4 },
+            hz,
+            0.0,
+        );
+        k(&mut out, format!("{p}Resonance"), 0.18, pct, 0.0);
+        k(&mut out, format!("{p}Drive"), 0.1, pct, 0.0);
+        k(&mut out, format!("{p}Key Track"), 0.5, pct, 0.0);
+        k(&mut out, format!("{p}Env Amount"), 0.68, amount, 0.5);
+        k(&mut out, format!("{p}Mix"), 1.0, pct, 0.0);
+    }
+    for i in 1..=4 {
+        let p = format!("Env {i} ");
+        k(&mut out, format!("{p}Attack"), 0.12, ms, 0.0);
+        k(&mut out, format!("{p}Hold"), 0.0, ms, 0.0);
+        k(&mut out, format!("{p}Decay"), 0.42, ms, 0.0);
+        k(&mut out, format!("{p}Sustain"), 0.7, pct, 0.0);
+        k(&mut out, format!("{p}Release"), 0.38, ms, 0.0);
+        c(&mut out, format!("{p}Attack Curve"), 0, &curves);
+        c(&mut out, format!("{p}Decay Curve"), 1, &curves);
+        c(&mut out, format!("{p}Release Curve"), 1, &curves);
+    }
+    for i in 1..=6 {
+        let p = format!("LFO {i} ");
+        c(&mut out, format!("{p}Wave"), 0, &waves);
+        k(&mut out, format!("{p}Rate"), 0.3, rate, 0.0);
+        t(&mut out, format!("{p}Sync"), i % 2 == 0);
+        k(
+            &mut out,
+            format!("{p}Depth"),
+            if i == 1 { 0.35 } else { 0.0 },
+            pct,
+            0.0,
+        );
+        k(&mut out, format!("{p}Phase"), 0.0, degrees, 0.0);
+        k(&mut out, format!("{p}Fade In"), 0.0, ms, 0.0);
+        k(&mut out, format!("{p}Smooth"), 0.1, pct, 0.0);
+    }
+    for i in 1..=16 {
+        let v = if i < 4 { 0.5 + 0.1 * f64::from(i) } else { 0.5 };
+        k(&mut out, format!("Mod {i} Amount"), v, amount, 0.5);
+        c(&mut out, format!("Mod {i} Curve"), 0, &curves);
+    }
+    for (name, on, knobs) in [
+        (
+            "Chorus",
+            true,
+            &[
+                ("Rate", 0.25, rate as Text, 0.0),
+                ("Depth", 0.4, pct, 0.0),
+                ("Mix", 0.3, pct, 0.0),
+            ][..],
+        ),
+        (
+            "Delay",
+            false,
+            &[
+                ("Time", 0.45, ms as Text, 0.0),
+                ("Feedback", 0.35, pct, 0.0),
+                ("Mix", 0.2, pct, 0.0),
+            ][..],
+        ),
+        (
+            "Reverb",
+            true,
+            &[
+                ("Size", 0.55, pct as Text, 0.0),
+                ("Decay", 0.6, ms, 0.0),
+                ("Damping", 0.4, pct, 0.0),
+                ("Pre-Delay", 0.14, ms, 0.0),
+                ("Mix", 0.24, pct, 0.0),
+            ][..],
+        ),
+        (
+            "EQ",
+            true,
+            &[
+                ("Low Gain", 0.5, db as Text, 0.5),
+                ("Mid Gain", 0.46, db, 0.5),
+                ("Mid Freq", 0.52, hz, 0.0),
+                ("High Gain", 0.56, db, 0.5),
+            ][..],
+        ),
+        (
+            "Comp",
+            false,
+            &[
+                ("Threshold", 0.4, db as Text, 0.0),
+                (
+                    "Ratio",
+                    0.3,
+                    (|v: f64| format!("{:.1} : 1", 1.0 + v * 19.0)) as Text,
+                    0.0,
+                ),
+                ("Attack", 0.1, ms, 0.0),
+                ("Release", 0.3, ms, 0.0),
+                ("Gain", 0.5, db, 0.5),
+            ][..],
+        ),
+    ] {
+        t(&mut out, format!("{name} On"), on);
+        for (i, (n, v, f, from)) in knobs.iter().enumerate() {
+            k(&mut out, format!("{name} {n}"), *v, *f, *from);
+            // The delay's sync sits after its feedback, as the plugin lists it.
+            if name == "Delay" && i == 1 {
+                t(&mut out, "Delay Sync".into(), true);
+            }
+        }
+    }
+    for i in 1..=8 {
+        k(&mut out, format!("Macro {i}"), 0.0, pct, 0.0);
+    }
+    k(&mut out, "Volume".into(), 0.72, pct, 0.0);
+    k(&mut out, "Pan".into(), 0.5, pan, 0.5);
+    k(&mut out, "Tune".into(), 0.5, ct, 0.5);
+    k(&mut out, "Transpose".into(), 0.5, st, 0.5);
+    k(
+        &mut out,
+        "Voices".into(),
+        0.5,
+        |v| format!("{}", 1.0 + (v * 31.0).round()),
+        0.0,
+    );
+    k(&mut out, "Glide Time".into(), 0.1, ms, 0.0);
+    c(&mut out, "Glide Curve".into(), 0, &curves);
+    k(
+        &mut out,
+        "Bend Up".into(),
+        0.1,
+        |v| format!("{} st", (v * 24.0).round()),
+        0.0,
+    );
+    k(
+        &mut out,
+        "Bend Down".into(),
+        0.1,
+        |v| format!("{} st", (v * 24.0).round()),
+        0.0,
+    );
+    c(&mut out, "Velocity Curve".into(), 0, &curves);
+    k(&mut out, "Spread".into(), 0.4, pct, 0.0);
+    c(&mut out, "Quality".into(), 1, &["標準", "高い", "最高"]);
+    t(&mut out, "Limiter On".into(), true);
+    k(&mut out, "Gain".into(), 0.5, db, 0.5);
+    // Numbered in the order listed, as a plugin's ids are.
+    for (n, row) in out.iter_mut().enumerate() {
+        row.0.id = n as u32 + 1;
+    }
+    out
+}
+
+/// What the list of [`far_knobs`] shows.
+#[derive(Clone, Copy, PartialEq)]
+enum Knobs {
+    Listed,
+    Loading,
+    None,
+}
+
+/// A song of the studio PC, its synth (a made-up plugin) opened from here: its list of knobs in
+/// place of its window, as the studio PC tells it.
+fn far_knobs(s: &mut Studio, g: &Geometry, shown: Knobs) {
+    use xirius_remote::knobs::{self, Told, Value};
+    editing(s, g);
+    let keys = s
+        .project()
+        .tracks
+        .values()
+        .find(|t| t.name == "Keys")
+        .map(|t| t.id)
+        .expect("the sample has its keys");
+    let _ = s.run_command(
+        "plugin.add",
+        serde_json::json!({
+            "track": keys.to_string(), "name": "Synth", "kind": "instrument",
+            "format": "vst3", "uid": "9B200201"
+        }),
+    );
+    let id = s.project().tracks[&keys]
+        .inserts
+        .iter()
+        .find(|x| x.name == "Synth")
+        .map(|x| x.id)
+        .expect("the synth was added");
+    s.song.show_remote(Instant::now());
+    s.far_settle();
+    assert!(s.far_knobs_open(keys, id));
+    let plugin = id.to_string();
+    match shown {
+        Knobs::Loading => {}
+        Knobs::None => s.far_knobs_told(Told::List {
+            plugin,
+            part: 0,
+            parts: 1,
+            knobs: Vec::new(),
+        }),
+        Knobs::Listed => {
+            let rows = synth();
+            let list: Vec<_> = rows.iter().map(|r| r.0.clone()).collect();
+            for part in knobs::parts(&plugin, &list) {
+                s.far_knobs_told(part);
+            }
+            s.far_knobs_told(Told::Values {
+                plugin: plugin.clone(),
+                values: rows
+                    .iter()
+                    .map(|(k, v, text, _)| Value {
+                        id: k.id,
+                        value: *v,
+                        text: Some(text.clone()),
+                    })
+                    .collect(),
+            });
+            for (k, _, _, names) in rows {
+                if let Some(names) = names {
+                    s.far_knobs_told(Told::Choices {
+                        plugin: plugin.clone(),
+                        id: k.id,
+                        names,
+                    });
+                }
+            }
+        }
+    }
+}
+
+/// The search of the list of [`far_knobs`], typed.
+fn knobs_search(s: &mut Studio, query: &str) {
+    if let Some(k) = s.remote.far.knobs.as_mut() {
+        k.search =
+            crate::settings::field::Field::new(crate::settings::FieldId::Search, query.into());
+        k.focus = crate::remote::knobs::Focus::Search;
+        k.refind();
+    }
+}
+
 /// Why remote control could not start, as the link says it.
 const FAILED: &str = "ほかの Xirius が遠隔の接続を使っています";
 
@@ -467,6 +848,26 @@ fn play(s: &mut Studio, g: &Geometry, n: u8) {
             settle(s, g);
             s.press(g, Hit::Remote(super::bar::Spot::Tag));
         }
+        // A plugin of the studio PC's song: its knobs in place of its window. 200 of them, a
+        // search, a search that finds none, loading, none at all, the link cut.
+        36 => far_knobs(s, g, Knobs::Listed),
+        37 => {
+            far_knobs(s, g, Knobs::Listed);
+            knobs_search(s, "filter cut");
+        }
+        38 => {
+            far_knobs(s, g, Knobs::Listed);
+            knobs_search(s, "shimmer");
+        }
+        39 => far_knobs(s, g, Knobs::Loading),
+        40 => far_knobs(s, g, Knobs::None),
+        // Cut a moment ago: the list's own veil; the song's card comes after a second.
+        41 => {
+            far_knobs(s, g, Knobs::Listed);
+            on(s).linked(stage::sample_id(0), LinkState::Reconnecting { attempt: 1 });
+            settle(s, g);
+            s.remote_view.lost_since = Some(Instant::now() + Duration::from_secs(60));
+        }
         _ => {}
     }
     // The pictures hold still: no tip from where the pointer was.
@@ -598,5 +999,43 @@ mod tests {
         assert!(s.remote_view.menu);
         let tag = super::super::bar::tag(&s, &s.bar_layout(g.size.0)).unwrap();
         assert_eq!(tag.latency().as_deref(), Some("38 ms"));
+        // The list of a plugin's knobs, as the mock draws it.
+        use crate::remote::knobs::{Kind, Phase};
+        fn knobs(s: &Studio) -> &crate::remote::knobs::Panel {
+            s.remote.far.knobs.as_ref().unwrap()
+        }
+        play(&mut s, &g, 36);
+        assert_eq!(knobs(&s).rows.len(), 200);
+        assert_eq!(knobs(&s).phase, Phase::Ready);
+        let first: Vec<(&str, Kind)> = knobs(&s).rows[..3]
+            .iter()
+            .map(|r| (r.knob.name.as_str(), r.kind()))
+            .collect();
+        assert_eq!(
+            first,
+            [
+                ("Osc 1 On", Kind::Switch),
+                ("Osc 1 Wave", Kind::Choice),
+                ("Osc 1 Pitch", Kind::Glide)
+            ]
+        );
+        assert!(s.knobs_layout(&g).is_some());
+        assert!(s.remote_card().is_none());
+        play(&mut s, &g, 37);
+        assert!(!knobs(&s).hits.is_empty());
+        assert!(knobs(&s).hits.len() < 200);
+        play(&mut s, &g, 38);
+        assert!(knobs(&s).hits.is_empty());
+        play(&mut s, &g, 39);
+        assert!(knobs(&s).loading());
+        play(&mut s, &g, 40);
+        assert!(knobs(&s).rows.is_empty() && knobs(&s).phase == Phase::Ready);
+        play(&mut s, &g, 41);
+        assert!(s.remote_card().is_none(), "the song's card comes later");
+        assert_eq!(
+            s.knobs_hit(&g, 640.0, 400.0),
+            Some(crate::remote::knobs::view::Part::Body),
+            "the veil takes the press"
+        );
     }
 }

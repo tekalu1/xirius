@@ -106,6 +106,9 @@ pub(crate) struct Far {
     applied: bool,
     /// Clips whose peaks were asked for, counted each time.
     peaks_asked: usize,
+    /// The list of a plugin's knobs, while it shows (PLG-080), and what it asks next.
+    pub(crate) knobs: Option<crate::remote::knobs::Panel>,
+    pub(crate) knobs_asks: Vec<xirius_remote::knobs::Ask>,
 }
 
 impl Far {
@@ -478,6 +481,7 @@ impl Studio {
                 self.remote.far.plugins = Some(Arc::new(catalog_of(plugins)));
                 self.far_settle();
             }
+            Told::Knobs(told) => self.far_knobs_told(told),
         }
     }
 
@@ -531,6 +535,10 @@ impl Studio {
             far.plugins_asked = Some(now);
             far.out.push(Ask::Plugins);
         }
+        let mut knobs = Vec::new();
+        self.far_knobs_send(&mut knobs, now);
+        let far = &mut self.remote.far;
+        far.out.extend(knobs);
         for ask in far.out.drain(..) {
             out.push(Frame::Op(proto::encode(&ToHost::More(ask))));
         }

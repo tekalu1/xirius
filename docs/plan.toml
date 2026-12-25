@@ -9495,9 +9495,26 @@ id = "PLG-080"
 title = "遠隔では、他社のプラグインを窓の代わりにつまみの一覧で操作する"
 area = "PLG"
 phase = "v1.1"
-source = "2026-12-25 の持ち主の依頼（離れた自分の PC からの操作）。設計は remote-host/design.md § 1-2・§ 6"
+source = "2026-12-25 の持ち主の依頼（離れた自分の PC からの操作）。画面は 2026-12-26 に承認されたモックの 4-21〜4-26"
 after = ["UI-391"]
 done_when = "ホストで開いた VST3 と CLAP のつまみを名前で探して値を変えられ、音と曲に入り、1 手で取り消せる。段のあるつまみは段で動く"
+status = "done"
+tests = [
+    "xirius-ui remote::knobs::tests::a_clap_plugin_s_knobs_show_with_its_text_and_turn_on_the_host_in_one_step",
+    "xirius-ui remote::knobs::tests::a_vst3_plugin_s_knobs_show_as_numbers_and_a_crash_says_why",
+    "xirius-ui remote::knobs::tests::the_list_comes_in_parts_is_searched_and_only_the_rows_that_show_are_watched",
+    "xirius-ui remote::knobs::tests::switches_choices_and_steps_move_as_their_knobs_do",
+    "xirius-ui remote::knobs::tests::the_host_takes_an_edit_of_a_value_only_as_a_number_of_a_knob_it_knows",
+    "xirius-ui remote::knobs::tests::a_plugin_the_host_has_not_says_why_and_a_built_in_one_opens_its_own_window",
+    "xirius-ui remote::knobs::tests::with_remote_control_off_no_list_opens_and_nothing_changes",
+    "xirius-ui remote::view::shots::tests::each_stage_shows_its_part",
+    "xirius-engine wire::params::tests::parameter_reads_survive_the_trip",
+    "xirius-engine wire::params::tests::too_many_or_broken_questions_are_refused",
+    "xirius-engine server::params::tests::reads_are_answered_once_and_bounded",
+    "xirius-remote knobs::tests::knob_asks_and_answers_come_back_as_they_went",
+    "xirius-remote knobs::tests::a_long_list_goes_in_parts",
+    "xirius-remote knobs::tests::broken_knob_asks_are_refused",
+]
 
 [[item]]
 id = "LIC-044"

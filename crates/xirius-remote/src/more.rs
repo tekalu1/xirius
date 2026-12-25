@@ -33,6 +33,8 @@ pub enum Ask {
     },
     /// The plugins the host has, answered with [`Told::Plugins`].
     Plugins,
+    /// A list of a plugin's knobs (PLG-080).
+    Knobs(crate::knobs::Ask),
 }
 
 /// Host to near.
@@ -48,6 +50,8 @@ pub enum Told {
     },
     /// The plugins the host has.
     Plugins { plugins: Vec<Plugin> },
+    /// A list of a plugin's knobs (PLG-080).
+    Knobs(crate::knobs::Told),
 }
 
 /// A plugin of the host: what the list shows and the id it is added by, never where it is.

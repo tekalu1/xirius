@@ -115,6 +115,7 @@ impl Hit {
                 match spot {
                     Spot::Menu | Spot::MenuLatency | Spot::Away => Want::Plain,
                     Spot::Tag | Spot::MenuCut | Spot::Button(_) => Want::Press,
+                    Spot::Knobs(part) => part.want(),
                 }
             }
             Hit::Rec(part) => part.want(),
