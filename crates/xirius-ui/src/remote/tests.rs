@@ -869,6 +869,112 @@ fn what_a_window_runs_on_a_worker_is_sent_and_what_is_this_pc_s_own_is_refused()
     assert!(track_named(&p.near, "By the AI").is_none());
 }
 
+/// The AI asks this PC while it shows the host's song in a window (UI-391): a look at the song
+/// is answered from the copy here, a look that needs this PC's player or files and an edit are
+/// refused saying why, and nothing stops the window.
+#[test]
+fn the_ais_looks_at_the_hosts_song_are_answered_here_and_the_rest_refused() {
+    use xirius_core::command::Handler;
+    let mut p = Pair::new();
+    p.near.bind_window_io();
+    assert!(p.near.transport.is_windowed());
+    let ask = |s: &mut Studio, name: &str| {
+        let (job, answer) = xirius_mcp::Job::new(
+            name,
+            serde_json::Map::new(),
+            xirius_core::session::RunOptions::human(),
+        );
+        s.ai_job(job);
+        answer
+            .recv_timeout(Duration::from_secs(10))
+            .expect("answered")
+    };
+    let here = ask(&mut p.near, "track.list").expect("a look at the song is answered");
+    let names = |v: &serde_json::Value| v.to_string();
+    let mut host = p.host.song.run("track.list", json!({})).unwrap();
+    assert_eq!(
+        names(&here.data),
+        names(&host),
+        "the copy is the host's song"
+    );
+    ask(&mut p.near, "project.get").expect("a look at the song is answered");
+    // A look that asks this PC's player or files has nothing of the host's song to say.
+    let registry = p.near.song.registry();
+    let elsewhere = crate::ai::LOOKS_ONLY
+        .iter()
+        .copied()
+        .find(|name| {
+            registry
+                .get(name)
+                .is_some_and(|d| !matches!(d.handler, Handler::Read(_)))
+        })
+        .expect("a look the session itself runs");
+    let refused = ask(&mut p.near, elsewhere).expect_err(elsewhere);
+    assert_eq!(refused.message, crate::ai::FAR_LOOK, "{elsewhere}");
+    let refused = ask(&mut p.near, "track.add.audio").expect_err("an edit");
+    assert_eq!(refused.message, crate::ai::FAR_EDIT);
+    assert!(p.near.saving.is_none());
+    assert!(p.near.toast.is_none(), "the screen is told nothing");
+    p.settle();
+    host = p.host.song.run("track.list", json!({})).unwrap();
+    assert_eq!(names(&here.data), names(&host), "nothing was changed");
+}
+
+/// The AI asks the host while another PC operates it (ARC-063), with a window and without: its
+/// looks are answered, and an edit is refused saying another PC operates the song, not that it
+/// is being saved.
+#[test]
+fn the_ais_looks_are_answered_on_a_host_another_pc_operates() {
+    let mut p = Pair::new();
+    assert!(p.host.remote.operated());
+    let before = p.host.project().content_hash();
+    for windowed in [false, true] {
+        if windowed {
+            p.host.bind_window_io();
+        }
+        let ask = |s: &mut Studio, name: &str| {
+            let (job, answer) = xirius_mcp::Job::new(
+                name,
+                serde_json::Map::new(),
+                xirius_core::session::RunOptions::human(),
+            );
+            s.ai_job(job);
+            s.wait_for_save();
+            answer
+                .recv_timeout(Duration::from_secs(10))
+                .expect("answered")
+        };
+        for look in ["track.list", "project.get"] {
+            let r = ask(&mut p.host, look);
+            assert!(r.is_ok(), "{look} (window {windowed}): {:?}", r.err());
+        }
+        // The player's state is the session's to say (a test has no sound going out): it is
+        // not refused for the other PC.
+        if let Err(e) = ask(&mut p.host, "transport.status") {
+            assert!(
+                e.message != "保存中です" && e.message != crate::ai::OPERATED_EDIT,
+                "window {windowed}: {}",
+                e.message
+            );
+        }
+        let refused = ask(&mut p.host, "track.add.audio").expect_err("an edit");
+        assert_eq!(
+            refused.message,
+            crate::ai::OPERATED_EDIT,
+            "window {windowed}"
+        );
+    }
+    assert!(p.host.remote.operated(), "the other PC still operates it");
+    assert_eq!(p.host.project().content_hash(), before);
+    // The other PC's edits go on as before.
+    p.near
+        .song
+        .run("track.add.audio", json!({"name": "After"}))
+        .unwrap();
+    p.settle();
+    assert!(track_named(&p.host, "After").is_some());
+}
+
 #[test]
 fn a_plug_in_state_of_megabytes_holds_back_neither_the_edits_nor_the_sound_on_a_slow_link() {
     use xirius_session::output::OutputMode;
