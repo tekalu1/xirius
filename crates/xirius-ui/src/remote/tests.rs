@@ -853,7 +853,9 @@ fn what_a_window_runs_on_a_worker_is_sent_and_what_is_this_pc_s_own_is_refused()
         said(&p.near)
     );
     p.near.toast = None;
-    assert!(!p.near.toggle_record());
+    // Refused at once: the screen is drawn again with why, and nothing records.
+    assert!(p.near.toggle_record());
+    assert!(p.near.transport.take.is_none());
     assert!(said(&p.near).contains("録音"), "{}", said(&p.near));
     let (job, answer) = xirius_mcp::Job::new(
         "track.add.audio",
@@ -918,6 +920,98 @@ fn the_ais_looks_at_the_hosts_song_are_answered_here_and_the_rest_refused() {
     p.settle();
     host = p.host.song.run("track.list", json!({})).unwrap();
     assert_eq!(names(&here.data), names(&host), "nothing was changed");
+}
+
+/// On another PC's song this PC records nothing: the record button and its key, and a track's
+/// arm from its head, the mixer, the palette or the key, say so at once (the screen is drawn
+/// again with it), and the arm stays off there. Taking an arm off goes through.
+#[test]
+fn record_and_a_tracks_arm_are_refused_at_once_on_another_pcs_song() {
+    use crate::mixer::MixerHit;
+    use crate::studio::Hit;
+    use crate::topbar::BarButton;
+    use xirius_core::id::TrackId;
+    let refused = format!("{}録音はできません", super::link::OPERATING);
+    for windowed in [false, true] {
+        let mut p = Pair::new();
+        if windowed {
+            p.near.bind_window_io();
+        }
+        p.near
+            .song
+            .run("track.add.audio", json!({"name": "Arm"}))
+            .unwrap();
+        p.settle();
+        let id: TrackId = track_named(&p.host, "Arm").unwrap().parse().unwrap();
+        let armed = |s: &Studio| s.project().tracks[&id].armed;
+        assert!(!armed(&p.host), "a new track is not armed");
+        let g = p.near.geometry(1440.0, 860.0);
+        p.near.select_row(Some(crate::tree::RowKind::Track(id)));
+        for way in ["button", "key", "head", "mixer", "binding", "command", "on"] {
+            p.near.toast = None;
+            let pressed = match way {
+                "button" => p.near.transport_press(BarButton::Record),
+                "key" => p.near.transport_key("r"),
+                "head" => p.near.press(&g, Hit::Arm(id)),
+                "mixer" => p.near.mixer_press(&g, MixerHit::Arm(id)),
+                // The palette and the arm's key, on the selected track.
+                "binding" => p.near.run_binding(&g, "track.arm"),
+                "command" => p
+                    .near
+                    .run_command("track.arm", json!({"ids": [id.to_string()]})),
+                _ => p
+                    .near
+                    .run_command("track.arm", json!({"ids": [id.to_string()], "on": true})),
+            };
+            assert!(
+                pressed,
+                "{windowed} {way}: the screen is drawn again at once"
+            );
+            assert_eq!(
+                p.near.toast.as_ref().map(|t| t.text.as_str()),
+                Some(refused.as_str()),
+                "{windowed} {way}"
+            );
+            assert!(p.near.transport.take.is_none(), "{windowed} {way}");
+            p.settle();
+            assert!(!armed(&p.near) && !armed(&p.host), "{windowed} {way}");
+        }
+        // An arm the host set is taken off from here.
+        p.host
+            .song
+            .run("track.arm", json!({"ids": [id.to_string()], "on": true}))
+            .unwrap();
+        p.settle();
+        assert!(armed(&p.near));
+        p.near.toast = None;
+        assert!(p.near.press(&g, Hit::Arm(id)));
+        p.settle();
+        assert!(p.near.toast.is_none(), "{windowed}");
+        assert!(
+            !armed(&p.near) && !armed(&p.host),
+            "{windowed}: taken off there"
+        );
+    }
+}
+
+/// What is refused on another PC's song, or said when its copy is taken again, calls it
+/// another PC's song, as everywhere else on the screen: not the host's.
+#[test]
+fn the_refusals_on_another_pcs_song_call_it_so() {
+    let mut p = Pair::new();
+    let refused = p
+        .near
+        .song
+        .run("file.rename", json!({"path": "a.wav", "to": "b.wav"}))
+        .expect_err("a file of this PC on the host's song");
+    for said in [
+        refused.as_str(),
+        super::more::near::NO_FILES,
+        super::link::STRAYED,
+    ] {
+        assert!(said.contains("ほかの PC の曲"), "{said}");
+        assert!(!said.contains("ホスト"), "{said}");
+    }
 }
 
 /// The AI asks the host while another PC operates it (ARC-063), with a window and without: its
