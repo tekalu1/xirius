@@ -614,6 +614,37 @@ fn the_ai_s_save_refused_by_its_permission_leaves_the_screen_s_save_alone() {
     assert_eq!(s.save_mark(), crate::keep::SaveMark::Failed);
 }
 
+/// The window's close pressed while the AI's save runs on the worker waits for it, and goes on
+/// once the save is refused (UI-282): the close asks whether to save, and is not lost.
+#[test]
+fn a_close_pressed_during_the_ai_s_refused_save_goes_on_to_ask_whether_to_save() {
+    use crate::context::key_more::WindowAsk;
+    let root = crate::shot::TestFolder::new("xirius-ui-review-");
+    let mut s = Studio::sample();
+    s.song.save_as(&root.path().join("song")).unwrap();
+    s.bind_window_io();
+    s.song
+        .run("track.add.audio", json!({"name": "Unsaved"}))
+        .unwrap();
+    s.after_edit();
+    let call = request(&mut s, "project.save", json!({}), RunOptions::ai("AI"));
+    assert!(s.saving.is_some(), "the AI's save runs on the worker");
+    if let Some(save) = &mut s.saving {
+        save.since = Instant::now() + Duration::from_secs(3600);
+    }
+    s.close_knock.set(true);
+    assert_eq!(s.take_window_ask(), Some(WindowAsk::Quit));
+    assert!(!s.request_close(), "the close waits for the save");
+    s.wait_for_save();
+    let refused = call.join().unwrap().expect_err("編集 does not save");
+    assert_eq!(refused.code, xirius_core::error::ErrorCode::Denied);
+    assert_eq!(s.window_ask, Some(WindowAsk::Quit), "the close goes on");
+    assert_eq!(s.take_window_ask(), Some(WindowAsk::Quit));
+    assert!(!s.request_close());
+    let ask = s.save_question().expect("変更を保存しますか");
+    assert!(!ask.new_song);
+}
+
 #[test]
 fn external_reads_and_automatic_adoption_preserve_held_pc_keys() {
     let (_root, mut s) = setup();

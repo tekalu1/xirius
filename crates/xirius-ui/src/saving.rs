@@ -1267,8 +1267,13 @@ impl Studio {
             }
             // The AI's save refused before anything was written (its permission, an answer
             // awaited, the song busy): the AI is told why, and the screen's save is as it was.
-            // A write tried and failed is said as for any save.
-            Err(error) if asked_by_ai && !tried_to_write(&error) => {}
+            // A write tried and failed is said as for any save. A close that waited for it goes
+            // on, as after a look (UI-282).
+            Err(error) if asked_by_ai && !tried_to_write(&error) => {
+                if save.close_when_done {
+                    self.window_ask = Some(crate::context::key_more::WindowAsk::Quit);
+                }
+            }
             Err(error) => {
                 self.save_failed(&error);
                 // UI-282: the close was stopped, so nothing is put in later.
