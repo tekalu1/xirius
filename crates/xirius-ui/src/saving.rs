@@ -1165,6 +1165,10 @@ impl Studio {
             mcp.job.answer(reply);
         }
         if look {
+            // A close that waited for the look goes on, as after any work (UI-282).
+            if save.close_when_done {
+                self.window_ask = Some(crate::context::key_more::WindowAsk::Quit);
+            }
             if let Some(error) = save.record_error {
                 self.error = Some(error);
             }

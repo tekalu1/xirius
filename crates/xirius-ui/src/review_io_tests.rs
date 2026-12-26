@@ -473,6 +473,55 @@ fn a_look_in_the_middle_of_a_drag_leaves_the_saved_mark_alone() {
     assert!(s.roll.drag.is_some(), "the drag goes on");
 }
 
+/// The window's close pressed while a look from outside runs on the worker beside a drag
+/// (MCP-009) waits for it, and goes on once it is done, answered or refused (UI-282): the look
+/// does not lose it.
+#[test]
+fn a_close_pressed_during_a_look_goes_on_once_the_look_is_done() {
+    use crate::context::key_more::WindowAsk;
+    use crate::tools::Mods;
+    for (name, raw) in [
+        ("track.list", json!({})),
+        ("plugin.param.list", json!({"id": "plg_999999"})),
+    ] {
+        let root = crate::shot::TestFolder::new("xirius-ui-review-");
+        let mut s = Studio::sample();
+        s.song.save_as(&root.path().join("song")).unwrap();
+        let g = s.geometry(1440.0, 820.0);
+        s.roll.center(&s.roll_ctx(&g).unwrap());
+        let ctx = s.roll_ctx(&g).unwrap();
+        let n = ctx.notes()[0];
+        let v = s.roll.view(&ctx);
+        let from = (
+            v.x(n.start) + v.px(n.length) / 2.0,
+            v.y(n.pitch) + v.row_h / 2.0,
+        );
+        let to = (from.0 + v.px(i64::from(ctx.project.ppq)), from.1);
+        s.bind_window_io();
+        let out = s.roll.down(&ctx, from.0, from.1, Mods::NONE, 1);
+        s.apply_roll(&g, out);
+        let out = s.roll.moved(&ctx, to.0, to.1, Mods::NONE);
+        s.apply_roll(&g, out);
+        assert!(s.roll.drag.is_some());
+        let call = request(&mut s, name, raw, RunOptions::human());
+        assert!(s.saving.is_some(), "{name}: the look runs on the worker");
+        if let Some(save) = &mut s.saving {
+            save.since = Instant::now() + Duration::from_secs(3600);
+        }
+        s.close_knock.set(true);
+        assert_eq!(s.take_window_ask(), Some(WindowAsk::Quit));
+        assert!(!s.close_now(), "{name}: the close waits for the look");
+        s.wait_for_save();
+        let answered = call.join().unwrap();
+        assert_eq!(answered.is_ok(), name == "track.list", "{name}");
+        assert_eq!(
+            s.window_ask,
+            Some(WindowAsk::Quit),
+            "{name}: the close goes on"
+        );
+    }
+}
+
 /// A look from outside answered on the worker while something else holds the song goes no
 /// further than the AI: answered or refused, it says neither that the song could not be saved
 /// nor that it was. Only a write says either (a refused look said 「保存できません」).
