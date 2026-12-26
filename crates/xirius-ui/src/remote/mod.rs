@@ -180,6 +180,9 @@ pub struct Remote {
     in_use: bool,
     /// This device operates another.
     pub(crate) near: Option<link::NearLink>,
+    /// The host that took its song back while this device operated it: the song stays shown
+    /// under its card, until this device takes it again or lets it go.
+    kept: Option<DeviceId>,
     /// 「ここで操作する」 was pressed: the next step ends the session.
     take_back: bool,
     /// When the song last moved on, from a frame or from the timer: they never both move it
@@ -714,6 +717,8 @@ impl crate::studio::Studio {
     /// dropped stays counted.
     pub(crate) fn near_linked(&mut self, wire: Box<dyn wire::Wire>, host: DeviceId) {
         let mut link = link::NearLink::new(wire, host);
+        // A song kept after it was taken back is the host's again: it comes whole below.
+        self.remote.kept = None;
         if let Some(old) = self.remote.near.take() {
             link.dropped = old.dropped;
         }
@@ -749,6 +754,15 @@ impl crate::studio::Studio {
         let came = self.poll_net(now);
         // An update while the versions differ: no session, drawn or not (ARC-066).
         let updated = came | self.update_serve(now) | self.update_follow(now);
+        // The song a host took back stays until its link goes (「切断」, another PC chosen).
+        if let Some(host) = self.remote.kept
+            && self.remote.near.is_none()
+            && self.remote.view.as_ref().is_none_or(|v| v.host != host)
+        {
+            self.remote.kept = None;
+            self.end_operating(host);
+            return true;
+        }
         if !self.remote.active() {
             return updated;
         }
@@ -801,7 +815,17 @@ impl crate::studio::Studio {
                 .is_none_or(|v| v.host != link.host || v.state.is_final());
             if ended {
                 link.wire.close(xirius_remote::CloseCode::Normal);
-                self.end_operating(link.host);
+                // Taken back by the host's own screen (or by another PC): the song's screen
+                // stays here, under the card that says so and offers to take it again.
+                let taken = self.remote.view.as_ref().is_some_and(|v| {
+                    v.host == link.host && view::Phase::of(&v.state) == view::Phase::Taken
+                });
+                if taken && self.song.shadow().is_some() {
+                    self.near_lost(&mut link);
+                    self.remote.kept = Some(link.host);
+                } else {
+                    self.end_operating(link.host);
+                }
                 return true;
             }
             for ask in std::mem::take(&mut link.asks) {

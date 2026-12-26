@@ -345,7 +345,7 @@ impl Studio {
         }
     }
 
-    fn near_lost(&mut self, link: &mut NearLink) {
+    pub(super) fn near_lost(&mut self, link: &mut NearLink) {
         // What was opening is not coming, and what the host asked is not waited for.
         link.opening = None;
         link.question = None;
