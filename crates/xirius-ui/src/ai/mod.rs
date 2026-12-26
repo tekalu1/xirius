@@ -557,10 +557,13 @@ impl Studio {
             return;
         }
         // A host's song: the AI's edits would change the copy here only.
-        if self.song.shadow().is_some() && !looks_only(&job.command) {
-            job.answer(Err(CmdError::conflict(
-                "ほかの PC の曲を操作している間は、AI からの編集は受けられません",
-            )));
+        // A look at it is answered from the copy here, whatever else holds the screen.
+        if self.song.shadow().is_some() {
+            if looks_only(&job.command) {
+                self.read_far_copy(job);
+            } else {
+                job.answer(Err(CmdError::conflict(FAR_EDIT)));
+            }
             return;
         }
         if self.input_blocked() || self.macro_run.is_some() {
@@ -629,6 +632,28 @@ impl Studio {
             &job.raw,
             &job.opts,
         );
+        job.answer(r);
+    }
+
+    /// Answers a look at another PC's song from the copy here (UI-391). Only a look the song
+    /// itself answers (`Handler::Read`) is: one the session runs asks this PC's player, files,
+    /// settings or history, which have nothing of the song shown, and is refused saying so. Nothing goes
+    /// to the worker: the copy stays where the host's changes land.
+    fn read_far_copy(&mut self, job: xirius_mcp::Job) {
+        let on_song = {
+            let registry = self.song.registry();
+            let name = registry.canonical(&job.command);
+            registry
+                .get(name)
+                .is_some_and(|d| matches!(d.handler, xirius_core::command::Handler::Read(_)))
+        };
+        if !on_song {
+            job.answer(Err(CmdError::conflict(FAR_LOOK)));
+            return;
+        }
+        let session = self.song.session_mut();
+        // design-lint: allow(ui-blocking-io) UI-391: a look at the copy of another PC's song in memory; it neither changes nor reads a file.
+        let r = session.run(&job.command, &job.raw, &job.opts);
         job.answer(r);
     }
 
@@ -733,6 +758,14 @@ impl Studio {
         }
     }
 }
+
+/// Why the AI's edit is refused while this PC shows another PC's song (UI-391): it would change
+/// the copy here only.
+pub(crate) const FAR_EDIT: &str = "ほかの PC の曲を操作している間は、AI からの編集は受けられません";
+/// Why a look is refused then: only one at the song's contents is answered from the copy here;
+/// the rest asks this PC's player, files, settings or history.
+pub(crate) const FAR_LOOK: &str =
+    "ほかの PC の曲を操作している間は、曲の中身を見る問い合わせにだけ答えます";
 
 /// The reads answered while the person works (MCP-009): each only looks. A Read that selects,
 /// moves the view, opens or folds something, plays or scans is not here, though its risk is

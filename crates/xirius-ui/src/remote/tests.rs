@@ -869,6 +869,57 @@ fn what_a_window_runs_on_a_worker_is_sent_and_what_is_this_pc_s_own_is_refused()
     assert!(track_named(&p.near, "By the AI").is_none());
 }
 
+/// The AI asks this PC while it shows the host's song in a window (UI-391): a look at the song
+/// is answered from the copy here, a look that needs this PC's player or files and an edit are
+/// refused saying why, and nothing stops the window.
+#[test]
+fn the_ais_looks_at_the_hosts_song_are_answered_here_and_the_rest_refused() {
+    use xirius_core::command::Handler;
+    let mut p = Pair::new();
+    p.near.bind_window_io();
+    assert!(p.near.transport.is_windowed());
+    let ask = |s: &mut Studio, name: &str| {
+        let (job, answer) = xirius_mcp::Job::new(
+            name,
+            serde_json::Map::new(),
+            xirius_core::session::RunOptions::human(),
+        );
+        s.ai_job(job);
+        answer
+            .recv_timeout(Duration::from_secs(10))
+            .expect("answered")
+    };
+    let here = ask(&mut p.near, "track.list").expect("a look at the song is answered");
+    let names = |v: &serde_json::Value| v.to_string();
+    let mut host = p.host.song.run("track.list", json!({})).unwrap();
+    assert_eq!(
+        names(&here.data),
+        names(&host),
+        "the copy is the host's song"
+    );
+    ask(&mut p.near, "project.get").expect("a look at the song is answered");
+    // A look that asks this PC's player or files has nothing of the host's song to say.
+    let registry = p.near.song.registry();
+    let elsewhere = crate::ai::LOOKS_ONLY
+        .iter()
+        .copied()
+        .find(|name| {
+            registry
+                .get(name)
+                .is_some_and(|d| !matches!(d.handler, Handler::Read(_)))
+        })
+        .expect("a look the session itself runs");
+    let refused = ask(&mut p.near, elsewhere).expect_err(elsewhere);
+    assert_eq!(refused.message, crate::ai::FAR_LOOK, "{elsewhere}");
+    let refused = ask(&mut p.near, "track.add.audio").expect_err("an edit");
+    assert_eq!(refused.message, crate::ai::FAR_EDIT);
+    assert!(p.near.saving.is_none());
+    assert!(p.near.toast.is_none(), "the screen is told nothing");
+    p.settle();
+    host = p.host.song.run("track.list", json!({})).unwrap();
+    assert_eq!(names(&here.data), names(&host), "nothing was changed");
+}
+
 #[test]
 fn a_plug_in_state_of_megabytes_holds_back_neither_the_edits_nor_the_sound_on_a_slow_link() {
     use xirius_session::output::OutputMode;
