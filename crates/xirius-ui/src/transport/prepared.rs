@@ -539,6 +539,10 @@ impl Transport {
                 self.read_player();
                 self.driver_notice = ready.notice.take();
                 self.down = None;
+                // Moved while it was prepared: it starts where it was moved to.
+                let parked = self.parked;
+                // design-lint: allow(ui-blocking-io) PRJ-031: transport playhead seek updates memory and submits an engine command.
+                self.seek(parked);
             });
             self.prepared_start = None;
             return Some(StartStep::Done(result));

@@ -610,16 +610,29 @@ impl crate::studio::Studio {
     }
 
     /// What the network side has for the screen: the device started, a device registered, a
-    /// device connecting to operate this one, a code redeemed, the link to a host.
-    fn poll_net(&mut self, now: Instant) {
+    /// device connecting to operate this one, a code redeemed, the link to a host. True when
+    /// the device came up now, or could not: what the screen offers changes with it.
+    fn poll_net(&mut self, now: Instant) -> bool {
+        let Some(net) = self.remote.net.as_mut() else {
+            return false;
+        };
+        let came = match net.poll_start() {
+            Ok(came) => came,
+            Err(e) => {
+                self.remote.failed = Some(e.to_string());
+                self.remote.net = None;
+                return true;
+            }
+        };
+        self.poll_link_events(now);
+        came
+    }
+
+    /// The device's events and the link to a host, once it is up.
+    fn poll_link_events(&mut self, now: Instant) {
         let Some(net) = self.remote.net.as_mut() else {
             return;
         };
-        if let Err(e) = net.poll_start() {
-            self.remote.failed = Some(e.to_string());
-            self.remote.net = None;
-            return;
-        }
         if let Some(note) = net.resumed.take() {
             self.update_resumed(note);
         }
@@ -733,9 +746,9 @@ impl crate::studio::Studio {
     /// false), and from each frame drawn. The song moves on once in a step, whichever comes.
     /// True when something changed for the screen.
     pub(crate) fn remote_step(&mut self, now: Instant, drawn: bool) -> bool {
-        self.poll_net(now);
+        let came = self.poll_net(now);
         // An update while the versions differ: no session, drawn or not (ARC-066).
-        let updated = self.update_serve(now) | self.update_follow(now);
+        let updated = came | self.update_serve(now) | self.update_follow(now);
         if !self.remote.active() {
             return updated;
         }

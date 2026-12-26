@@ -886,6 +886,8 @@ impl Transport {
         if let Some(far) = &mut self.far {
             far.press(xirius_remote::proto::Play::Play { at });
             self.playing = true;
+            // Stopped, it goes back here, as a song of this PC does.
+            self.from = at;
             return Ok(());
         }
         if crate::audition::is_playing() {

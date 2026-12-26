@@ -102,10 +102,11 @@ impl Net {
         })
     }
 
-    /// Takes the device once it started. `Err` when it could not.
-    pub(crate) fn poll_start(&mut self) -> Result<(), LinkError> {
+    /// Takes the device once it started: true on the call that took it. `Err` when it could
+    /// not start.
+    pub(crate) fn poll_start(&mut self) -> Result<bool, LinkError> {
         let Some(rx) = &self.starting else {
-            return Ok(());
+            return Ok(false);
         };
         match rx.try_recv() {
             Ok(started) => {
@@ -113,9 +114,9 @@ impl Net {
                 let (device, resumed) = started?;
                 self.device = Some(Arc::new(device));
                 self.resumed = resumed;
-                Ok(())
+                Ok(true)
             }
-            Err(mpsc::TryRecvError::Empty) => Ok(()),
+            Err(mpsc::TryRecvError::Empty) => Ok(false),
             Err(mpsc::TryRecvError::Disconnected) => {
                 self.starting = None;
                 Err(LinkError::Closed)
