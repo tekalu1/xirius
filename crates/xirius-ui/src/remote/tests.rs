@@ -1860,6 +1860,55 @@ fn taken_back_over_the_loopback_the_song_stays_under_a_card_that_takes_it_again(
     assert!(!host.remote.operated());
 }
 
+/// Taken back, and then the host's Xirius closed: 「ここで操作する」 covers the song at once, and
+/// says 「つながりません」 once the one attempt it asked for fails, within the link's bound on an
+/// attempt (here measured, and printed).
+#[test]
+fn take_pressed_after_the_host_closed_covers_at_once_and_gives_up_with_the_attempt() {
+    use super::view::bar::{Button, Card, Spot};
+    let folder = tempfile::tempdir().unwrap();
+    let (mut host, mut near, _) = loopback(folder.path());
+    use_open(&mut host, &mut near);
+    near.home = None;
+    host.remote.take_back();
+    until_net(&mut host, &mut near, |_, n| {
+        n.remote_tick();
+        matches!(n.remote_card(), Some(Card::Using { host: false, .. }))
+    });
+    // The host's Xirius closes: nothing answers there any more.
+    drop(host);
+    let g = near.geometry(1440.0, 860.0);
+    let r = near.remote_rect(&g, Spot::Button(Button::Take)).unwrap();
+    assert!(near.remote_card_press(&g, r.x + r.w / 2.0, r.y + r.h / 2.0));
+    let pressed = Instant::now();
+    near.remote_tick();
+    assert!(near.remote_card_holds(), "covered at once");
+    let mut seen = Vec::new();
+    let took = loop {
+        near.remote_step(Instant::now(), false);
+        near.remote_tick();
+        let card = near.remote_card().expect("covered all along");
+        let kind = match card {
+            Card::Veil => "veil",
+            Card::Again { .. } => "again",
+            Card::Lost { retry: true, .. } => break pressed.elapsed(),
+            other => panic!("{other:?}"),
+        };
+        if seen.last() != Some(&kind) {
+            seen.push(kind);
+        }
+        assert!(pressed.elapsed() < Duration::from_secs(60), "{seen:?}");
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    eprintln!(
+        "「つながりません」 {:.2} s after the press, by {seen:?}",
+        took.as_secs_f64()
+    );
+    let bound = xirius_remote::Options::default().attempt_timeout;
+    assert!(took <= bound + Duration::from_secs(2), "{took:?}");
+    assert_eq!(seen.first(), Some(&"veil"));
+}
+
 /// Taken back while only linked (the start screen, no song of the host's open): the start
 /// screen says the host's screen took it, not that the host cannot be reached.
 #[test]

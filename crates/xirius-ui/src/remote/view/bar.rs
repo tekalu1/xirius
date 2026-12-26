@@ -5,9 +5,11 @@
 //! saved state, with a menu (「切断」); in a narrow window only the icon, its name in a tip. While
 //! the link is cut the mark takes no press and a card covers the body: 「つなぎ直しています」
 //! (after a second), then 「つながりません」 (after half a minute, or at once when the host is
-//! off or refuses), or 「〈名前〉 で操作しています」 when another PC took the song. A link that is up
-//! while the host has said nothing for some seconds is covered too: 「〈名前〉 から応答がありません」
-//! (ARC-065).
+//! off or refuses), or 「〈名前〉 で操作しています」 when another PC took the song. The card's
+//! 「もう一度」 and 「ここで操作する」 cover the song at once (the veil, and the card a second
+//! later, counted from the press); that attempt failing says 「つながりません」 again. A link
+//! that is up while the host has said nothing for some seconds is covered too: 「〈名前〉 から
+//! 応答がありません」 (ARC-065).
 //!
 //! On the host: 「〈名前〉 で操作しています」 while another PC operates it, and every other press
 //! and key waits for 「ここで操作する」.
@@ -91,6 +93,9 @@ impl Button {
 /// What a card says.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Card {
+    /// The card's button asked for the link a moment ago: only the veil, so a link made at once
+    /// flashes no card, and the song takes nothing.
+    Veil,
     /// Trying again: how long it has been.
     Again { name: String, secs: u64 },
     /// The link is up and the host says nothing: how long it has been.
@@ -109,6 +114,7 @@ impl Card {
     /// The buttons, from the left; the last has the keys first.
     pub fn buttons(&self) -> Vec<Button> {
         match self {
+            Card::Veil => Vec::new(),
             Card::Again { .. } | Card::Silent { .. } => vec![Button::Cut],
             Card::Lost { retry: true, .. } => vec![Button::Cut, Button::Again],
             Card::Lost { retry: false, .. } => vec![Button::Cut],
@@ -120,6 +126,8 @@ impl Card {
     /// The title: its icon, the name (it gives way) and the end.
     fn title(&self) -> (&'static str, &str, &'static str) {
         match self {
+            // Nothing is said, nothing drawn but the veil.
+            Card::Veil => ("spinner", "", ""),
             Card::Again { name, .. } => ("spinner", name, RECONNECTING),
             Card::Silent { name, .. } => ("spinner", name, SILENT),
             Card::Lost { name, .. } => ("alert", name, UNREACHABLE),
@@ -134,6 +142,7 @@ impl Card {
 
     pub fn body(&self) -> String {
         match self {
+            Card::Veil => String::new(),
             Card::Again { .. } => NO_EDIT.into(),
             Card::Silent { .. } => NO_EDIT_SILENT.into(),
             Card::Lost { .. } => KEPT.into(),
@@ -234,9 +243,10 @@ pub fn tag(s: &Studio, l: &BarLayout) -> Option<Tag> {
     let w = l.saved.x - gap - x;
     let phase = Phase::of(&link.state);
     let given_up = phase == Phase::Again
-        && s.remote_view
-            .lost_since
-            .is_some_and(|t| Instant::now().saturating_duration_since(t) >= GIVE_UP);
+        && (s.remote_view.asked
+            || s.remote_view
+                .lost_since
+                .is_some_and(|t| Instant::now().saturating_duration_since(t) >= GIVE_UP));
     // A round trip under a millisecond still says 1 ms: the row says the link is measured.
     let rtt_ms = link
         .rtt
@@ -342,7 +352,16 @@ impl Studio {
                 name,
                 secs: gone.as_secs(),
             }),
-            Phase::Ready | Phase::Connecting => None,
+            Phase::Ready => None,
+            // Asked for on the card: covered from the press, the card after a second (a link
+            // made at once flashes none), and that attempt failing says so at once.
+            Phase::Connecting if !self.remote_view.asked => None,
+            Phase::Connecting if gone < CARD_AFTER => Some(Card::Veil),
+            Phase::Connecting => Some(Card::Again {
+                name,
+                secs: gone.as_secs(),
+            }),
+            Phase::Again if self.remote_view.asked => Some(Card::Lost { name, retry: true }),
             Phase::Again if gone < CARD_AFTER => None,
             Phase::Again if gone < GIVE_UP => Some(Card::Again {
                 name,
@@ -494,6 +513,15 @@ impl Studio {
             Button::Again | Button::Take => {
                 if let Some(id) = self.remote_src().link().map(|l| l.host) {
                     self.remote_connect(id);
+                    // Asked: counted from now, and covered until it is made or fails.
+                    if self
+                        .remote_src()
+                        .link()
+                        .is_some_and(|l| Phase::of(&l.state) == Phase::Connecting)
+                    {
+                        self.remote_view.lost_since = Some(Instant::now());
+                        self.remote_view.asked = true;
+                    }
                 }
             }
             Button::TakeBack => self.remote_src_mut().take_back(),
@@ -506,6 +534,7 @@ impl Studio {
         self.remote_view.menu = false;
         self.remote_view.lost_since = None;
         self.remote_view.was_ready = false;
+        self.remote_view.asked = false;
         self.remote_view.focus = 0;
         self.remote_src_mut().disconnect();
     }
@@ -713,6 +742,9 @@ pub fn paint(pen: &mut Pen, s: &Studio, g: &Geometry) {
 fn paint_card(pen: &mut Pen, s: &Studio, g: &Geometry, card: &Card, hover: Option<Spot>) {
     let c = pen.c;
     crate::cleanup_dialog::paint_veil(pen, g);
+    if *card == Card::Veil {
+        return;
+    }
     let (r, buttons) = card_rects(g, card);
     pen.floating(r, c.paper, Radius::M);
     let (icon_name, name, end) = card.title();
@@ -807,6 +839,10 @@ pub fn marks(s: &Studio, g: &Geometry) -> Vec<crate::a11y::Mark> {
     };
     let mut out = Vec::new();
     if let Some(card) = s.remote_card() {
+        // The veil says nothing yet, and nothing under it can be reached.
+        if card == Card::Veil {
+            return out;
+        }
         let (r, buttons) = card_rects(g, &card);
         let mut dialog = mark(
             "remote-card",

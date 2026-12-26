@@ -683,6 +683,86 @@ fn a_lost_link_waits_a_second_then_says_so_and_then_asks() {
     );
 }
 
+/// 「ここで操作する」 on the card of a song the host took back long ago: the screen is covered at
+/// once (only the veil for the first second, so a link made at once flashes no card), then
+/// 「つなぎ直しています」 counted from the press; that attempt failing says 「つながりません」 at
+/// once, not after the half minute a lost link is tried for. 「もう一度」 does the same.
+#[test]
+fn a_press_on_take_covers_the_song_at_once_and_counts_from_the_press() {
+    use std::time::{Duration, Instant};
+    let (mut s, g) = editing();
+    let id = stage::sample_id(0);
+    stage(&mut s).linked(
+        id,
+        LinkState::Offline(crate::remote::OfflineReason::TakenBack),
+    );
+    let _ = s.remote_tick();
+    s.remote_view.lost_since = Some(Instant::now() - super::GIVE_UP * 2);
+    assert!(matches!(
+        s.remote_card(),
+        Some(Card::Using { host: false, .. })
+    ));
+    let (x, y) = button_middle(&s, &g, Button::Take);
+    s.screen_press(&g, x, y, 1, Default::default(), None);
+    assert_eq!(
+        stage(&mut s).link.as_ref().unwrap().state,
+        LinkState::Connecting
+    );
+    assert!(s.remote_tick(), "the screen changed");
+    let since = s.remote_view.lost_since.expect("counted");
+    assert!(
+        since.elapsed() < super::CARD_AFTER,
+        "counted from the press"
+    );
+    // The first second: the veil alone, and the song takes nothing.
+    let card = s.remote_card().expect("covered at once");
+    assert_eq!(card, Card::Veil);
+    assert!(card.buttons().is_empty());
+    assert!(s.remote_card_holds());
+    assert_eq!(
+        s.remote_card_at(&g, 40.0, g.size.1 - 40.0),
+        Some(Spot::Away)
+    );
+    assert!(s.remote_bar_key("delete"), "the keys are taken");
+    // After it: 「つなぎ直しています」, counted from the press.
+    s.remote_view.lost_since = Some(Instant::now() - Duration::from_secs(2));
+    let card = s.remote_card().expect("the card");
+    assert!(matches!(card, Card::Again { secs: 2, .. }), "{card:?}");
+    assert_eq!(card.title_text(), format!("{STUDIO} につなぎ直しています"));
+    // The attempt failed: 「つながりません」 at once, though the link goes on trying.
+    stage(&mut s).linked(id, LinkState::Reconnecting { attempt: 1 });
+    let _ = s.remote_tick();
+    assert!(matches!(
+        s.remote_card(),
+        Some(Card::Lost { retry: true, .. })
+    ));
+    let tag = super::bar::tag(&s, &s.bar_layout(g.size.0)).unwrap();
+    assert_eq!(tag.icon(), "unlink");
+    // 「もう一度」: the same again.
+    let (x, y) = button_middle(&s, &g, Button::Again);
+    s.screen_press(&g, x, y, 1, Default::default(), None);
+    let _ = s.remote_tick();
+    assert_eq!(s.remote_card(), Some(Card::Veil));
+    // Back: the card goes, and it is said.
+    stage(&mut s).linked(id, LinkState::Ready);
+    let _ = s.remote_tick();
+    assert!(s.remote_card().is_none());
+    assert!(
+        s.toast
+            .as_ref()
+            .is_some_and(|t| t.done && t.text.contains(STUDIO))
+    );
+    // Lost later by itself: a second of nothing, and the half minute of trying, as before.
+    stage(&mut s).linked(id, LinkState::Reconnecting { attempt: 1 });
+    let _ = s.remote_tick();
+    assert!(
+        s.remote_card().is_none(),
+        "a short loss only turns the mark"
+    );
+    s.remote_view.lost_since = Some(Instant::now() - super::CARD_AFTER);
+    assert!(matches!(s.remote_card(), Some(Card::Again { .. })));
+}
+
 /// The link up and the host saying nothing for some seconds (ARC-065): 「〈名前〉 から応答があり
 /// ません」 at once, counted from its last word, with 「切断」; the link then found lost goes on
 /// counting from there to 「つなぎ直しています」; a host that answers again is said to be there.
