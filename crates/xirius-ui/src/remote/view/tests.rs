@@ -333,6 +333,60 @@ fn click_takes_back(case: &str) {
     }
 }
 
+/// A song opened while another PC operates this one: its audio clips get their waves on this
+/// screen too, and the picture of the song is painted again for them.
+#[test]
+fn an_audio_clip_opened_while_operated_gets_its_wave_on_this_screen_too() {
+    use crate::roll::layer::Key;
+    use crate::wave::{self, Look};
+    let folder = crate::shot::TestFolder::new("xirius-operated-wave-");
+    let wav = folder.path().join("take.wav");
+    xirius_session::export::write_wav(&wav, &[0.5; 4_800], &[0.5; 4_800], 48_000, 16).unwrap();
+    let mut song = Song::empty();
+    song.save_as(&folder.path().join("song")).unwrap();
+    let track = song
+        .run("track.add.audio", serde_json::json!({"name": "pad"}))
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    song.run(
+        "clip.import",
+        serde_json::json!({"file": wav, "track": track}),
+    )
+    .unwrap();
+    let mut s = Studio::new(song);
+    let g = geometry(&s);
+    s.resized(&g);
+    let mut st = Stage::on();
+    st.hosts.push(stage::sample_peer(0, STUDIO, Some(0)));
+    s.remote_view.stage = Some(st);
+    operated(&mut s);
+    let project = s.project();
+    let file = project
+        .tracks
+        .values()
+        .flat_map(|t| &t.clips)
+        .find_map(|c| match &c.body {
+            xirius_core::model::ClipBody::Audio { file, .. } => Some(file.clone()),
+            _ => None,
+        })
+        .unwrap();
+    let path = wave::source(s.song().dir().as_deref(), &file).unwrap();
+    let store = s.song().peak_store();
+    let drawn = Key::of(&s, &project, g);
+    // As the picture of the song paints the clip: hatched, its peaks asked for.
+    {
+        let _cache = crate::opening::PaintScope::enter(s.paints_from_caches());
+        assert!(matches!(wave::look(&path, &store), Look::Making));
+    }
+    xirius_session::peaks::wait();
+    assert!(wave::poll(), "the peaks came");
+    assert!(Key::of(&s, &project, g) != drawn, "painted again for them");
+    let _cache = crate::opening::PaintScope::enter(s.paints_from_caches());
+    assert!(matches!(wave::look(&path, &store), Look::Ready(_)));
+}
+
 /// A click on the card's veil, away from its buttons, does nothing under it.
 #[test]
 fn a_click_beside_the_hosts_card_reaches_nothing_under_it() {

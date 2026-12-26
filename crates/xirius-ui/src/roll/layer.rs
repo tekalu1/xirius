@@ -29,7 +29,7 @@ pub fn counts() -> (u64, u64) {
 }
 
 #[derive(PartialEq)]
-struct Key {
+pub(crate) struct Key {
     geometry: Geometry,
     scroll: (f32, f32),
     beat_w: f32,
@@ -49,11 +49,16 @@ struct Key {
     ara_badges: Vec<(ClipId, Badge)>,
     /// The loop band and its shade look different while the range repeats.
     looping: bool,
+    /// Painted from the caches only (the song a preview): once it is not, the files and
+    /// peaks not asked for meanwhile are asked for.
+    cached: bool,
+    /// Peaks and samples that came in: a clip drawn hatched shows its wave.
+    waves: u64,
 }
 
 impl Key {
     /// What the overview shows of `s` laid out by `g`.
-    fn of(s: &Studio, project: &Project, g: Geometry) -> Key {
+    pub(crate) fn of(s: &Studio, project: &Project, g: Geometry) -> Key {
         // When the song's files were last read is not shown: it changes every second.
         let mut browser = s.browser.clone();
         browser.pool_read = None;
@@ -97,6 +102,8 @@ impl Key {
                 .filter_map(|&clip| s.ara_badge(clip).map(|badge| (clip, badge)))
                 .collect(),
             looping: s.transport.looping,
+            cached: s.paints_from_caches(),
+            waves: crate::wave::came(),
         }
     }
 }
@@ -194,5 +201,18 @@ mod tests {
             "read again"
         );
         assert!(Key::of(&s, &s.project(), g) == before);
+    }
+
+    /// Once the song is no longer only a preview, the overview is painted again, so what it
+    /// did not ask for meanwhile (a clip's peaks) is asked for.
+    #[test]
+    fn the_overview_is_painted_again_once_the_song_is_no_longer_a_preview() {
+        let mut s = Studio::sample();
+        let g = s.geometry(1440.0, 860.0);
+        s.transport.finishing_take = true;
+        assert!(s.paints_from_caches());
+        let held = Key::of(&s, &s.project(), g);
+        s.transport.finishing_take = false;
+        assert!(Key::of(&s, &s.project(), g) != held);
     }
 }

@@ -220,11 +220,17 @@ impl Studio {
     }
 
     pub(crate) fn input_blocked(&self) -> bool {
-        self.work_holds_input()
-            // Another device operates this one (ARC-063): its edits come in, this screen's do not.
+        self.paints_from_caches()
+            // Another device operates this one (ARC-063): its edits come in, this screen's do
+            // not. The song is this PC's own all the while, and is painted as it is.
             || self.remote.operated()
-            // A song of the PC this one operates is on its way (UI-391).
-            || self.remote_opening_holds()
+    }
+
+    /// Whether the song on screen is only a preview, so that painting asks for nothing new
+    /// ([`PaintScope`]): this PC's own work holds it, or a song of the PC this one operates
+    /// is on its way to replace it (UI-391).
+    pub(crate) fn paints_from_caches(&self) -> bool {
+        self.work_holds_input() || self.remote_opening_holds()
     }
 
     /// Whether this PC's own work on the song holds the input (opening, saving, preparing):

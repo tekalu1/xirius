@@ -593,7 +593,7 @@ pub(crate) fn color_of(c: &Colors, track: &Track) -> Hsla {
 pub fn paint_body(pen: &mut Pen, studio: &Studio, w: f32, h: f32) {
     #[cfg(feature = "loading-probe")]
     let _ui_io = xirius_core::io_test::forbid_ui_io();
-    let _cache = crate::opening::PaintScope::enter(studio.input_blocked());
+    let _cache = crate::opening::PaintScope::enter(studio.paints_from_caches());
     let g = studio.geometry(w, h);
     let hover = if let Hit::Browser(h) = studio.hover {
         Some(h)
@@ -630,7 +630,7 @@ pub fn paint_body(pen: &mut Pen, studio: &Studio, w: f32, h: f32) {
 pub fn paint_overlay(pen: &mut Pen, studio: &Studio, g: &Geometry) {
     #[cfg(feature = "loading-probe")]
     let _ui_io = xirius_core::io_test::forbid_ui_io();
-    let _cache = crate::opening::PaintScope::enter(studio.input_blocked());
+    let _cache = crate::opening::PaintScope::enter(studio.paints_from_caches());
     if !studio.home_shown() {
         crate::start::paint(pen, studio, g);
     }
@@ -2530,7 +2530,7 @@ fn paint_roll_length(pen: &mut Pen, studio: &Studio, g: &Geometry) {
 }
 
 pub fn paint_roll(pen: &mut Pen, studio: &Studio, body: Rect) {
-    let _cache = crate::opening::PaintScope::enter(studio.input_blocked());
+    let _cache = crate::opening::PaintScope::enter(studio.paints_from_caches());
     let started = std::time::Instant::now();
     crate::roll::paint::paint(pen, studio, body);
     studio

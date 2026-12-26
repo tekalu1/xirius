@@ -138,6 +138,10 @@ pub struct Receiver {
     waiting: BTreeMap<u64, Waiting>,
     marks: VecDeque<Placed>,
     newest_serial: u64,
+    /// Audio under an older serial than this is cut: the newest serial the host played on
+    /// from. A stop seeks back, but what still rings (a reverb's tail) is not cut, as the
+    /// host does not cut it either; only playing on from elsewhere cuts what came before.
+    cut_below: u64,
     epoch: u64,
     /// The next slot to decode; None until the first packet.
     next: Option<u64>,
@@ -212,6 +216,7 @@ impl Receiver {
             waiting: BTreeMap::new(),
             marks: VecDeque::new(),
             newest_serial: 0,
+            cut_below: 0,
             epoch: 0,
             next: None,
             newest: 0,
@@ -391,6 +396,7 @@ impl Receiver {
         self.waiting.clear();
         self.marks.clear();
         self.newest_serial = 0;
+        self.cut_below = 0;
         self.epoch += 1;
         self.quiet = true;
         self.holding = false;
@@ -399,7 +405,8 @@ impl Receiver {
         self.needs = [i64::MIN; BUCKETS];
         self.peaks = [i64::MIN; PEAKS];
         let _ = self.decoder.reset_state();
-        // Frames already decoded belong to the old numbering; they play muted.
+        // Frames already decoded belong to the old numbering; they play muted once the new
+        // numbering plays.
         self.begin(seq);
     }
 
@@ -413,6 +420,9 @@ impl Receiver {
         if placed.stamp.serial > self.newest_serial {
             self.newest_serial = placed.stamp.serial;
             self.epoch += 1;
+        }
+        if placed.stamp.playing {
+            self.cut_below = self.cut_below.max(placed.stamp.serial);
         }
         while self.marks.len() > KEPT_MARKS {
             self.marks.pop_front();
@@ -706,7 +716,8 @@ impl Receiver {
         }
     }
 
-    /// Moves `n` frames from the fifo to the resampler's input, muting a seek's old audio.
+    /// Moves `n` frames from the fifo to the resampler's input, muting the audio a
+    /// seek while playing left behind.
     fn feed(&mut self, n: usize) {
         let first = self.stream_end - self.fifo[0].len() as u64;
         let mut run = self
@@ -733,11 +744,7 @@ impl Receiver {
                 };
                 hi = self.marks.get(m).map_or(u64::MAX, |m| m.at);
             }
-            let wanted = if serial < self.newest_serial {
-                0.0
-            } else {
-                1.0
-            };
+            let wanted = if serial < self.cut_below { 0.0 } else { 1.0 };
             if self.gain < wanted {
                 self.gain = (self.gain + FADE).min(1.0);
             } else if self.gain > wanted {
