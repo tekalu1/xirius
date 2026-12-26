@@ -318,6 +318,9 @@ impl Studio {
         if let Some((shadow, session)) = self.song.shadow_mut() {
             link.dropped += shadow.lose_link(session);
         }
+        if let Some(far) = &mut self.transport.far {
+            far.hang_up();
+        }
         self.transport.playing = false;
         self.after_edit();
     }

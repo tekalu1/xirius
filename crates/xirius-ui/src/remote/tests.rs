@@ -1196,6 +1196,43 @@ fn the_host_s_sound_has_no_gap_while_both_screens_step_slowly_or_stall() {
     p.until_heard(|p| !p.host.transport.playing);
 }
 
+/// The link lost while the host plays, and made again: the host's sound comes over the new
+/// link, on a thread of its own; the old link's ended with it.
+#[test]
+fn the_host_s_sound_comes_over_a_link_made_again_after_it_was_lost() {
+    let (mut p, _) = Pair::start_heard(wire::pair(ROUND_TRIP / 2), |_| {});
+    play_heard(&mut p);
+    let (old, _) = sound_threads(&p);
+    let old = old.expect("the sound's thread here");
+    p.host
+        .remote
+        .host
+        .as_mut()
+        .unwrap()
+        .wire
+        .close(CloseCode::Normal);
+    p.until(|p| p.near.remote.near.as_ref().is_some_and(|n| n.closed) && !p.host.remote.operated());
+    assert!(old.upgrade().is_none(), "the old link's sound thread ended");
+    let (h, n) = wire::pair(ROUND_TRIP / 2);
+    let heard = n.heard();
+    let now = p.now;
+    p.host.host_linked(vec![Box::new(h)], now);
+    p.near.near_linked(Box::new(n), host_id());
+    p.until(|p| p.near.song.shadow().is_some_and(|s| !s.is_offline()));
+    if !p.near.transport.playing {
+        p.near.toggle_play();
+    }
+    let sound = |heard: &wire::Heard| {
+        heard
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|d| d[0] == proto::Datagram::Sound as u8)
+            .count()
+    };
+    p.until_heard(|_| sound(&heard) > 100);
+}
+
 /// The sound threads of both sides alive now: the near side's, the host's.
 fn sound_threads(p: &Pair) -> (Option<std::sync::Weak<()>>, Option<std::sync::Weak<()>>) {
     let near = p

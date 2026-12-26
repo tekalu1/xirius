@@ -75,6 +75,12 @@ impl FarPlayer {
         self.sound.is_some()
     }
 
+    /// The link the sound came by is gone: its thread ends, and the output with it. The sound
+    /// of the next link is listened to on a thread of its own.
+    pub(crate) fn hang_up(&mut self) {
+        self.sound = None;
+    }
+
     /// The output and the buffer's limit by the path, for the sound thread.
     pub(crate) fn set(&self, mode: OutputMode, max_ms: i64) {
         if let Some(sound) = &self.sound {
