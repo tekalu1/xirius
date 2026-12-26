@@ -104,6 +104,10 @@ struct SoundLane {
     packets: VecDeque<(Instant, Vec<u8>)>,
     /// The way holds everything until then, and gives it all at once after.
     held_until: Option<Instant>,
+    /// When the last datagram was sent, and the longest the sender went without sending since
+    /// the test last looked.
+    last_sent: Option<Instant>,
+    longest_quiet: Duration,
 }
 
 #[cfg(test)]
@@ -191,6 +195,12 @@ impl TestWire {
     /// once, as through a relay that stalls.
     pub(crate) fn hold_sound(&self, until: Instant) {
         lock(&self.sound_in).held_until = Some(until);
+    }
+
+    /// The longest the other end went without sending this end a datagram of the sound,
+    /// since the last call.
+    pub(crate) fn take_longest_quiet(&self) -> Duration {
+        std::mem::take(&mut lock(&self.sound_in).longest_quiet)
     }
 
     /// Why the other end closed the link, once it did.
@@ -319,9 +329,13 @@ struct TestSoundOut {
 #[cfg(test)]
 impl SoundOut for TestSoundOut {
     fn send(&self, datagram: Vec<u8>) {
-        lock(&self.lane)
-            .packets
-            .push_back((Instant::now() + self.one_way, datagram));
+        let now = Instant::now();
+        let mut lane = lock(&self.lane);
+        if let Some(last) = lane.last_sent {
+            lane.longest_quiet = lane.longest_quiet.max(now - last);
+        }
+        lane.last_sent = Some(now);
+        lane.packets.push_back((now + self.one_way, datagram));
     }
 }
 

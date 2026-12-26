@@ -9,7 +9,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use xirius_remote::proto;
 use xirius_session::output::{Output, OutputMode};
@@ -30,9 +30,38 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// A thread that stops when this is dropped, and is gone by the time the drop returns.
+/// What a sound thread and the screen's thread share of its running.
+#[derive(Default)]
+struct Beat {
+    stop: AtomicBool,
+    /// The most a round of the thread's loop ran past its plan since the tests last looked,
+    /// in microseconds: how long the machine held the thread up.
+    #[cfg(test)]
+    late_us: std::sync::atomic::AtomicU64,
+}
+
+impl Beat {
+    fn going(&self) -> bool {
+        !self.stop.load(Ordering::Acquire)
+    }
+
+    /// A round of the loop took `took`, of which `planned` was meant (its wait).
+    fn round(&self, took: Duration, planned: Duration) {
+        #[cfg(test)]
+        self.late_us.fetch_max(
+            took.saturating_sub(planned).as_micros() as u64,
+            Ordering::AcqRel,
+        );
+        #[cfg(not(test))]
+        let _ = (took, planned);
+    }
+}
+
+/// A thread that stops when this is dropped, and is gone by the time the drop returns. It
+/// runs above the ordinary threads (below the audio callback), so a busy machine holds it up
+/// less.
 struct Running {
-    stop: Arc<AtomicBool>,
+    beat: Arc<Beat>,
     thread: Option<JoinHandle<()>>,
     /// Held by the thread while it runs: the tests see it gone.
     #[cfg(test)]
@@ -52,11 +81,11 @@ pub(crate) fn started() -> usize {
 }
 
 impl Running {
-    fn spawn(name: &str, f: impl FnOnce(&AtomicBool) + Send + 'static) -> Running {
+    fn spawn(name: &str, f: impl FnOnce(&Beat) + Send + 'static) -> Running {
         #[cfg(test)]
         STARTED.with(|n| n.set(n.get() + 1));
-        let stop = Arc::new(AtomicBool::new(false));
-        let flag = stop.clone();
+        let beat = Arc::new(Beat::default());
+        let on = beat.clone();
         let token = Arc::new(());
         #[cfg(test)]
         let alive = Arc::downgrade(&token);
@@ -64,11 +93,12 @@ impl Running {
             .name(name.into())
             .spawn(move || {
                 let _token = token;
-                f(&flag);
+                let _raised = xirius_engine::rt::FeedThread::join();
+                f(&on);
             })
             .ok();
         Running {
-            stop,
+            beat,
             thread,
             #[cfg(test)]
             alive,
@@ -76,9 +106,17 @@ impl Running {
     }
 }
 
+#[cfg(test)]
+impl Running {
+    /// How long the machine held the thread up at most since the last call.
+    fn take_late(&self) -> Duration {
+        Duration::from_micros(self.beat.late_us.swap(0, Ordering::AcqRel))
+    }
+}
+
 impl Drop for Running {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Release);
+        self.beat.stop.store(true, Ordering::Release);
         if let Some(thread) = self.thread.take() {
             // design-lint: allow(ui-blocking-io) ENG-082: the thread looks at the flag every few milliseconds; the output it closes was closed on this thread before.
             let _ = thread.join();
@@ -112,7 +150,7 @@ impl NearSound {
             ..NearShared::default()
         }));
         let on = shared.clone();
-        let running = Running::spawn("remote sound in", move |stop| near_run(input, &on, stop));
+        let running = Running::spawn("remote sound in", move |beat| near_run(input, &on, beat));
         NearSound {
             shared,
             _running: running,
@@ -145,6 +183,12 @@ impl NearSound {
     pub(crate) fn alive(&self) -> std::sync::Weak<()> {
         self._running.alive.clone()
     }
+
+    /// How long the machine held the thread up at most since the last call.
+    #[cfg(test)]
+    pub(crate) fn take_late(&self) -> Duration {
+        self._running.take_late()
+    }
 }
 
 struct Opened {
@@ -163,11 +207,12 @@ fn open(mode: OutputMode) -> Result<Opened, String> {
     })
 }
 
-fn near_run(mut input: Box<dyn SoundIn>, shared: &Mutex<NearShared>, stop: &AtomicBool) {
+fn near_run(mut input: Box<dyn SoundIn>, shared: &Mutex<NearShared>, beat: &Beat) {
     let mut opened: Option<Opened> = None;
     // No output could be opened: the sound is lost to this device, and not tried again.
     let mut failed = false;
-    while !stop.load(Ordering::Acquire) {
+    while beat.going() {
+        let began = Instant::now();
         let mut packet = input.next(NEAR_EVERY);
         let (mode, max_ms) = {
             let s = lock(shared);
@@ -191,6 +236,7 @@ fn near_run(mut input: Box<dyn SoundIn>, shared: &Mutex<NearShared>, stop: &Atom
             s.stats = Some(o.player.stats());
             s.starved = o.player.starved();
         }
+        beat.round(began.elapsed(), NEAR_EVERY);
     }
 }
 
@@ -208,8 +254,8 @@ impl HostSound {
         let flag = Arc::new(AtomicBool::new(relayed));
         let sending = Arc::new(AtomicBool::new(false));
         let (r, s) = (flag.clone(), sending.clone());
-        let running = Running::spawn("remote sound out", move |stop| {
-            host_run(&slot, &*out, &r, &s, stop);
+        let running = Running::spawn("remote sound out", move |beat| {
+            host_run(&slot, &*out, &r, &s, beat);
         });
         HostSound {
             relayed: flag,
@@ -232,6 +278,12 @@ impl HostSound {
     pub(crate) fn alive(&self) -> std::sync::Weak<()> {
         self._running.alive.clone()
     }
+
+    /// How long the machine held the thread up at most since the last call.
+    #[cfg(test)]
+    pub(crate) fn take_late(&self) -> Duration {
+        self._running.take_late()
+    }
 }
 
 pub(crate) fn bitrate(relayed: bool) -> Bitrate {
@@ -247,10 +299,11 @@ fn host_run(
     out: &dyn SoundOut,
     relayed: &AtomicBool,
     sending: &AtomicBool,
-    stop: &AtomicBool,
+    beat: &Beat,
 ) {
     let mut sender: Option<(xirius_engine::tap::HeardTap, remote_audio::Sender)> = None;
-    while !stop.load(Ordering::Acquire) {
+    while beat.going() {
+        let began = Instant::now();
         let fresh = lock(slot).take();
         if let Some((tap, rate)) = fresh {
             // A new player: its sound from the start, the old one's let go.
@@ -271,5 +324,6 @@ fn host_run(
         }
         // design-lint: allow(ui-blocking-io) ENG-082: the host's sound thread, not the screen's.
         std::thread::sleep(HOST_EVERY);
+        beat.round(began.elapsed(), HOST_EVERY);
     }
 }

@@ -1060,6 +1060,66 @@ fn near_sound(p: &Pair) -> (xirius_session::remote_audio::Stats, u64) {
     (sound.stats().unwrap_or_default(), sound.starved())
 }
 
+/// The most the machine (not the screens) held each side's sound thread up since the last
+/// call: the near side's, the host's.
+fn held_up(p: &Pair) -> (Duration, Duration) {
+    let near = p
+        .near
+        .transport
+        .far
+        .as_ref()
+        .and_then(|f| f.sound())
+        .map_or(Duration::ZERO, super::sound::NearSound::take_late);
+    let host = p
+        .host
+        .remote
+        .host
+        .as_ref()
+        .and_then(|l| l.op.sound())
+        .map_or(Duration::ZERO, super::sound::HostSound::take_late);
+    (near, host)
+}
+
+/// The most a sound thread may be held up by the machine during a measure that counts: half
+/// of what the near side keeps queued.
+const HELD_UP_AT_MOST: Duration = Duration::from_millis(10);
+
+/// Measures tried before the machine is said too busy to measure the sound.
+const TRIES: usize = 5;
+
+/// Runs `measure` (what it found wrong, or nothing), again while the machine held a sound
+/// thread up longer than [`HELD_UP_AT_MOST`] during it, at most [`TRIES`] times: a busy test
+/// machine stops every thread now and then, and the sound with it, whatever this side does.
+/// A measure that counts must find nothing wrong; when none counts, the test fails saying so.
+/// The screens' own slowness is never a reason to measure again: the threads do not wait
+/// for them, and sound fed from the screens' thread would fail.
+fn measured(p: &mut Pair, mut measure: impl FnMut(&mut Pair) -> Result<(), String>) {
+    let mut held = Vec::new();
+    for _ in 0..TRIES {
+        held_up(p);
+        let found = measure(p);
+        let (near, host) = held_up(p);
+        if near <= HELD_UP_AT_MOST && host <= HELD_UP_AT_MOST {
+            if let Err(wrong) = found {
+                panic!("{wrong}");
+            }
+            return;
+        }
+        held.push((near, host));
+    }
+    panic!(
+        "the machine held the sound's threads up past {HELD_UP_AT_MOST:?} in all {TRIES}          measures, so the sound could not be measured (near side, host): {held:?}"
+    );
+}
+
+/// Each of `found` that is not 0, said.
+fn none_of(found: &[(&str, u64)], at: &str) -> Result<(), String> {
+    match found.iter().find(|(_, n)| *n != 0) {
+        Some((what, n)) => Err(format!("{n} {what}: {at}")),
+        None => Ok(()),
+    }
+}
+
 /// How far behind the host's playhead the near side's is, in seconds.
 fn behind(p: &Pair) -> f64 {
     let map = xirius_core::tempo::TempoMap::from_project(&p.host.project());
@@ -1128,21 +1188,31 @@ fn the_host_s_sound_reaches_the_near_side_where_the_host_plays_and_is_not_silent
     );
     // Both screens held up, as on a busy PC: the sound goes on without them, with no gap,
     // and the near side is no further behind.
-    let (before, starved) = near_sound(&p);
     let hold = Duration::from_millis(1_500);
-    std::thread::sleep(hold);
-    p.now += hold;
-    p.step();
-    let (after, still) = near_sound(&p);
-    assert_eq!(still, starved, "the output never ran dry");
-    assert_eq!(after.dropouts, before.dropouts, "{after:?}");
-    assert_eq!(after.skipped, before.skipped, "{after:?}");
-    assert_eq!(after.concealed, before.concealed, "{after:?}");
-    let held = behind(&p);
-    assert!(
-        (held - first).abs() < 0.1,
-        "after the hold the near side plays {held:.3} s behind the host, {first:.3} s before"
-    );
+    measured(&mut p, |p| {
+        let (before, starved) = near_sound(p);
+        std::thread::sleep(hold);
+        p.now += hold;
+        p.step();
+        let (after, still) = near_sound(p);
+        none_of(
+            &[
+                ("frames the output ran dry for", still - starved),
+                ("dropouts", after.dropouts - before.dropouts),
+                ("skipped", after.skipped - before.skipped),
+                ("concealed", after.concealed - before.concealed),
+            ],
+            &format!("{after:?}"),
+        )?;
+        let held = behind(p);
+        if (held - first).abs() >= 0.1 {
+            return Err(format!(
+                "after the hold the near side plays {held:.3} s behind the host, {first:.3} s before"
+            ));
+        }
+        Ok(())
+    });
+    let (after, _) = near_sound(&p);
     // The way stalls instead (a relay can, for a second or more), and gives it all at once:
     // what came late is dropped rather than played late, and the near side is as close again.
     let until = Instant::now() + hold;
@@ -1163,35 +1233,52 @@ fn the_host_s_sound_reaches_the_near_side_where_the_host_plays_and_is_not_silent
 
 #[test]
 fn the_host_s_sound_has_no_gap_while_both_screens_step_slowly_or_stall() {
-    let mut p = Pair::new();
+    let (mut p, near) = Pair::start_heard(wire::pair(ROUND_TRIP / 2), |_| {});
     play_heard(&mut p);
-    let (before, _) = near_sound(&p);
     let first = behind(&p);
-    // The screens step every 50 ms (a heavy song drawing), and once stop for 200 ms; their
-    // clock is the real one, as in use.
-    let mut last = Instant::now();
-    for i in 0..60 {
-        let wait = if i == 30 { 200 } else { 50 };
-        std::thread::sleep(Duration::from_millis(wait));
-        let now = Instant::now();
-        p.now += now - last;
-        last = now;
-        p.host.remote_step(p.now, false);
-        p.near.remote_step(p.now, false);
-    }
-    // From the first packet on, not one frame was missing: none dropped, none concealed, and
-    // the output never ran dry.
-    let (after, starved) = near_sound(&p);
-    assert_eq!(starved, 0, "the output never ran dry: {after:?}");
-    assert_eq!(after.dropouts, 0, "{after:?}");
-    assert_eq!(after.skipped, 0, "{after:?}");
-    assert_eq!(after.concealed, 0, "{after:?}");
-    assert!(after.received > before.received + 100, "{after:?}");
-    let now_behind = behind(&p);
-    assert!(
-        (now_behind - first).abs() < 0.1,
-        "the near side plays {now_behind:.3} s behind the host, {first:.3} s at first"
-    );
+    measured(&mut p, |p| {
+        let (before, starved) = near_sound(p);
+        near.take_longest_quiet();
+        // The screens step every 50 ms (a heavy song drawing), and once stop for 200 ms;
+        // their clock is the real one, as in use.
+        let mut last = Instant::now();
+        for i in 0..60 {
+            let wait = if i == 30 { 200 } else { 50 };
+            std::thread::sleep(Duration::from_millis(wait));
+            let now = Instant::now();
+            p.now += now - last;
+            last = now;
+            p.host.remote_step(p.now, false);
+            p.near.remote_step(p.now, false);
+        }
+        // Not one frame was missing: none dropped, none concealed, and the output never ran
+        // dry.
+        let (after, still) = near_sound(p);
+        none_of(
+            &[
+                ("frames the output ran dry for", still - starved),
+                ("dropouts", after.dropouts - before.dropouts),
+                ("skipped", after.skipped - before.skipped),
+                ("concealed", after.concealed - before.concealed),
+            ],
+            &format!("{after:?}"),
+        )?;
+        // The host's sound went out all along, the screens stopped or not.
+        let quiet = near.take_longest_quiet();
+        if quiet > Duration::from_millis(60) {
+            return Err(format!("the host sent no sound for {quiet:?}"));
+        }
+        if after.received <= before.received + 100 {
+            return Err(format!("the sound stopped coming: {after:?}"));
+        }
+        let now_behind = behind(p);
+        if (now_behind - first).abs() >= 0.1 {
+            return Err(format!(
+                "the near side plays {now_behind:.3} s behind the host, {first:.3} s at first"
+            ));
+        }
+        Ok(())
+    });
     p.near.toggle_play();
     p.until_heard(|p| !p.host.transport.playing);
 }
