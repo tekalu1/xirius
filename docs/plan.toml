@@ -9439,6 +9439,26 @@ phase = "v1.1"
 source = "2026-12-25 の持ち主の依頼（離れた自分の PC からの操作）"
 after = ["UI-391"]
 done_when = "再生中・編集中・保存中に切っても、つなぎ直した後に両側の曲が一致し、同じコマンドが 2 回実行されない。切れている間は編集を断り、理由を画面に出す"
+status = "done"
+tests = [
+    "xirius-ui remote::tests::resume::an_edit_and_a_save_cut_anywhere_on_their_way_run_once_when_the_link_is_back",
+    "xirius-ui remote::tests::resume::a_save_running_on_the_host_s_worker_as_the_link_is_cut_finishes_once",
+    "xirius-ui remote::tests::resume::edits_cut_in_the_middle_of_their_row_go_on_from_the_first_that_did_not_come",
+    "xirius-ui remote::tests::resume::a_whole_song_cut_as_it_comes_back_is_sent_again_and_the_edit_waiting_goes_once",
+    "xirius-ui remote::tests::resume::an_edit_the_host_s_song_no_longer_has_a_place_for_is_counted_and_said",
+    "xirius-ui remote::tests::resume::cut_while_the_host_plays_both_sides_agree_once_the_link_is_back_and_it_plays_again",
+    "xirius-ui remote::tests::resume::a_link_cut_again_and_again_leaves_one_song_with_each_edit_once",
+    "xirius-ui remote::tests::resume::a_host_that_says_nothing_for_seconds_is_said_not_to_answer_and_takes_no_new_edit",
+    "xirius-ui remote::tests::resume::a_host_with_nothing_to_say_is_never_said_not_to_answer",
+    "xirius-ui remote::tests::resume::a_song_whose_sound_the_host_cannot_prepare_gives_way_to_another_asked_from_here",
+    "xirius-ui remote::tests::resume::played_at_once_as_the_link_is_back_a_windowed_host_plays_over_the_new_link",
+    "xirius-ui remote::view::tests::a_host_that_does_not_answer_is_said_at_once_and_counted_from_its_last_word",
+    "xirius-remote::it lost::a_host_held_up_for_some_seconds_keeps_its_link",
+    "xirius-remote::it lost::a_host_slow_to_answer_again_and_again_keeps_its_link",
+    "xirius-remote::it lost::a_host_gone_quiet_is_found_lost_after_the_idle_timeout_and_reached_again_once_back",
+    "xirius-remote::it lost::a_host_that_lets_devices_in_again_is_reached_within_seconds",
+    "xirius-remote::it lost::a_device_revoked_while_its_link_was_quiet_is_told_at_the_next_attempt",
+]
 
 [[item]]
 id = "ARC-066"
