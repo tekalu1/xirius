@@ -407,6 +407,35 @@ fn a_click_on_the_near_sides_card_is_taken_over_the_settings() {
     assert_eq!(under(&mut s), before);
 }
 
+/// What the AI is told while this PC waits for the host's song, and while it asks whether to
+/// save: why it waits, not 「保存中です」.
+#[test]
+fn the_ai_is_told_why_it_waits_for_the_hosts_song_or_a_question() {
+    let ask = |s: &mut Studio, name: &str| {
+        let (job, answer) = xirius_mcp::Job::new(
+            name,
+            serde_json::Map::new(),
+            xirius_core::session::RunOptions::human(),
+        );
+        s.ai_job(job);
+        answer.try_recv().expect("answered at once")
+    };
+    let (mut s, _g) = editing();
+    stage(&mut s).opening = Some(super::Opening::Asked);
+    assert!(s.remote_opening_holds());
+    for name in ["track.list", "track.add.audio"] {
+        let refused = ask(&mut s, name).expect_err(name);
+        assert_eq!(refused.message, crate::opening::TITLE, "{name}");
+    }
+    let (mut s, _g) = editing();
+    s.ask_save(crate::unsaved::After::Close, false);
+    assert!(s.unsaved.is_some());
+    for name in ["track.list", "track.add.audio"] {
+        let refused = ask(&mut s, name).expect_err(name);
+        assert_eq!(refused.message, crate::ai::ASKING_SAVE, "{name}");
+    }
+}
+
 /// Two PCs of one name: the one operating this PC is told by its id, so only it is 「接続中」. A
 /// side that gives no id falls back to the name.
 #[test]
