@@ -603,6 +603,46 @@ fn a_save_from_the_other_pc_of_a_song_never_saved_goes_beside_the_last_song() {
     );
 }
 
+/// The answer to a save the host made under a name of its own says the name, not where on
+/// the host the song went.
+#[test]
+fn the_answer_to_a_save_of_a_song_never_saved_names_no_folder_of_the_host() {
+    use xirius_remote::proto::ToNear;
+    let folder = tempfile::tempdir().unwrap();
+    let host = host_with_a_new_song(folder.path());
+    let name = xirius_session::export::sanitize(&host.project().name);
+    let mut p = Pair::link_to(host, wire::pair(ROUND_TRIP / 2));
+    p.near.remote.ask(ToHost::Resend).unwrap();
+    p.until(|p| p.near.song.shadow().is_some_and(|s| !s.is_offline()));
+    p.settle();
+    p.near.song.run("project.save", json!({})).unwrap();
+    p.now += super::STEP;
+    p.near.remote_step(p.now, false);
+    // The answer as it arrives, read here before the near side takes it.
+    let end = Instant::now() + Duration::from_secs(60);
+    let answer = 'answer: loop {
+        assert!(Instant::now() < end, "no answer in a minute");
+        p.now += super::STEP;
+        p.host.remote_step(p.now, false);
+        let now = p.now;
+        while let Some(event) = p.near_wire().recv(now) {
+            if let wire::Event::Frame(Frame::Op(body)) = event
+                && let ToNear::Done { result, .. } = proto::decode::<ToNear>(&body).unwrap()
+            {
+                break 'answer result.expect("saved");
+            }
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    };
+    assert_eq!(
+        p.host.song.dir(),
+        Some(folder.path().join("Songs").join(&name))
+    );
+    assert_eq!(answer["path"], json!(name), "{answer}");
+    let place = folder.path().file_name().unwrap().to_string_lossy();
+    assert!(!answer.to_string().contains(&*place), "{answer}");
+}
+
 #[test]
 fn looks_and_settings_of_this_side_change_the_copy_as_its_own() {
     let mut p = Pair::new();
@@ -937,6 +977,9 @@ fn cut_here_gives_this_device_its_own_song_sound_and_start_screen_back() {
 fn the_near_side_is_drawn_again_only_when_something_came_and_hears_a_lost_link_once() {
     let mut p = Pair::new();
     p.settle();
+    // The lists this side asked for as it linked are answered first (the host reads them in
+    // the background, on the real clock): an answer is something to draw.
+    p.until_heard(|p| p.near.remote.far.lists_asked() == 0);
     let near_steps = |p: &mut Pair, steps: usize| {
         (0..steps)
             .map(|_| {

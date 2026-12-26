@@ -32,6 +32,7 @@ use xirius_remote::proto::{
 };
 use xirius_session::output::OutputMode;
 
+use super::more::host::scrub_value;
 use super::sound::HostSound;
 use super::wire::SoundOut;
 use crate::studio::Studio;
@@ -611,7 +612,9 @@ impl Studio {
         let head = self.tell_head(op);
         op.out.push(Outgoing::Op(ToNear::Done {
             seq,
-            result: result.map(|r| r.data).map_err(scrub),
+            // A file of this PC is named by its last part alone, as in an error: a song never
+            // saved is saved under a folder chosen here, and the answer would say which.
+            result: result.map(|r| scrub_value(r.data)).map_err(scrub),
             delta,
             head,
         }));
