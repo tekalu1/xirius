@@ -395,9 +395,6 @@ impl Studio {
         if let Some(far) = &mut self.transport.far {
             far.hang_up();
         }
-        if let Some(far) = &mut self.transport.far {
-            far.hang_up();
-        }
         self.transport.playing = false;
         self.after_edit();
     }
