@@ -683,6 +683,40 @@ fn a_lost_link_waits_a_second_then_says_so_and_then_asks() {
     );
 }
 
+/// The link up and the host saying nothing for some seconds (ARC-065): 「〈名前〉 から応答があり
+/// ません」 at once, counted from its last word, with 「切断」; the link then found lost goes on
+/// counting from there to 「つなぎ直しています」; a host that answers again is said to be there.
+#[test]
+fn a_host_that_does_not_answer_is_said_at_once_and_counted_from_its_last_word() {
+    let (mut s, g) = editing();
+    let id = stage::sample_id(0);
+    let last = std::time::Instant::now() - std::time::Duration::from_secs(6);
+    stage(&mut s).link.as_mut().unwrap().silent_since = Some(last);
+    assert!(s.remote_tick());
+    assert_eq!(s.remote_view.lost_since, Some(last));
+    let card = s.remote_card().expect("said at once");
+    assert!(matches!(card, Card::Silent { secs: 6, .. }), "{card:?}");
+    assert_eq!(card.title_text(), format!("{STUDIO} から応答がありません"));
+    assert_eq!(card.body(), "応答があるまで編集できません");
+    assert_eq!(card.buttons(), vec![super::bar::Button::Cut]);
+    let tag = super::bar::tag(&s, &s.bar_layout(g.size.0)).unwrap();
+    assert_eq!(tag.icon(), "spinner");
+    // Found lost: trying again, still counted from the last word.
+    stage(&mut s).linked(id, LinkState::Reconnecting { attempt: 1 });
+    let _ = s.remote_tick();
+    assert_eq!(s.remote_view.lost_since, Some(last));
+    assert!(matches!(s.remote_card(), Some(Card::Again { secs: 6, .. })));
+    // It answers again: the card goes, and it is said.
+    stage(&mut s).linked(id, LinkState::Ready);
+    let _ = s.remote_tick();
+    assert!(s.remote_card().is_none());
+    assert!(
+        s.toast
+            .as_ref()
+            .is_some_and(|t| t.done && t.text.contains(STUDIO))
+    );
+}
+
 /// The menu says the round trip the link measured (here a link of 100 ms each way), above
 /// 「切断」; a link that has none, or is not ready, says nothing of it. The row takes no press.
 #[test]

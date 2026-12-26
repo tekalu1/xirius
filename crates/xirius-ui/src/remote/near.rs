@@ -55,6 +55,8 @@ pub(crate) struct Shadow {
     dropped: usize,
     /// The link is down: edits are refused and the song stays as it is.
     offline: bool,
+    /// The host does not answer for now: new edits are refused, and what waits stays.
+    silent: bool,
     /// When something was last sent or taken, and whether the fingerprint was compared since.
     active_at: Instant,
     checked: bool,
@@ -80,6 +82,7 @@ impl Shadow {
             outbox: Vec::new(),
             dropped: 0,
             offline: true,
+            silent: false,
             active_at: now,
             checked: true,
             texts: HashMap::new(),
@@ -144,6 +147,12 @@ impl Shadow {
         self.offline = true;
     }
 
+    /// The host does not answer (`true`), or answers again: while it does not, new edits are
+    /// refused, saying so, and what was sent waits for its answer as it is.
+    pub(crate) fn set_silent(&mut self, silent: bool) {
+        self.silent = silent;
+    }
+
     /// Runs `name` for the person. `None` when it is the near side's own (a look, a setting):
     /// the song runs it as without a host.
     pub(crate) fn run(
@@ -179,6 +188,9 @@ impl Shadow {
         }
         if self.offline {
             return Err(OFFLINE.into());
+        }
+        if self.silent {
+            return Err(SILENT.into());
         }
         let raw = match args {
             Value::Object(m) => m.clone(),
@@ -441,6 +453,9 @@ impl Shadow {
 
 /// What the screen says while the link to the host is down.
 pub(crate) const OFFLINE: &str = "ホストとのつながりが切れています。つながると編集できます";
+
+/// What the screen says while the host does not answer.
+pub(crate) const SILENT: &str = "ホストから応答がありません。応答があると編集できます";
 
 /// Makes the copy `to` without a step of its history.
 fn follow_to(session: &mut Session, to: &Project) -> Result<(), CmdError> {

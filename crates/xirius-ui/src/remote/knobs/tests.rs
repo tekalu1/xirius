@@ -45,6 +45,7 @@ impl Pair {
             route: None,
             dropped: 0,
             rtt: None,
+            silent_since: None,
         });
         near.near_linked(Box::new(n), id);
         let mut pair = Pair { host, near, now };

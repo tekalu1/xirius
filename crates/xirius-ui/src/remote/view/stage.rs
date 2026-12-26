@@ -112,6 +112,7 @@ impl Stage {
             route: None,
             dropped: 0,
             rtt: None,
+            silent_since: None,
         });
     }
 }

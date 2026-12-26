@@ -507,6 +507,7 @@ fn link(state: LinkState) -> LinkView {
         route: None,
         dropped: 0,
         rtt: None,
+        silent_since: None,
     }
 }
 

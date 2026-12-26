@@ -5,7 +5,9 @@
 //! saved state, with a menu (「切断」); in a narrow window only the icon, its name in a tip. While
 //! the link is cut the mark takes no press and a card covers the body: 「つなぎ直しています」
 //! (after a second), then 「つながりません」 (after half a minute, or at once when the host is
-//! off or refuses), or 「〈名前〉 で操作しています」 when another PC took the song.
+//! off or refuses), or 「〈名前〉 で操作しています」 when another PC took the song. A link that is up
+//! while the host has said nothing for some seconds is covered too: 「〈名前〉 から応答がありません」
+//! (ARC-065).
 //!
 //! On the host: 「〈名前〉 で操作しています」 while another PC operates it, and every other press
 //! and key waits for 「ここで操作する」.
@@ -27,6 +29,8 @@ pub const AGAIN: &str = "もう一度";
 pub const NO_EDIT: &str = "つながるまで編集できません";
 pub const KEPT: &str = "変更は、相手の PC の下書きに残っています";
 pub const RECONNECTING: &str = "につなぎ直しています";
+pub const SILENT: &str = "から応答がありません";
+pub const NO_EDIT_SILENT: &str = "応答があるまで編集できません";
 pub const UNREACHABLE: &str = "につながりません";
 pub const OPERATING: &str = "で操作しています";
 
@@ -89,6 +93,8 @@ impl Button {
 pub enum Card {
     /// Trying again: how long it has been.
     Again { name: String, secs: u64 },
+    /// The link is up and the host says nothing: how long it has been.
+    Silent { name: String, secs: u64 },
     /// Not trying any more; `retry` when trying again can help.
     Lost { name: String, retry: bool },
     /// Another PC operates the host (`who`), or operates this one (on the host).
@@ -103,7 +109,7 @@ impl Card {
     /// The buttons, from the left; the last has the keys first.
     pub fn buttons(&self) -> Vec<Button> {
         match self {
-            Card::Again { .. } => vec![Button::Cut],
+            Card::Again { .. } | Card::Silent { .. } => vec![Button::Cut],
             Card::Lost { retry: true, .. } => vec![Button::Cut, Button::Again],
             Card::Lost { retry: false, .. } => vec![Button::Cut],
             Card::Using { host: false, .. } => vec![Button::Cut, Button::Take],
@@ -115,6 +121,7 @@ impl Card {
     fn title(&self) -> (&'static str, &str, &'static str) {
         match self {
             Card::Again { name, .. } => ("spinner", name, RECONNECTING),
+            Card::Silent { name, .. } => ("spinner", name, SILENT),
             Card::Lost { name, .. } => ("alert", name, UNREACHABLE),
             Card::Using { who, .. } => ("cable", who, OPERATING),
         }
@@ -128,6 +135,7 @@ impl Card {
     pub fn body(&self) -> String {
         match self {
             Card::Again { .. } => NO_EDIT.into(),
+            Card::Silent { .. } => NO_EDIT_SILENT.into(),
             Card::Lost { .. } => KEPT.into(),
             Card::Using { song, .. } => song.clone(),
         }
@@ -145,6 +153,8 @@ pub struct Tag {
     pub narrow: bool,
     /// Trying again went on too long: the card lets the person choose.
     pub given_up: bool,
+    /// The host does not answer, the link up.
+    pub silent: bool,
     /// The round trip to the host in milliseconds, when the connection measured one.
     pub rtt_ms: Option<u64>,
 }
@@ -164,6 +174,7 @@ impl Tag {
 
     pub fn icon(&self) -> &'static str {
         match self.phase {
+            Phase::Ready if self.silent => "spinner",
             // Taken: the link is there, another PC has the song.
             Phase::Ready | Phase::Taken => "cable",
             Phase::Connecting | Phase::Again if !self.given_up => "spinner",
@@ -237,6 +248,7 @@ pub fn tag(s: &Studio, l: &BarLayout) -> Option<Tag> {
         phase,
         name,
         given_up,
+        silent: link.silent_since.is_some(),
         rtt_ms,
     })
 }
@@ -325,6 +337,11 @@ impl Studio {
         let lost = self.remote_view.lost_since?;
         let gone = Instant::now().saturating_duration_since(lost);
         match Phase::of(&link.state) {
+            // Said at once: it has been some seconds already.
+            Phase::Ready if link.silent_since.is_some() => Some(Card::Silent {
+                name,
+                secs: gone.as_secs(),
+            }),
             Phase::Ready | Phase::Connecting => None,
             Phase::Again if gone < CARD_AFTER => None,
             Phase::Again if gone < GIVE_UP => Some(Card::Again {
@@ -743,7 +760,7 @@ fn paint_card(pen: &mut Pen, s: &Studio, g: &Geometry, card: &Card, hover: Optio
         body,
         Align::Left,
     );
-    if let Card::Again { secs, .. } = card {
+    if let Card::Again { secs, .. } | Card::Silent { secs, .. } = card {
         pen.digits(
             &format!("{secs} 秒経過"),
             FontSize::Small,

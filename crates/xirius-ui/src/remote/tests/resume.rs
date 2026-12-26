@@ -29,9 +29,7 @@ fn cuttable_saved(folder: &std::path::Path) -> (Pair, wire::TestWire) {
 /// The network goes now, and both sides hear it.
 fn cut(p: &mut Pair, way: &wire::TestWire) {
     way.cut(p.now);
-    p.until(|p| {
-        p.near.remote.near.as_ref().is_some_and(|n| n.closed) && !p.host.remote.operated()
-    });
+    p.until(|p| p.near.remote.near.as_ref().is_some_and(|n| n.closed) && !p.host.remote.operated());
 }
 
 /// The network is back: a new link, as the network side makes one. Returns its way.
@@ -93,13 +91,22 @@ fn an_edit_and_a_save_cut_anywhere_on_their_way_run_once_when_the_link_is_back()
         }
         cut(&mut p, &way);
         assert_eq!(named(&p.near, &name), 1, "{at}: the edit stays shown");
-        p.near.run_command("track.add.audio", json!({"name": "While down"}));
-        assert_eq!(p.near.error.as_deref(), Some(crate::remote::near::OFFLINE), "{at}");
+        p.near
+            .run_command("track.add.audio", json!({"name": "While down"}));
+        assert_eq!(
+            p.near.error.as_deref(),
+            Some(crate::remote::near::OFFLINE),
+            "{at}"
+        );
         assert_eq!(named(&p.near, "While down"), 0, "{at}");
         p.near.error = None;
         resume(&mut p);
         assert_eq!(named(&p.host, &name), 1, "{at}: run once there");
-        assert_eq!(p.host.song.versions().len(), versions + 1, "{at}: saved once");
+        assert_eq!(
+            p.host.song.versions().len(),
+            versions + 1,
+            "{at}: saved once"
+        );
         assert_eq!(named(&p.near, &name), 1, "{at}");
         assert_eq!(
             p.host.project().content_hash(),
@@ -112,28 +119,52 @@ fn an_edit_and_a_save_cut_anywhere_on_their_way_run_once_when_the_link_is_back()
 }
 
 /// A save the host's window runs on its worker, the link cut while it runs: it finishes there
-/// once, and once the link is back the song comes with it and nothing goes again.
+/// once (while the link is down, or after it is back), and once the link is back the song
+/// comes with it and nothing goes again.
 #[test]
 fn a_save_running_on_the_host_s_worker_as_the_link_is_cut_finishes_once() {
-    let folder = tempfile::tempdir().unwrap();
-    let (mut p, way) = cuttable_saved(folder.path());
-    p.host.bind_window_io();
-    let versions = p.host.song.versions().len();
-    p.near.run_command("version.save", json!({"name": "Mid"}));
-    p.near
-        .song
-        .run("track.add.audio", json!({"name": "After the save"}))
-        .unwrap();
-    p.until(|p| p.host.saving.is_some());
-    cut(&mut p, &way);
-    resume(&mut p);
-    assert_eq!(p.host.song.versions().len(), versions + 1);
-    assert_eq!(named(&p.host, "After the save"), 1);
-    assert_eq!(p.near.error, None);
-    assert_eq!(
-        p.host.project().content_hash(),
-        p.near.project().content_hash()
-    );
+    for done_while_down in [true, false] {
+        let folder = tempfile::tempdir().unwrap();
+        let (mut p, way) = cuttable_saved(folder.path());
+        p.host.bind_window_io();
+        // Read from the disk: a window reads its list of versions later, on a worker.
+        let kept = |s: &Studio| {
+            s.song
+                .session()
+                .store()
+                .unwrap()
+                .list_versions()
+                .unwrap()
+                .len()
+        };
+        let versions = kept(&p.host);
+        p.near.run_command("version.save", json!({"name": "Mid"}));
+        p.near
+            .song
+            .run("track.add.audio", json!({"name": "After the save"}))
+            .unwrap();
+        p.until(|p| p.host.saving.is_some());
+        cut(&mut p, &way);
+        // The window goes on with its worker, the link down or back.
+        if done_while_down {
+            p.host.wait_for_save();
+            resume(&mut p);
+        } else {
+            relink(&mut p);
+            p.until(|p| p.host.remote.operated());
+            p.host.wait_for_save();
+            p.until(|p| resumed(p));
+            p.settle();
+        }
+        assert_eq!(kept(&p.host), versions + 1, "{done_while_down}");
+        assert_eq!(named(&p.host, "After the save"), 1, "{done_while_down}");
+        assert_eq!(p.near.error, None, "{done_while_down}");
+        assert_eq!(
+            p.host.project().content_hash(),
+            p.near.project().content_hash(),
+            "{done_while_down}"
+        );
+    }
 }
 
 /// Edits sent one after another, the link cut between them: those that came ran, the others
@@ -278,6 +309,206 @@ fn cut_while_the_host_plays_both_sides_agree_once_the_link_is_back_and_it_plays_
                 .and_then(|f| f.stats())
                 .is_some_and(|s| s.received > before + 100)
     });
+}
+
+/// One step of the near side alone: the host's screen is held up (a heavy job, a PC gone to
+/// sleep) and reads nothing, the network still up.
+fn near_only(p: &mut Pair) {
+    p.now += crate::remote::STEP;
+    p.near.remote_step(p.now, false);
+}
+
+/// The near side says the host does not answer.
+fn silent(p: &Pair) -> bool {
+    p.near
+        .remote
+        .link()
+        .is_some_and(|l| l.silent_since.is_some())
+}
+
+/// The host's screen held up, the network still up: a few seconds without a word from it,
+/// and this side says it does not answer and takes no new edit. What was sent before stays
+/// shown and waits; once the host goes on it is answered, once, and edits are taken again.
+#[test]
+fn a_host_that_says_nothing_for_seconds_is_said_not_to_answer_and_takes_no_new_edit() {
+    let (mut p, _) = cuttable();
+    p.near
+        .song
+        .run("track.add.audio", json!({"name": "Sent"}))
+        .unwrap();
+    let held = p.now;
+    // The host said it is there at most a little before: not long enough yet.
+    while p.now < held + Duration::from_millis(2_500) {
+        near_only(&mut p);
+    }
+    assert!(!silent(&p), "a few seconds are not enough");
+    p.near
+        .run_command("track.add.audio", json!({"name": "Before"}));
+    assert_eq!(p.near.error, None);
+    while p.now < held + Duration::from_secs(6) {
+        near_only(&mut p);
+    }
+    assert!(silent(&p), "said not to answer");
+    p.near
+        .run_command("track.add.audio", json!({"name": "While silent"}));
+    assert_eq!(p.near.error.as_deref(), Some(crate::remote::near::SILENT));
+    assert_eq!(named(&p.near, "While silent"), 0, "not shown, so not lost");
+    assert_eq!(named(&p.near, "Sent"), 1, "what was sent stays shown");
+    assert_eq!(named(&p.near, "Before"), 1);
+    assert_eq!(p.near.song.shadow().map(|s| s.waiting()), Some(2));
+    p.near.error = None;
+    // The host goes on.
+    p.until(|p| !silent(p));
+    p.settle();
+    assert_eq!(named(&p.host, "Sent"), 1);
+    assert_eq!(named(&p.host, "Before"), 1);
+    assert_eq!(named(&p.host, "While silent"), 0);
+    p.near
+        .run_command("track.add.audio", json!({"name": "After"}));
+    assert_eq!(p.near.error, None);
+    p.settle();
+    assert_eq!(named(&p.host, "After"), 1);
+    assert_eq!(
+        p.host.project().content_hash(),
+        p.near.project().content_hash()
+    );
+}
+
+/// Linked and left alone for a long while, its song used or not, nothing played: the host
+/// has nothing to say, and this side never says it does not answer.
+#[test]
+fn a_host_with_nothing_to_say_is_never_said_not_to_answer() {
+    for used in [false, true] {
+        let mut p = if used {
+            cuttable().0
+        } else {
+            Pair::link(wire::pair(ROUND_TRIP / 2))
+        };
+        let end = p.now + Duration::from_secs(30);
+        while p.now < end {
+            p.step();
+            assert!(!silent(&p), "used: {used}");
+        }
+        assert!(!p.near.transport.playing && !p.host.transport.playing);
+    }
+}
+
+/// The host cannot prepare the sound of the song used from here, and its card waits for a
+/// person at the host: another song asked for from here, or a new one, replaces it there,
+/// nobody at the host needed.
+#[test]
+fn a_song_whose_sound_the_host_cannot_prepare_gives_way_to_another_asked_from_here() {
+    use xirius_session::output::OutputMode;
+    for new in [false, true] {
+        let folder = tempfile::tempdir().unwrap();
+        let failing = folder.path().join("Failing");
+        let prefix = failing.clone();
+        let _observe = xirius_core::io_test::observe(std::sync::Arc::new(move |op, path| {
+            if op == "prepare_graph" && path.starts_with(&prefix) {
+                return Err(std::io::Error::other("graph failed"));
+            }
+            Ok(())
+        }));
+        let mut host = Studio::sample();
+        host.keep = crate::keep::Keep::at(folder.path().join("keep"));
+        host.song.save_as(&failing).unwrap();
+        let dir = folder.path().join("Other");
+        let mut other = Studio::new(crate::song::Song::empty());
+        other
+            .song
+            .run("track.add.audio", json!({"name": "Other"}))
+            .unwrap();
+        other.song.save_as(&dir).unwrap();
+        host.keep
+            .remember(&dir, "Other", false, xirius_core::store::now_ms());
+        host.keep.settle_recent();
+        host.transport.mode = OutputMode::Silent { paced: true };
+        host.transport.bind_window();
+        let mut p = Pair::link_to(host, wire::pair(ROUND_TRIP / 2));
+        p.near.remote.ask(ToHost::Resend).unwrap();
+        p.until_heard(|p| {
+            p.host
+                .preparing
+                .as_ref()
+                .is_some_and(|c| c.failure.is_some())
+        });
+        p.until(|p| p.near.remote.songs().iter().any(|s| s.name == "Other"));
+        if new {
+            p.near.remote.new_song().unwrap();
+        } else {
+            let number = p
+                .near
+                .remote
+                .songs()
+                .iter()
+                .find(|s| s.name == "Other")
+                .unwrap()
+                .number;
+            p.near.remote.open_song(number).unwrap();
+        }
+        p.until_heard(|p| {
+            if p.near.remote.question().is_some() {
+                p.near.remote.answer(crate::unsaved::Choice::Discard);
+            }
+            p.host.song.dir().as_deref() != Some(failing.as_path())
+                && p.near.remote.opening().is_none()
+                && resumed(p)
+                && !p.host.sound_preparing()
+        });
+        p.settle();
+        assert_eq!(named(&p.near, "Other"), usize::from(!new), "new: {new}");
+        assert!(p.host.preparing.is_none(), "new: {new}");
+        assert!(p.host.transport.is_live(), "new: {new}");
+    }
+}
+
+/// Played as soon as the link is back, on a host as its window is: the player let go as the
+/// link went is prepared again as the song is used again, the play plays, and its sound comes
+/// over the new link, not the one cut.
+#[test]
+fn played_at_once_as_the_link_is_back_a_windowed_host_plays_over_the_new_link() {
+    let (mut p, way) =
+        Pair::start_heard(wire::pair_with(ROUND_TRIP / 2, BULK_LATER), windowed_host);
+    play_heard(&mut p);
+    cut(&mut p, &way);
+    let cut_heard = way.heard().lock().unwrap().len();
+    let again = relink(&mut p);
+    p.until(|p| p.host.remote.host.as_ref().is_some_and(|l| l.op.using()));
+    assert!(p.host.sound_preparing(), "prepared again as it is used");
+    p.until(|p| resumed(p));
+    assert!(!p.near.transport.playing);
+    let before = p
+        .near
+        .transport
+        .far
+        .as_ref()
+        .and_then(|f| f.stats())
+        .map_or(0, |s| s.received);
+    p.near.toggle_play();
+    p.until_heard(|p| {
+        p.host.transport.playing
+            && p.near
+                .transport
+                .far
+                .as_ref()
+                .and_then(|f| f.stats())
+                .is_some_and(|s| s.received > before + 100)
+    });
+    assert!(p.near.transport.playing);
+    assert!(p.near.error.is_none(), "{:?}", p.near.error);
+    let sound = again
+        .heard()
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|d| d[0] == proto::Datagram::Sound as u8)
+        .count();
+    assert!(sound > 100, "over the new link: {sound}");
+    assert_eq!(
+        way.heard().lock().unwrap().len(),
+        cut_heard,
+        "none on the cut one"
+    );
 }
 
 /// The link cut again and again, at every kind of moment: as edits go, as their answers come

@@ -134,6 +134,10 @@ pub struct LinkView {
     pub dropped: usize,
     /// The round trip to the host as the connection measured it, while it is ready and has one.
     pub rtt: Option<Duration>,
+    /// Since when the host has said nothing, once that has gone on for
+    /// [`xirius_remote::proto::SILENT_AFTER`] on a link that is up: the host does not answer
+    /// (its screen held up, or the link about to be found lost), and no edit is taken.
+    pub silent_since: Option<Instant>,
 }
 
 /// A song of the host's recent list. Only its name and time are sent; the host opens it by its
@@ -447,6 +451,7 @@ impl Remote {
             route: None,
             dropped: 0,
             rtt: None,
+            silent_since: None,
         });
         Ok(())
     }
@@ -693,6 +698,13 @@ impl crate::studio::Studio {
                 Route::Direct
             });
             let dropped = self.remote.near.as_ref().map_or(0, |n| n.dropped);
+            // A link made just now has heard nothing yet, and owes nothing.
+            let silent_since = self
+                .remote
+                .near
+                .as_ref()
+                .filter(|_| near_wire.is_none() && state == LinkState::Ready)
+                .and_then(|n| n.silent_since);
             self.remote.view = Some(LinkView {
                 host: DeviceId(key),
                 state,
@@ -700,6 +712,7 @@ impl crate::studio::Studio {
                 route,
                 dropped,
                 rtt,
+                silent_since,
             });
         }
         if let Some(host) = host
@@ -839,6 +852,9 @@ impl crate::studio::Studio {
             if self.near_step(&mut link, now).is_err() {
                 link.wire.close(xirius_remote::CloseCode::Protocol);
             }
+            if let Some(view) = self.remote.view.as_mut().filter(|v| v.host == link.host) {
+                view.silent_since = link.silent_since.filter(|_| view.state == LinkState::Ready);
+            }
             changed |= self.near_seen(&link) != before;
             self.remote.near = Some(link);
         }
@@ -849,6 +865,7 @@ impl crate::studio::Studio {
     fn near_seen(&self, link: &link::NearLink) -> link::Seen {
         link::Seen {
             heard: link.heard,
+            silent: link.silent_since.is_some(),
             playhead: self.playhead,
             playing: self.transport.playing,
             told: self.transport.far.as_ref().map(|f| f.told().clone()),

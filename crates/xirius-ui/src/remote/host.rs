@@ -292,6 +292,15 @@ impl Studio {
         if op.using() {
             self.play_held(op);
         }
+        // The player that could not be started waits for a person here; another song asked
+        // for from there replaces this one, nobody here needed.
+        if op
+            .asks
+            .iter()
+            .any(|a| matches!(a, ToHost::Open { .. } | ToHost::New))
+        {
+            self.drop_failed_preparation();
+        }
         if op.job.is_none() && !self.busy() {
             // A song being opened goes whole once it is open ([`Studio::follow_open`]), not
             // first as a change.
@@ -574,13 +583,7 @@ impl Studio {
         }
     }
 
-    fn run_remote(
-        &mut self,
-        op: &mut Operated,
-        seq: Seq,
-        name: &str,
-        args: Map<String, Value>,
-    ) {
+    fn run_remote(&mut self, op: &mut Operated, seq: Seq, name: &str, args: Map<String, Value>) {
         let project = self.project();
         let checked = xirius_core::commands::remote::check_incoming(
             self.song.registry(),

@@ -53,11 +53,16 @@ pub struct Ran {
     pub seq: Seq,
 }
 
-/// How often the near side says it is there when it says nothing else.
+/// How often each side says it is there when it says nothing else.
 pub const HERE_EVERY: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// How long the host waits without a word before it takes the song back.
 pub const GONE_AFTER: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// How long the near side waits without a word from the host before it says the host does
+/// not answer, and takes no edit until it does: the link may still be up (the host's screen
+/// held up by something long), or about to be found lost.
+pub const SILENT_AFTER: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// Near to host, on the operation stream.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -202,6 +207,10 @@ pub enum ToNear {
     Whole { serial: u64 },
     /// What the screen shows of the host beyond the song ([`crate::more`]).
     More(crate::more::Told),
+    /// Nothing else to say: the host is still there. Sent every [`HERE_EVERY`] that nothing
+    /// else is; the near side says the host does not answer after [`SILENT_AFTER`] without a
+    /// word.
+    Here,
 }
 
 /// A song of the host's recent list.
@@ -356,6 +365,7 @@ mod tests {
             result: Ok(serde_json::json!({"rows": []})),
         });
         assert_eq!(decode::<ToNear>(&encode(&more)).unwrap(), more);
+        assert_eq!(decode::<ToNear>(&encode(&ToNear::Here)), Ok(ToNear::Here));
         assert_eq!(
             decode::<ToHost>(br#"{"t":"more","m":"format_disk"}"#),
             Err(Malformed)

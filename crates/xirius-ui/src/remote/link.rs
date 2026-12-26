@@ -23,6 +23,9 @@ pub(crate) struct HostLink {
     pub(crate) closed: bool,
     /// When the other side last said anything.
     pub(crate) heard_at: Instant,
+    /// When this side last said something on the streams (the sound and the meters, lost on
+    /// the way without a word, do not count).
+    said_at: Instant,
 }
 
 impl HostLink {
@@ -33,6 +36,7 @@ impl HostLink {
             op,
             closed: false,
             heard_at: now,
+            said_at: now,
         }
     }
 }
@@ -63,7 +67,15 @@ impl Studio {
             return Ok(());
         }
         self.operated_step(&mut link.op, now);
-        for out in link.op.take_out() {
+        let mut out = link.op.take_out();
+        // Nothing to say for a while: the other side is told this side is still there, so that
+        // it can tell a host that does not answer.
+        if now.saturating_duration_since(link.said_at) >= proto::HERE_EVERY
+            && !out.iter().any(|o| !matches!(o, Outgoing::Datagram(_)))
+        {
+            out.push(Outgoing::Op(ToNear::Here));
+        }
+        for out in out {
             let frame = match out {
                 Outgoing::Op(m) => Frame::Op(proto::encode(&m)),
                 Outgoing::Bulk(b) => Frame::Bulk {
@@ -73,6 +85,9 @@ impl Studio {
                 Outgoing::Whole { serial, body } => Frame::Bulk { tag: serial, body },
                 Outgoing::Datagram(d) => Frame::Datagram(d),
             };
+            if !matches!(frame, Frame::Datagram(_)) {
+                link.said_at = now;
+            }
             link.wire.send(frame, now);
         }
         Ok(())
@@ -101,6 +116,8 @@ fn stray_found() {
 #[derive(Clone, PartialEq)]
 pub(crate) struct Seen {
     pub(crate) heard: u64,
+    /// The host does not answer (see [`NearLink::silent_since`]).
+    pub(crate) silent: bool,
     pub(crate) playhead: xirius_core::time::Tick,
     pub(crate) playing: bool,
     /// The host's play state as it told it last.
@@ -132,6 +149,12 @@ pub(crate) struct NearLink {
     early: Option<(u64, Bulk)>,
     /// When this side last said anything.
     said_at: Option<Instant>,
+    /// When anything last arrived from the host (from the first step on).
+    heard_at: Option<Instant>,
+    /// Since when the host has said nothing, once that has gone on for
+    /// [`proto::SILENT_AFTER`] while the link is up: it does not answer, and no edit is taken
+    /// until it does. What waits for its answer stays, and is answered or goes again.
+    pub(crate) silent_since: Option<Instant>,
 }
 
 impl NearLink {
@@ -151,6 +174,8 @@ impl NearLink {
             held: VecDeque::new(),
             early: None,
             said_at: None,
+            heard_at: None,
+            silent_since: None,
         }
     }
 
@@ -269,10 +294,12 @@ impl Studio {
             far.set(mode, max_ms);
         }
         // Closed, the wire says so on every call: it was heard once.
+        link.heard_at.get_or_insert(now);
         while !link.closed
             // design-lint: allow(ui-blocking-io) ARC-063: takes what the wire's threads queued, without waiting.
             && let Some(event) = link.wire.recv(now)
         {
+            link.heard_at = Some(now);
             match event {
                 Event::Closed => {
                     link.heard += 1;
@@ -282,9 +309,9 @@ impl Studio {
                 }
                 Event::Frame(Frame::Op(body)) => {
                     let message = proto::decode::<ToNear>(&body)?;
-                    // Said again now and then while no sound comes: what it changes is in
-                    // what is seen.
-                    let again = matches!(message, ToNear::Playing(_));
+                    // Said again now and then while no sound comes (and 「ここにいる」 while
+                    // nothing else is): what it changes is in what is seen.
+                    let again = matches!(message, ToNear::Playing(_) | ToNear::Here);
                     self.near_op(link, message, now);
                     if again {
                         continue;
@@ -304,6 +331,14 @@ impl Studio {
                 Event::Frame(Frame::Latest(_)) => return Err(Malformed),
             }
             link.heard += 1;
+        }
+        // The host has said nothing for a while: it does not answer, and no edit is taken
+        // until it does. A link lost is said by the network side, and refuses edits itself.
+        link.silent_since = link
+            .heard_at
+            .filter(|at| !link.closed && now.saturating_duration_since(*at) >= proto::SILENT_AFTER);
+        if let Some((shadow, _)) = self.song.shadow_mut() {
+            shadow.set_silent(link.silent_since.is_some());
         }
         self.near_send(link, now);
         Ok(())
@@ -425,7 +460,7 @@ impl Studio {
                 link.question = Some(Question::Unsaved { name, new_song });
             }
             ToNear::Refused { reason } => self.error = Some(reason),
-            ToNear::Whole { .. } => {}
+            ToNear::Whole { .. } | ToNear::Here => {}
             ToNear::More(told) => self.far_told(told, now),
         }
     }

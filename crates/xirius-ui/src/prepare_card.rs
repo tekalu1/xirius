@@ -458,6 +458,22 @@ impl Studio {
         }
     }
 
+    /// The player could not be started, and its card waits for 「もう一度」 or 「中止」 from a
+    /// person at this PC: it is let go, nothing being prepared any more. Another PC operating
+    /// this one asks for another song, which replaces this one, with nobody here. True when it
+    /// was let go.
+    pub(crate) fn drop_failed_preparation(&mut self) -> bool {
+        let failed = self
+            .preparing
+            .as_ref()
+            .is_some_and(|c| c.background && !c.cancelling && c.failure.is_some());
+        if !failed || self.transport.background_starting() {
+            return false;
+        }
+        self.preparing = None;
+        true
+    }
+
     pub(crate) fn prepare_continue(&mut self) {
         if self
             .preparing
