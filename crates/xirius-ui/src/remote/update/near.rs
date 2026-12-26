@@ -197,8 +197,14 @@ impl Studio {
                 }
                 UpdateState::Ended { last } => {
                     f.handle = None;
-                    let restarting = matches!(f.state, FarUpdate::Restarting)
-                        || matches!(last, Some(Step::Closing { .. } | Step::Restarting { .. }));
+                    // Only the newest state is kept for this PC, which looks once a frame: a
+                    // last word told just before the close is first read here.
+                    if let Some(step) =
+                        last.filter(|s| s.is_last() || matches!(s, Step::Closing { .. }))
+                    {
+                        f.told(step);
+                    }
+                    let restarting = matches!(f.state, FarUpdate::Restarting);
                     // Cut on the way: the update goes on there; it is followed again, a few
                     // times, while this PC can still ask.
                     let again = (!restarting && f.state.busy() && f.watches < WATCHES)

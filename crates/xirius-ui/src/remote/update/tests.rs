@@ -660,6 +660,92 @@ fn a_host_that_does_not_come_back_or_comes_back_as_it_was_is_said_with_what_to_d
     );
 }
 
+/// The host tells `step` and closes the stream at once, before this PC, which looks once a
+/// frame, has read anything: the card says `said`, and goes on saying it.
+fn told_and_closed(step: Step, said: &str) {
+    let now = Instant::now();
+    let mut s = near();
+    let end = follow(&mut s);
+    end.tell(step);
+    end.close();
+    s.update_follow(now);
+    let shown = card(&s);
+    assert_eq!(shown.note.as_deref(), Some(said));
+    assert_eq!(
+        shown.button,
+        Some((super::UPDATE_THERE.into(), false)),
+        "it can be asked again"
+    );
+    s.update_follow(now + Duration::from_secs(5));
+    assert_eq!(card(&s).note.as_deref(), Some(said));
+}
+
+#[test]
+fn nothing_newer_told_just_before_the_stream_closes_is_still_said() {
+    told_and_closed(Step::Latest, near::LATEST);
+}
+
+#[test]
+fn a_failure_told_just_before_the_stream_closes_is_still_said() {
+    let why = "更新を確かめられませんでした";
+    told_and_closed(Step::Failed { why: why.into() }, why);
+}
+
+#[test]
+fn an_update_no_longer_going_on_told_just_before_the_stream_closes_is_still_said() {
+    told_and_closed(Step::Idle, near::STOPPED);
+}
+
+/// With the device there to ask again: an update that ended is not followed again, one cut on
+/// the way is.
+#[test]
+fn only_an_update_cut_on_the_way_is_followed_again() {
+    let folder = tempfile::tempdir().unwrap();
+    let (_host, mut s, id) = crate::remote::tests::loopback_with(folder.path(), Studio::sample());
+    let mut after = |step: Step| {
+        let (_, end) = pipe(Ask::Start);
+        s.remote.following = Some(Following::new(
+            id,
+            ("1.2.0".into(), "1.1.0".into()),
+            Box::new(NearEnd(end.0.clone())),
+        ));
+        end.tell(step);
+        end.close();
+        s.update_follow(Instant::now());
+        s.remote.far_update().unwrap().2
+    };
+    assert_eq!(after(Step::Latest), FarUpdate::Failed(near::LATEST.into()));
+    let failed = Step::Failed { why: "断".into() };
+    assert_eq!(after(failed), FarUpdate::Failed("断".into()));
+    let cut = Step::Downloading {
+        got: 1,
+        total: None,
+    };
+    assert!(after(cut).busy(), "followed again");
+}
+
+#[test]
+fn the_song_told_just_before_the_stream_closes_opens_again() {
+    let now = Instant::now();
+    let song = || Some(SONG.to_string());
+    for step in [
+        Step::Closing { song: song() },
+        Step::Restarting { song: song() },
+    ] {
+        let mut s = near();
+        let end = follow(&mut s);
+        end.tell(step.clone());
+        s.remote.view = Some(link(LinkState::Connecting));
+        end.close();
+        s.update_follow(now);
+        assert_eq!(s.remote.far_update().unwrap().2, FarUpdate::Restarting);
+        s.remote.view = Some(link(LinkState::Ready));
+        s.update_follow(now + Duration::from_secs(20));
+        let opened = s.remote.reopen.as_ref().map(|(n, _)| n.clone());
+        assert_eq!(opened, song(), "{step:?}");
+    }
+}
+
 #[test]
 fn the_card_offers_the_update_only_as_the_host_says_and_this_pc_s_own_when_it_is_older() {
     use xirius_remote::update::Offer;
