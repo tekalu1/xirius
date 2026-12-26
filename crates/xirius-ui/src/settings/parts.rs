@@ -128,11 +128,13 @@ pub fn seg_with(
     side: f32,
 ) -> Rect {
     let face = b.c.paper;
-    seg_faced(b, x, y, items, h, pad, min_w, side, face)
+    let wide = |label: &str| scene::width(label, FontSize::Caption);
+    seg_faced(b, x, y, items, h, pad, min_w, side, face, wide)
 }
 
-/// [`seg_with`] with the face the chosen button holds raised: the settings' is the paper, the
-/// start screen's PC switch the thumb's face (UI-391).
+/// [`seg_with`] with the face the chosen button holds raised and how wide a label is: the
+/// settings' are the paper and an estimate, the start screen's PC switch's the thumb's face and
+/// the text as drawn, for names of any letters (UI-391).
 #[allow(clippy::too_many_arguments)]
 pub fn seg_faced(
     b: &mut B,
@@ -144,6 +146,7 @@ pub fn seg_faced(
     min_w: f32,
     side: f32,
     on_face: gpui::Hsla,
+    wide: impl Fn(&str) -> f32,
 ) -> Rect {
     let c = b.c;
     let widths: Vec<f32> = items
@@ -152,7 +155,7 @@ pub fn seg_faced(
             let text = if s.label.is_empty() {
                 0.0
             } else {
-                scene::width(s.label, FontSize::Caption)
+                wide(s.label)
             };
             let icon = if s.icon.is_some() { 14.0 } else { 0.0 };
             let gap = if icon > 0.0 && text > 0.0 { 4.0 } else { 0.0 };
@@ -179,7 +182,7 @@ pub fn seg_faced(
                 ink,
             ),
             (icon, _) => {
-                let tw = scene::width(s.label, FontSize::Caption);
+                let tw = wide(s.label);
                 let iw = if icon.is_some() { 18.0 } else { 0.0 };
                 let tx = r.x + (bw - tw - iw) / 2.0;
                 if let Some(i) = icon {
