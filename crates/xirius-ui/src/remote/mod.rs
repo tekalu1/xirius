@@ -611,6 +611,7 @@ impl crate::studio::Studio {
         if self.remote.parting.is_none() {
             return false;
         }
+        // Whatever has the session, an AI's look too, holds the close up: it goes on after.
         let leaving =
             self.leaving_ready || self.window_ask == Some(WindowAsk::Quit) || self.saving.is_some();
         if leaving && self.unsaved.is_none() {

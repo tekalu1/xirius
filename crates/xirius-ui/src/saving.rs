@@ -92,6 +92,20 @@ impl Saving {
     pub fn veil(&self) -> bool {
         crate::wait::now().saturating_duration_since(self.since) >= crate::wait::OVERLAY_AFTER
     }
+    /// Only a look at the song (MCP-009): the session is with the worker, and nothing of the
+    /// song is written, now or once it is back.
+    fn only_looks(&self) -> bool {
+        let command = self
+            .mcp
+            .as_ref()
+            .map(|m| m.job.command.as_str())
+            .or(self.command.as_ref().map(|c| c.0.as_str()));
+        command.is_some_and(crate::ai::looks_only)
+            && self.mcp.as_ref().is_none_or(|m| m.result.is_none())
+            && self.target.is_none()
+            && self.leaving.is_none()
+            && self.after_open.is_none()
+    }
     pub fn cancellable(&self) -> bool {
         self.target.is_some() && self.mcp.is_none() && self.command.is_none()
     }
@@ -155,6 +169,12 @@ pub(crate) const ARA_LATE_LEAVING: &str =
     "プラグインの編集が届きません。未保存の変更が残っています";
 
 impl Studio {
+    /// Whether the song is being written, or changed on its worker. `saving` alone says only
+    /// that the session is away: an AI's look at the song takes it as well.
+    pub(crate) fn writing_song(&self) -> bool {
+        self.saving.as_ref().is_some_and(|s| !s.only_looks())
+    }
+
     #[cfg(test)]
     pub(crate) fn wait_for_save(&mut self) {
         let deadline = Instant::now() + std::time::Duration::from_secs(10);

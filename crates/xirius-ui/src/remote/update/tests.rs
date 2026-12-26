@@ -408,6 +408,52 @@ fn what_keeps_the_host_from_updating_is_said_and_nothing_is_asked_of_its_feed() 
     assert_eq!(started.count(), 0);
 }
 
+/// An AI only looking at the song borrows it as a save does, and nothing is saved (MCP-009):
+/// the update is not held up for it, whether the person works meanwhile or not.
+#[test]
+fn an_ai_looking_at_the_song_does_not_keep_the_host_from_updating() {
+    let (_tmp, mut s, started, _) = updatable("looks");
+    s.save_test_delay = Duration::from_millis(200);
+    // On the song's worker, as in a window ([`Studio::ai_job`]).
+    let ask = |s: &mut Studio, name: &str, on_worker: fn(&mut Studio, xirius_mcp::Job)| {
+        let (job, answer) = xirius_mcp::Job::new(
+            name,
+            serde_json::Map::new(),
+            xirius_core::session::RunOptions::human(),
+        );
+        on_worker(s, job);
+        assert!(s.saving.is_some(), "{name} is on the song's worker");
+        answer
+    };
+    for on_worker in [Studio::io_command_for_mcp, Studio::read_on_worker] {
+        let answer = ask(&mut s, "track.list", on_worker);
+        assert_eq!(s.update_cannot(), None, "nothing is saved");
+        s.wait_for_save();
+        answer.recv().unwrap().expect("the look is answered");
+    }
+    // What writes the song still keeps the update waiting, and so does an edit.
+    let answer = ask(&mut s, "track.add.audio", Studio::io_command_for_mcp);
+    assert_eq!(s.update_cannot(), Some(serve::CANNOT_SAVING));
+    s.wait_for_save();
+    answer.recv().unwrap().expect("edited");
+    let answer = ask(&mut s, "project.save", |s, job| s.save_for_mcp(job, None));
+    assert_eq!(s.update_cannot(), Some(serve::CANNOT_SAVING));
+    s.wait_for_save();
+    answer.recv().unwrap().expect("saved");
+    // Looks that go on all the while do not stop an update on its way: the close waits for
+    // the one it meets.
+    let (host_end, near_end) = pipe(Ask::Start);
+    let mut looks = vec![ask(&mut s, "track.list", Studio::io_command_for_mcp)];
+    s.remote.serving.incoming.push(Box::new(host_end));
+    serve_until(&mut s, Duration::ZERO, |s, gone| {
+        if !gone && s.saving.is_none() && looks.len() < 5 {
+            looks.push(ask(s, "track.list", Studio::io_command_for_mcp));
+        }
+        gone
+    });
+    assert_eq!(started.count(), 1, "{:?}", near_end.steps());
+}
+
 #[test]
 fn a_second_press_follows_the_update_going_on_and_a_watch_says_what_is_left() {
     let (_tmp, mut s, started, _) = updatable("twice");
