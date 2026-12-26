@@ -1981,3 +1981,17 @@ fn a_play_the_host_cannot_start_is_said_and_the_button_goes_back() {
     assert_eq!(p.near.error.as_deref(), Some("出力を開けません"));
     assert!(!p.host.transport.playing);
 }
+
+/// Stopped, the near side goes back to where it played from, as with this PC's own song.
+#[test]
+fn stopping_the_host_s_song_goes_back_to_where_it_played_from() {
+    let (mut p, _) = Pair::start_heard(wire::pair(ROUND_TRIP / 2), |_| {});
+    let at = 1920 * 4;
+    p.near.seek(at);
+    play_heard(&mut p);
+    assert!(p.near.playhead > at);
+    p.near.stop_transport();
+    assert_eq!(p.near.playhead, at, "back at once");
+    p.until_heard(|p| !p.host.transport.playing && p.host.playhead == at);
+    p.until(|p| p.near.playhead == at && !p.near.transport.playing);
+}
