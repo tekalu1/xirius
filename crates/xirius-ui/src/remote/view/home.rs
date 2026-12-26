@@ -32,6 +32,10 @@ pub const NOT_SAVED: &str = "相手の PC でこの PC を登録できません�
 pub const FAR: &str = "相手の PC につながりません";
 pub const ONLY_HERE: &str = "この PC の曲だけ開けます";
 pub const UNREACHABLE_WHY: &str = "電源かインターネットが切れているか、Xirius が起動していません";
+/// The host's own screen took its song back.
+pub const TAKEN_BACK_WHY: &str = "相手の PC の画面で操作が始まったため、つながりを切りました";
+/// The host is linked to another PC: operated from it, or operating it.
+pub const BUSY_WHY: &str = "相手の PC は、ほかの PC とつながっています";
 pub const RETRY: &str = "もう一度";
 pub const DROP: &str = "一覧から外す";
 pub const RE_ADD: &str = "接続コードを入力…";
@@ -605,6 +609,20 @@ fn paint_placeholder(pen: &mut Pen, l: &crate::home::HomeLayout) {
     }
 }
 
+/// What the start screen says under its head while the chosen PC cannot be used.
+pub fn dead_why(s: &Studio, phase: Phase) -> Option<&'static str> {
+    use xirius_remote::{LinkState, OfflineReason};
+    match phase {
+        Phase::Unreachable => Some(UNREACHABLE_WHY),
+        // In use there: by the person at the host, who took it back, or by another PC.
+        Phase::Taken => Some(match s.remote_src().link().map(|l| l.state.clone()) {
+            Some(LinkState::Offline(OfflineReason::Busy)) => BUSY_WHY,
+            _ => TAKEN_BACK_WHY,
+        }),
+        _ => None,
+    }
+}
+
 /// Why the chosen PC's songs are not there, in the list's place, and what can be done.
 fn paint_message(
     pen: &mut Pen,
@@ -645,7 +663,7 @@ fn paint_message(
     match phase {
         Phase::Unreachable | Phase::Taken => {
             pen.text(
-                UNREACHABLE_WHY,
+                dead_why(s, phase).unwrap_or_default(),
                 FontSize::Small,
                 Weight::Regular,
                 c.ink,

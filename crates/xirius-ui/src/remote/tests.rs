@@ -1762,30 +1762,115 @@ fn two_devices_pair_link_and_edit_over_the_loopback() {
     assert!(near.home.as_ref().is_some_and(|h| h.host.is_none()));
 }
 
+/// The host takes its song back (its 「ここで操作する」): here the song's screen stays, under the
+/// card 「<host> で操作しています」 with 「切断」 and 「ここで操作する」, and the link is not made
+/// again by itself. 「ここで操作する」 operates the same song again; 「切断」 gives this PC its
+/// own song and start screen back.
 #[test]
-fn taken_back_over_the_loopback_the_near_side_stops_and_does_not_link_again() {
+fn taken_back_over_the_loopback_the_song_stays_under_a_card_that_takes_it_again() {
+    use super::view::bar::{Button, Card, Spot};
     let folder = tempfile::tempdir().unwrap();
     let (mut host, mut near, hosted) = loopback(folder.path());
     use_open(&mut host, &mut near);
+    // As opening the host's song from the start screen leaves it.
+    near.home = None;
+    let name = near.remote_host_name(hosted).unwrap();
+    let song = host.project().name.clone();
+    let hash = host.project().content_hash();
     host.remote.take_back();
     until_net(&mut host, &mut near, |_, n| {
-        n.remote.link().is_some_and(|l| l.state.is_final())
+        n.remote_tick();
+        n.remote.link().is_some_and(|l| l.state.is_final()) && n.remote_card().is_some()
     });
     assert_eq!(
         near.remote.link().unwrap().state,
         super::LinkState::Offline(super::OfflineReason::TakenBack),
         "said why, and not trying again"
     );
-    near.remote_step(Instant::now(), false);
-    assert!(near.remote.near.is_none());
-    assert!(near.song.shadow().is_none(), "this device's own song");
-    assert!(near.transport.far.is_none());
-    assert!(
-        near.home.as_ref().is_some_and(|h| h.host == Some(hosted)),
-        "the start screen, the host chosen and saying it is in use"
+    // A while later: the same, and no link made again by itself.
+    let until = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < until {
+        host.remote_step(Instant::now(), false);
+        near.remote_step(Instant::now(), false);
+        near.remote_tick();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(near.home.is_none(), "the song's screen stays");
+    assert!(near.song.shadow().is_some(), "the host's song stays shown");
+    assert_eq!(near.project().content_hash(), hash);
+    assert!(!near.transport.playing);
+    assert_eq!(
+        near.remote_card(),
+        Some(Card::Using {
+            who: name.clone(),
+            song: song.clone(),
+            host: false
+        })
+    );
+    assert_eq!(
+        near.remote.link().unwrap().state,
+        super::LinkState::Offline(super::OfflineReason::TakenBack)
     );
     assert!(!host.remote.operated());
     assert!(host.remote.host.is_none());
+    // 「ここで操作する」, pressed on the card: the same song, operated from here again.
+    let g = near.geometry(1440.0, 860.0);
+    let press = |s: &mut Studio, b: Button| {
+        let r = s.remote_rect(&g, Spot::Button(b)).expect("the button");
+        assert!(s.remote_card_press(&g, r.x + r.w / 2.0, r.y + r.h / 2.0));
+    };
+    press(&mut near, Button::Take);
+    until_net(&mut host, &mut near, |h, n| {
+        n.remote_tick();
+        h.remote.operated()
+            && n.song.shadow().is_some_and(|s| !s.is_offline())
+            && n.remote_card().is_none()
+            && n.project().content_hash() == h.project().content_hash()
+    });
+    assert_eq!(near.project().name, song);
+    assert!(near.home.is_none());
+    near.song
+        .run("track.add.audio", json!({"name": "Again"}))
+        .unwrap();
+    until_net(&mut host, &mut near, |h, _| {
+        track_named(h, "Again").is_some()
+    });
+    // Taken back again, and 「切断」 here: this PC's own song and start screen.
+    host.remote.take_back();
+    until_net(&mut host, &mut near, |_, n| {
+        n.remote_tick();
+        matches!(n.remote_card(), Some(Card::Using { host: false, .. }))
+    });
+    press(&mut near, Button::Cut);
+    until_net(&mut host, &mut near, |_, n| {
+        n.remote_tick();
+        n.song.shadow().is_none()
+    });
+    assert!(near.transport.far.is_none());
+    assert!(near.remote.near.is_none());
+    assert!(near.home.is_some(), "the start screen");
+    assert!(near.remote_card().is_none());
+    assert!(!host.remote.operated());
+}
+
+/// Taken back while only linked (the start screen, no song of the host's open): the start
+/// screen says the host's screen took it, not that the host cannot be reached.
+#[test]
+fn taken_back_on_the_start_screen_says_the_host_took_it() {
+    use super::view::{Phase, home};
+    let folder = tempfile::tempdir().unwrap();
+    let (mut host, mut near, hosted) = loopback(folder.path());
+    host.remote.take_back();
+    until_net(&mut host, &mut near, |_, n| {
+        n.remote.link().is_some_and(|l| l.state.is_final())
+    });
+    near.remote_step(Instant::now(), false);
+    near.remote_tick();
+    assert!(near.song.shadow().is_none());
+    assert!(near.home.as_ref().is_some_and(|h| h.host == Some(hosted)));
+    let said = home::dead_why(&near, Phase::Taken).expect("why");
+    assert_ne!(said, home::UNREACHABLE_WHY);
+    assert_eq!(said, home::TAKEN_BACK_WHY);
 }
 
 /// Waits for what the application FIFO holds, as leaving does: a device dropped closes there,
