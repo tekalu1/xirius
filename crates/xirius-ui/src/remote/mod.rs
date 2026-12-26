@@ -202,6 +202,22 @@ pub struct Remote {
     /// The song the host had open as it closed for its update, opened again once it is back,
     /// and since when.
     pub(crate) reopen: Option<(String, Instant)>,
+    /// The window asked remote control to start once its settings are read
+    /// ([`crate::studio::Studio::remote_start_tick`]): how it starts. Gone once that is decided.
+    start: Option<Starter>,
+}
+
+/// How remote control starts once the settings turn it on: the window's on the network with
+/// this person's folder for its keys; a test's on this machine, in a folder of its own.
+pub(crate) type Starter = Box<dyn FnOnce(xirius_remote::Settings) -> Result<net::Net, String>>;
+
+/// What one [`crate::studio::Studio::remote_start_tick`] did.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct StartTick {
+    /// The settings read came in: the screen shows them.
+    pub(crate) changed: bool,
+    /// Remote control started: the window drives it from now on.
+    pub(crate) started: bool,
 }
 
 impl fmt::Debug for Remote {
@@ -522,36 +538,70 @@ impl crate::studio::Studio {
         self.remote.net = None;
     }
 
-    /// Starts remote control when the settings file turns it on (`remote.preview`, written by
-    /// hand): off, nothing is made (no key, no socket, no timer). True when on.
-    pub(crate) fn start_remote(&mut self) -> bool {
-        let (on, relay) = {
+    /// The window opens: remote control starts once its settings are read, when they turn it
+    /// on (`remote.preview`, written by hand). See [`Studio::remote_start_tick`].
+    pub(crate) fn start_remote_once_read(&mut self) {
+        self.start_remote_once_read_with(Box::new(|settings| {
+            let dir = xirius_remote::store::default_dir().map_err(|e| e.to_string())?;
+            net::Net::start(settings, xirius_remote::Store::new(dir), device_name())
+                .map_err(|e| e.to_string())
+        }));
+    }
+
+    /// As [`Studio::start_remote_once_read`], started by `starter`.
+    pub(crate) fn start_remote_once_read_with(&mut self, starter: Starter) {
+        self.remote.start = Some(starter);
+    }
+
+    /// Every poll of the window until it is decided: the settings' first read is taken, and
+    /// once it is in, remote control starts when it turns it on. Decided once, as the window
+    /// opened: a change after that waits for the next start. Off (and a missing or broken
+    /// file is off), nothing is made and nothing is left (no key, no socket, no timer). The
+    /// window's thread never waits for the read: it is taken when it has come.
+    pub(crate) fn remote_start_tick(&mut self) -> StartTick {
+        if self.remote.start.is_none() {
+            return StartTick::default();
+        }
+        let changed = self.settings_reload();
+        let (read, on, relay) = {
             let settings = self
                 .song
                 .settings()
-                // design-lint: allow(ui-blocking-io) ARC-063: the settings in memory, read once as the window opens.
+                // design-lint: allow(ui-blocking-io) ARC-063: the settings in memory; the read itself is on its own thread.
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
             (
+                settings.first_read_in(),
                 settings.prefs.bool(xirius_remote::net::PREF_PREVIEW),
                 settings.prefs.text(xirius_remote::net::PREF_RELAY),
             )
         };
+        if !read {
+            return StartTick {
+                changed,
+                started: false,
+            };
+        }
+        let Some(starter) = self.remote.start.take() else {
+            return StartTick::default();
+        };
         if !on {
-            return false;
+            return StartTick {
+                changed,
+                started: false,
+            };
         }
         let started = xirius_remote::Settings::from_values(true, &relay)
             .map_err(|e| e.to_string())
-            .and_then(|settings| {
-                let dir = xirius_remote::store::default_dir().map_err(|e| e.to_string())?;
-                net::Net::start(settings, xirius_remote::Store::new(dir), device_name())
-                    .map_err(|e| e.to_string())
-            });
+            .and_then(starter);
         match started {
             Ok(net) => self.remote.net = Some(Box::new(net)),
             Err(e) => self.remote.failed = Some(e),
         }
-        true
+        StartTick {
+            changed: true,
+            started: true,
+        }
     }
 
     /// What the network side has for the screen: the device started, a device registered, a

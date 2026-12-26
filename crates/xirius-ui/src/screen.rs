@@ -1206,6 +1206,8 @@ impl Screen {
             return;
         };
         let mut idle = studio.idle();
+        let remote = studio.remote_start_tick();
+        idle.changed |= remote.changed;
         if !studio.live_midi.assign.commands.is_empty() {
             let g = geometry(&studio, window);
             idle.changed |= studio.run_midi_commands(&g);
@@ -1225,6 +1227,9 @@ impl Screen {
             None
         };
         drop(studio);
+        if remote.started {
+            drive_remote(window, cx);
+        }
         self.loading_windows
             .sync_after_poll(&self.studio, window, cx);
         if let Some(job) = restart {
@@ -2771,8 +2776,10 @@ pub fn run(opts: Options) {
                         watch(window, cx, !scripted);
                         watch_editor_bar(window, cx);
                         watch_plugin_status(window, cx);
-                        if !scripted && studio.borrow_mut().start_remote() {
-                            drive_remote(window, cx);
+                        // Remote control starts once the settings are read, from the polls
+                        // ([`Screen::poll_idle`]); a script's window never starts it.
+                        if !scripted {
+                            studio.borrow_mut().start_remote_once_read();
                         }
                         let _activation =
                             Some(cx.observe_window_activation(window, |this, window, cx| {

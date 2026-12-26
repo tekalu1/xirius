@@ -1653,7 +1653,9 @@ fn a_revocation_and_a_host_taken_off_are_saved_on_the_link_s_threads() {
 fn with_remote_control_off_nothing_is_made() {
     let mut s = Studio::sample();
     // Off unless the settings file says so: no key, no socket, no timer, nothing sent.
-    assert!(!s.start_remote());
+    s.start_remote_once_read();
+    assert!(!s.remote_start_tick().started);
+    assert!(s.remote.start.is_none(), "decided once");
     assert!(s.remote.net.is_none());
     assert!(!s.remote.available());
     assert!(!s.remote_step(Instant::now(), false));
@@ -1670,4 +1672,103 @@ fn with_remote_control_off_nothing_is_made() {
     s.remote_step(Instant::now(), false);
     s.toggle_play();
     assert_eq!(super::sound::started(), started);
+}
+
+/// As the window opens (ARC-063): the song is the window's, the settings file is read on its
+/// own thread, and remote control starts once that read is in, with the file's relay. A file
+/// that does not turn it on (missing, broken, or off) makes nothing, and what was decided as
+/// the window opened stays until the next start.
+#[test]
+fn remote_control_starts_from_the_settings_file_once_the_window_has_read_it() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    const RELAY: &str = "https://relay.example.invalid";
+    let folder = crate::shot::TestFolder::new("xirius-remote-start-");
+    let opened = |name: &str, prefs: Option<&str>| {
+        let dir = folder.path().join(name).join("settings");
+        std::fs::create_dir_all(&dir).unwrap();
+        if let Some(text) = prefs {
+            std::fs::write(dir.join("prefs.toml"), text).unwrap();
+        }
+        let mut s = Studio::new(crate::song::Song::empty());
+        s.song.bind_window_resources();
+        s.song.load_settings(&dir);
+        {
+            let settings = s.song.settings().lock().unwrap();
+            assert!(
+                !settings.first_read_in(),
+                "the window does not read on its thread"
+            );
+            assert!(!settings.prefs.bool(xirius_remote::net::PREF_PREVIEW));
+        }
+        let asked = Rc::new(RefCell::new(Vec::new()));
+        let keys = folder.path().join(name).join("keys");
+        let (told, store) = (asked.clone(), keys.clone());
+        s.start_remote_once_read_with(Box::new(move |settings| {
+            told.borrow_mut().push(settings);
+            let store = xirius_remote::Store::new(store);
+            super::net::Net::start(xirius_remote::Settings::loopback(), store, "host".into())
+                .map_err(|e| e.to_string())
+        }));
+        (s, asked, keys, dir)
+    };
+    // Polled as the window polls, until it is decided.
+    let decided = |s: &mut Studio| {
+        let end = Instant::now() + Duration::from_secs(10);
+        let mut started = false;
+        while s.remote.start.is_some() {
+            assert!(Instant::now() < end, "the settings were read");
+            started |= s.remote_start_tick().started;
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        started
+    };
+    // Some polls more, with the file changed meanwhile: they start nothing.
+    let later = |s: &mut Studio, dir: &std::path::Path, text: &str| {
+        std::fs::write(dir.join("prefs.toml"), text).unwrap();
+        let end = Instant::now() + Duration::from_millis(800);
+        while Instant::now() < end {
+            assert_eq!(s.remote_start_tick(), super::StartTick::default());
+            s.settings_reload();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+
+    // Turned on in the file: started with what it says.
+    let on = format!("[remote]\npreview = true\nrelay = \"{RELAY}\"\n");
+    let (mut s, asked, keys, dir) = opened("on", Some(&on));
+    assert!(decided(&mut s), "remote control started");
+    assert_eq!(
+        *asked.borrow(),
+        [xirius_remote::Settings::from_values(true, RELAY).unwrap()]
+    );
+    let end = Instant::now() + Duration::from_secs(10);
+    while !s.remote.available() {
+        assert!(Instant::now() < end, "the device came up");
+        s.remote_step(Instant::now(), false);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(keys.exists());
+    later(&mut s, &dir, "[remote]\npreview = false\n");
+    assert!(s.remote.available(), "on until the next start");
+    assert_eq!(asked.borrow().len(), 1);
+
+    // Not written, broken, or off: nothing is made, and turning it on later starts nothing.
+    for (name, prefs) in [
+        ("missing", None),
+        ("broken", Some("[remote\npreview = true\n")),
+        ("off", Some("[remote]\npreview = false\n")),
+    ] {
+        let (mut s, asked, keys, dir) = opened(name, prefs);
+        assert!(!decided(&mut s), "{name}");
+        later(&mut s, &dir, &on);
+        assert!(asked.borrow().is_empty(), "{name}");
+        assert!(
+            s.remote.net.is_none() && s.remote.failure().is_none(),
+            "{name}"
+        );
+        assert!(!s.remote.available() && !s.remote.active(), "{name}");
+        assert!(!s.remote_step(Instant::now(), false), "{name}");
+        assert!(!keys.exists(), "{name}: no key");
+    }
 }
