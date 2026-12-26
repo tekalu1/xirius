@@ -19,7 +19,7 @@ crates/xirius-ui/src/ai/endpoint.rs	sync_all	1
 crates/xirius-ui/src/ai/endpoint.rs	write	1
 crates/xirius-ui/src/ai/endpoint.rs	write_all	1
 crates/xirius-ui/src/ai/mod.rs	ai_run	1
-crates/xirius-ui/src/ai/mod.rs	run	1
+crates/xirius-ui/src/ai/mod.rs	run	2
 crates/xirius-ui/src/ai/mod.rs	xirius_mcp :: persist :: run_and_persist	2
 crates/xirius-ui/src/ai/serve.rs	lock	1
 crates/xirius-ui/src/ancillary_io.rs	lock	1
@@ -302,4 +302,5 @@ crates/xirius-ui/src/transport.rs	run_command	1
 crates/xirius-ui/src/transport.rs	run_macro	1
 crates/xirius-ui/src/transport.rs	seek	4
 crates/xirius-ui/src/transport/prepared.rs	lock	1
+crates/xirius-ui/src/transport/prepared.rs	seek	1
 crates/xirius-ui/src/transport/prepared.rs	std :: thread :: sleep	2
