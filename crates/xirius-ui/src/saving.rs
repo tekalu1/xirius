@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::Instant;
 
-use xirius_core::error::{CmdError, CmdResult, PluginStateFailure};
+use xirius_core::error::{CmdError, CmdResult, ErrorCode, PluginStateFailure};
 use xirius_core::session::{RunOptions, RunResult, SaveProgress, Session};
 
 use crate::studio::{FileRequest, Geometry, Rect, Studio};
@@ -122,6 +122,14 @@ pub fn failure_text(error: &CmdError) -> String {
             |os| format!("保存できません（{os}）"),
         ),
     }
+}
+
+/// Something was tried on the disk and failed (a full disk, a plugin's state not taken), as
+/// against a save refused before anything was written (a permission, an answer awaited).
+fn tried_to_write(error: &CmdError) -> bool {
+    matches!(error.code, ErrorCode::Io | ErrorCode::Corrupt)
+        || error.io_kind.is_some()
+        || error.save_reason.is_some()
 }
 
 fn plugin_failure_reason(reason: PluginStateFailure) -> &'static str {
@@ -1151,6 +1159,7 @@ impl Studio {
         for failure in &failures {
             self.save_failed(failure);
         }
+        let asked_by_ai = save.mcp.is_some();
         if let Some(mcp) = save.mcp.take() {
             let reply = match (&result, failures.first()) {
                 (Err(error), _) | (_, Some(error)) => Err(error.clone()),
@@ -1256,6 +1265,10 @@ impl Studio {
                 // waiting for it any more (UI-282).
                 self.drop_update_install("保存を中止したため、更新を取りやめました".into());
             }
+            // The AI's save refused before anything was written (its permission, an answer
+            // awaited, the song busy): the AI is told why, and the screen's save is as it was.
+            // A write tried and failed is said as for any save.
+            Err(error) if asked_by_ai && !tried_to_write(&error) => {}
             Err(error) => {
                 self.save_failed(&error);
                 // UI-282: the close was stopped, so nothing is put in later.

@@ -557,6 +557,63 @@ pub(crate) fn looks_leave_the_saved_mark_alone(s: &mut Studio, during: &str) {
     assert_eq!(mark(s), before, "{during}: a refused look");
 }
 
+/// The AI's save refused before anything is written (its permission is 編集): the AI is told
+/// why, and the screen's save is as it was. The song is not said to be unsaveable, and a close
+/// asks whether to save it, the person able to (a refused save said 「保存できません」 and a
+/// close offered only to go on without saving).
+#[test]
+fn the_ai_s_save_refused_by_its_permission_leaves_the_screen_s_save_alone() {
+    let root = crate::shot::TestFolder::new("xirius-ui-review-");
+    let mut s = Studio::sample();
+    s.song.save_as(&root.path().join("song")).unwrap();
+    s.bind_window_io();
+    assert_eq!(
+        s.song.session().ai_permission(),
+        xirius_core::AiPermission::Edit
+    );
+    s.song
+        .run("track.add.audio", json!({"name": "Unsaved"}))
+        .unwrap();
+    s.after_edit();
+    assert_eq!(s.save_mark(), crate::keep::SaveMark::Unsaved);
+    let call = request(&mut s, "project.save", json!({}), RunOptions::ai("AI"));
+    s.wait_for_save();
+    let refused = call.join().unwrap().expect_err("編集 does not save");
+    assert_eq!(refused.code, xirius_core::error::ErrorCode::Denied);
+    assert!(s.song.session().is_dirty());
+    assert_eq!(s.keep.failed, None, "not said to be unsaveable");
+    assert!(
+        s.toast.as_ref().is_none_or(|t| !t.alert),
+        "{:?}",
+        s.toast.as_ref().map(|t| &t.text)
+    );
+    assert_eq!(s.save_mark(), crate::keep::SaveMark::Unsaved);
+    // The close asks whether to save, and saving is there to choose.
+    assert!(!s.request_close());
+    let ask = s.save_question().expect("変更を保存しますか");
+    assert!(!ask.new_song);
+
+    // Allowed to save, and the write fails: said as for any save.
+    let root = crate::shot::TestFolder::new("xirius-ui-review-");
+    let mut s = Studio::sample();
+    s.song.save_as(&root.path().join("song")).unwrap();
+    s.bind_window_io();
+    s.song
+        .session_mut()
+        .set_ai_permission(xirius_core::AiPermission::Save)
+        .unwrap();
+    s.song
+        .run("track.add.audio", json!({"name": "Unsaved"}))
+        .unwrap();
+    s.after_edit();
+    s.save_test_failure = true;
+    let call = request(&mut s, "project.save", json!({}), RunOptions::ai("AI"));
+    s.wait_for_save();
+    assert!(call.join().unwrap().is_err());
+    assert!(s.keep.failed.is_some(), "a write that failed is said");
+    assert_eq!(s.save_mark(), crate::keep::SaveMark::Failed);
+}
+
 #[test]
 fn external_reads_and_automatic_adoption_preserve_held_pc_keys() {
     let (_root, mut s) = setup();
