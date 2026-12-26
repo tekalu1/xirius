@@ -1909,6 +1909,130 @@ fn closing_another_pcs_song_cuts_the_link_and_leaves_no_notice_behind() {
     );
 }
 
+/// The host whose song, saved in `folder`, another PC operates: what that PC edits is not
+/// saved yet when `edit`.
+fn operated_saved_song(folder: &std::path::Path, edit: bool) -> (Pair, wire::TestWire) {
+    let mut host = Studio::new(crate::song::Song::empty());
+    host.song
+        .run("track.add.audio", json!({"name": "Saved"}))
+        .unwrap();
+    host.song.save_as(&folder.join("Saved")).unwrap();
+    host.after_edit();
+    let (h, n) = wire::pair(ROUND_TRIP / 2);
+    let watch = n.clone();
+    let mut p = Pair::link_to(host, (h, n));
+    p.near.remote.ask(ToHost::Resend).unwrap();
+    p.until(|p| p.near.song.shadow().is_some_and(|s| !s.is_offline()));
+    p.settle();
+    if edit {
+        p.near
+            .song
+            .run("track.add.audio", json!({"name": "Edited there"}))
+            .unwrap();
+        p.settle();
+        p.until(|p| p.host.song.unsaved());
+    }
+    assert!(p.host.remote.operated());
+    (p, watch)
+}
+
+/// The window's close the OS asked for (the caption's ×, Alt+F4, the taskbar), as the frame
+/// goes through it: true when the window goes.
+fn knock_to_close(s: &mut Studio) -> bool {
+    use crate::context::key_more::WindowAsk;
+    s.close_knock.set(true);
+    s.take_window_ask() == Some(WindowAsk::Quit) && s.close_now()
+}
+
+/// The person at the host closes its window while another PC operates it, nothing unsaved:
+/// the song comes back to this PC as with 「ここで操作する」 and the window goes. The other PC is
+/// told this Xirius is no longer there, not that the host's screen took the song.
+#[test]
+fn the_host_closes_while_another_pc_operates_it() {
+    let folder = tempfile::tempdir().unwrap();
+    let (mut p, watch) = operated_saved_song(folder.path(), false);
+    let mut gone = knock_to_close(&mut p.host);
+    for _ in 0..200 {
+        if gone {
+            break;
+        }
+        p.step();
+        p.host.poll_saving();
+        gone = p.host.take_window_ask().is_some() && p.host.close_now();
+    }
+    assert!(gone, "the window goes");
+    assert!(p.host.unsaved.is_none(), "nothing to ask");
+    assert!(!p.host.remote.operated());
+    assert!(p.host.remote.host.is_none());
+    // The window closed: the frame lets go of the device.
+    p.host.remote_window_closed();
+    assert_eq!(watch.closed_by_them(), Some(CloseCode::NotAccepting));
+}
+
+/// The same with an edit of the other PC not saved: 「変更を保存しますか」 shows on the host's
+/// screen. 「やめる」 keeps the window, and the song is this PC's to edit; the other PC is told
+/// the host's screen took it back, as with 「ここで操作する」.
+#[test]
+fn the_host_closes_while_operated_and_asks_and_stays_on_cancel() {
+    use crate::unsaved::Choice;
+    let folder = tempfile::tempdir().unwrap();
+    let (mut p, watch) = operated_saved_song(folder.path(), true);
+    assert!(!knock_to_close(&mut p.host), "the window stays");
+    p.until(|p| {
+        p.host.poll_saving();
+        p.host.unsaved.is_some() || p.host.saving.is_none() && !p.host.remote.operated()
+    });
+    assert!(p.host.save_question().is_some(), "「変更を保存しますか」");
+    assert!(!p.host.remote.operated(), "the song is back on this PC");
+    p.host.answer_save(Choice::Cancel);
+    p.until(|_| watch.closed_by_them().is_some());
+    assert_eq!(watch.closed_by_them(), Some(CloseCode::TakenBack));
+    assert!(p.host.window_ask.is_none(), "the window stays");
+    assert!(!p.host.input_blocked(), "this PC can edit");
+    assert!(p.host.remote.host.is_none());
+    p.host
+        .song
+        .run("track.add.audio", json!({"name": "Here"}))
+        .unwrap();
+    assert!(track_named(&p.host, "Here").is_some());
+}
+
+/// Over the network: the host's Xirius closes while this PC operates it, and this PC says at
+/// once that it cannot reach it (Xirius not running there), on its own start screen.
+#[test]
+fn the_near_side_hears_at_once_that_the_host_s_xirius_closed() {
+    use super::view::{Phase, home};
+    let folder = tempfile::tempdir().unwrap();
+    let (mut host, mut near, hosted) = loopback(folder.path());
+    use_open(&mut host, &mut near);
+    let mut gone = knock_to_close(&mut host);
+    let end = Instant::now() + Duration::from_secs(60);
+    while !gone {
+        assert!(Instant::now() < end, "the window goes in a minute");
+        host.remote_step(Instant::now(), false);
+        host.poll_saving();
+        if host.unsaved.is_some() {
+            host.answer_save(crate::unsaved::Choice::Discard);
+        }
+        gone = host.take_window_ask().is_some() && host.close_now();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    host.remote_window_closed();
+    let at = Instant::now();
+    until_net(&mut host, &mut near, |_, n| {
+        n.remote_tick();
+        n.remote.link().is_some_and(|l| l.state.is_final()) && n.song.shadow().is_none()
+    });
+    assert!(at.elapsed() < Duration::from_secs(10), "at once");
+    let state = near.remote.link().unwrap().state.clone();
+    assert_eq!(Phase::of(&state), Phase::Unreachable, "{state:?}");
+    assert!(near.home.as_ref().is_some_and(|h| h.host == Some(hosted)));
+    assert_eq!(
+        home::dead_why(&near, Phase::Unreachable),
+        Some(home::UNREACHABLE_WHY)
+    );
+}
+
 /// Taken back while only linked (the start screen, no song of the host's open): the start
 /// screen says the host's screen took it, not that the host cannot be reached.
 #[test]

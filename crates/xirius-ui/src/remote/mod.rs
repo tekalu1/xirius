@@ -185,6 +185,10 @@ pub struct Remote {
     kept: Option<DeviceId>,
     /// 「ここで操作する」 was pressed: the next step ends the session.
     take_back: bool,
+    /// The link of the device that operated this one, its song taken back as this window
+    /// closes ([`crate::studio::Studio::take_back_to_close`]): it says why it ends once the
+    /// close goes through or stops.
+    parting: Option<Box<dyn wire::Wire>>,
     /// When the song last moved on, from a frame or from the timer: they never both move it
     /// on within [`STEP`].
     advanced_at: Option<Instant>,
@@ -543,7 +547,56 @@ impl crate::studio::Studio {
     /// The window closed: the device closes on the application FIFO, which leaving waits for,
     /// so the other PC is told the link ended.
     pub(crate) fn remote_window_closed(&mut self) {
+        // This Xirius is gone: the PC linked to it says at once that it cannot reach it. An
+        // update another PC asked for tells it its own way (ARC-066).
+        if !self.remote.serving.closing() {
+            let why = xirius_remote::CloseCode::NotAccepting;
+            if let Some(mut wire) = self.remote.parting.take() {
+                wire.close(why);
+            }
+            if let Some(mut link) = self.remote.host.take() {
+                link.wire.close(why);
+            }
+        }
         self.remote.net = None;
+    }
+
+    /// The person at this PC closes the window while another PC operates it (UI-391): the
+    /// song comes back here as with 「ここで操作する」, and the close goes on as it does for
+    /// this PC's own song (「変更を保存しますか」 on this screen). The link says why it ends once
+    /// that is decided ([`Studio::parting_step`]). An update another PC asked for closes its
+    /// own way (ARC-066).
+    pub(crate) fn take_back_to_close(&mut self) {
+        if !self.remote.operated() || self.remote.serving.closing() {
+            return;
+        }
+        let Some(link) = self.remote.host.take() else {
+            return;
+        };
+        self.end_operated(link.op);
+        self.remote.in_use = false;
+        self.remote.take_back = false;
+        self.remote.awake = None;
+        self.remote.parting = Some(link.wire);
+    }
+
+    /// The link of a song taken back to close: it waits while the close goes on (a save, the
+    /// window about to go), and is closed as 「ここで操作する」 closes it once the close stops
+    /// or asks the person here. True when it was closed.
+    fn parting_step(&mut self) -> bool {
+        use crate::context::key_more::WindowAsk;
+        if self.remote.parting.is_none() {
+            return false;
+        }
+        let leaving =
+            self.leaving_ready || self.window_ask == Some(WindowAsk::Quit) || self.saving.is_some();
+        if leaving && self.unsaved.is_none() {
+            return false;
+        }
+        if let Some(mut wire) = self.remote.parting.take() {
+            wire.close(xirius_remote::CloseCode::TakenBack);
+        }
+        true
     }
 
     /// The window opens: remote control starts once its settings are read, when they turn it
@@ -753,7 +806,7 @@ impl crate::studio::Studio {
     pub(crate) fn remote_step(&mut self, now: Instant, drawn: bool) -> bool {
         let came = self.poll_net(now);
         // An update while the versions differ: no session, drawn or not (ARC-066).
-        let updated = came | self.update_serve(now) | self.update_follow(now);
+        let updated = came | self.update_serve(now) | self.update_follow(now) | self.parting_step();
         // The song a host took back stays until its link goes (「切断」, another PC chosen).
         if let Some(host) = self.remote.kept
             && self.remote.near.is_none()

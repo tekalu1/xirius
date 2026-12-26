@@ -345,6 +345,11 @@ impl Studio {
             }
             Leave::Close | Leave::Dawproject(_) | Leave::Version(_) => {}
         }
+        // The person here closes while another PC operates this one (UI-391): the song comes
+        // back first, as with 「ここで操作する」. This PC's own work still holds the close.
+        if matches!(leave, Leave::Close) && !self.work_holds_input() {
+            self.take_back_to_close();
+        }
         if self.input_blocked() {
             return;
         }
