@@ -183,6 +183,9 @@ const OVERLAY: &[(&str, Class)] = &[
     ("crate::name_drag::paint", Transient),
     ("crate::insert_drag::paint", Transient),
     ("crate::fx_preset::paint", Popover),
+    // The list of a far plugin's knobs (PLG-080), in the place of its window: it floats over the
+    // song, a press outside goes to the song and leaves it, and Esc shuts it unless pinned.
+    ("crate::remote::knobs::view::paint", Section),
     ("crate::hover_tip::paint", Transient),
     ("crate::gain_tip::paint", Transient),
     ("crate::head_fader::paint", Transient),
@@ -200,6 +203,11 @@ const OVERLAY: &[(&str, Class)] = &[
     ("crate::settings::paint", Modal),
     ("crate::recovery_card::paint", Modal),
     ("crate::prepare_card::paint", Modal),
+    // Remote control (UI-391): the menu under the host's mark shuts with a press outside or
+    // Esc (and the narrow mark's name tip); a card takes every key, and every press on the body
+    // but its buttons' (on the host, on the top bar too).
+    ("crate::remote::view::bar::paint", Popover),
+    ("crate::remote::view::bar::paint_cards", Modal),
     ("crate::wait::paint", Modal),
 ];
 

@@ -19,11 +19,23 @@ use super::wire::{Event, Frame, Wire};
 /// device left (ARC-066).
 type Started = Result<(Device, Option<Resume>), LinkError>;
 
+/// The link's threads; given away whole when the device closes ([`Net`]'s `drop`).
+struct Threads(Option<Runtime>);
+
+impl std::ops::Deref for Threads {
+    type Target = Runtime;
+    fn deref(&self) -> &Runtime {
+        self.0
+            .as_ref()
+            .expect("the threads are there until the device closes")
+    }
+}
+
 /// The device starting, then running.
 pub(crate) struct Net {
-    rt: Runtime,
+    rt: Threads,
     starting: Option<mpsc::Receiver<Started>>,
-    pub(crate) device: Option<Device>,
+    pub(crate) device: Option<Arc<Device>>,
     /// The folder of the keys, where an update's note is left.
     store: Store,
     /// The note an update asked from another device left, until it is taken (ARC-066).
@@ -32,6 +44,21 @@ pub(crate) struct Net {
     pub(crate) pairing: Option<mpsc::Receiver<Result<Peer, PairError>>>,
     /// The link to the host this device operates.
     pub(crate) link: Option<(xirius_remote::PublicKey, LinkHandle)>,
+    /// What [`Net::save`] ran, as it ends.
+    saved: (mpsc::Sender<Saved>, mpsc::Receiver<Saved>),
+}
+
+/// The end of a change of a list of PCs saved on the link's threads: `Err` when it was not
+/// saved, with which list it was.
+pub(crate) type Saved = Result<(), (List, LinkError)>;
+
+/// A list of PCs this device keeps on its disk.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum List {
+    /// The PCs that may operate this one.
+    Allowed,
+    /// The PCs this one may operate.
+    Hosts,
 }
 
 impl Net {
@@ -62,13 +89,14 @@ impl Net {
             let _ = tx.send(started);
         });
         Ok(Net {
-            rt,
+            rt: Threads(Some(rt)),
             starting: Some(rx),
             device: None,
             store: kept,
             resumed: None,
             pairing: None,
             link: None,
+            saved: mpsc::channel(),
         })
     }
 
@@ -81,7 +109,7 @@ impl Net {
             Ok(started) => {
                 self.starting = None;
                 let (device, resumed) = started?;
-                self.device = Some(device);
+                self.device = Some(Arc::new(device));
                 self.resumed = resumed;
                 Ok(())
             }
@@ -144,6 +172,28 @@ impl Net {
         f()
     }
 
+    /// Changes a list of PCs on the link's threads, where it waits for the disk: the device
+    /// saves it while it holds the list, so the last save has every change. `f` says whether
+    /// it was saved; [`Net::take_saved`] tells how it ended.
+    pub(crate) fn save(
+        &self,
+        list: List,
+        f: impl FnOnce(&Device) -> Result<bool, LinkError> + Send + 'static,
+    ) {
+        let Some(device) = self.device.clone() else {
+            return;
+        };
+        let tx = self.saved.0.clone();
+        self.rt.spawn_blocking(move || {
+            let _ = tx.send(f(&device).map(|_| ()).map_err(|e| (list, e)));
+        });
+    }
+
+    /// How a change of a list ended, once each.
+    pub(crate) fn take_saved(&self) -> Option<Saved> {
+        self.saved.1.try_recv().ok()
+    }
+
     /// A session's streams for the screen's thread.
     pub(crate) fn wire(&self, session: Session) -> NetWire {
         NetWire::start(&self.rt, session)
@@ -151,10 +201,22 @@ impl Net {
 }
 
 impl Drop for Net {
+    /// The device says goodbye and its threads end on the application FIFO, which leaving
+    /// waits for: the screen's thread does not wait for the network.
     fn drop(&mut self) {
-        if let Some(device) = self.device.take() {
-            self.rt.block_on(device.close());
-        }
+        let device = self.device.take();
+        let Some(rt) = self.rt.0.take() else {
+            return;
+        };
+        // Refused (the FIFO is gone), the threads stop where they are and the folder's lock
+        // goes with the device.
+        let _ = crate::ancillary_io::dispatch(move || {
+            if let Some(device) = device {
+                rt.block_on(device.close());
+            }
+            drop(rt);
+            Ok(())
+        });
     }
 }
 

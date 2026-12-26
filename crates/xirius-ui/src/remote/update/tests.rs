@@ -698,7 +698,7 @@ fn told_where(host: &Studio, near: &Studio) {
 #[test]
 fn over_the_loopback_the_host_updates_comes_back_taking_devices_and_this_pc_links_again() {
     use crate::remote::net::Net;
-    use crate::remote::tests::{loopback_with, until_net};
+    use crate::remote::tests::{loopback_with, until_closed, until_net};
     use xirius_remote::{Hello, Options, Settings, Store};
     let folder = tempfile::tempdir().unwrap();
     let start = |app: Option<&str>| {
@@ -716,6 +716,8 @@ fn over_the_loopback_the_host_updates_comes_back_taking_devices_and_this_pc_link
     // Paired while both were the same version.
     let (paired, mut near, id) = loopback_with(folder.path(), Studio::sample());
     drop(paired);
+    // Its device closes on the application FIFO, as when a window closes.
+    until_closed();
     // The host, in an older version, with a song whose change is not saved.
     let (_tmp, mut host, started, _) = updatable("loopback");
     host.remote.net = Some(start(Some("0.0.1")));
@@ -753,6 +755,7 @@ fn over_the_loopback_the_host_updates_comes_back_taking_devices_and_this_pc_link
     let note = folder.path().join("host").join("resume.json");
     until_net(&mut host, &mut near, |_, _| note.exists());
     drop(host);
+    until_closed();
     // Started again in this PC's version: it takes devices again by itself.
     let mut host = Studio::sample();
     host.remote.net = Some(start(None));

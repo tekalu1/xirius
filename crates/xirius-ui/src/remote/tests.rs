@@ -1233,6 +1233,83 @@ fn taken_back_over_the_loopback_the_near_side_stops_and_does_not_link_again() {
     assert!(host.remote.host.is_none());
 }
 
+/// Waits for what the application FIFO holds, as leaving does: a device dropped closes there,
+/// and frees the folder of its keys once it is done.
+pub(crate) fn until_closed() {
+    let end = Instant::now() + Duration::from_secs(60);
+    while crate::ancillary_io::pending() {
+        assert!(Instant::now() < end, "the device closed in a minute");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// The window closes: the device closes on the application FIFO (which leaving waits for), not
+/// on the screen's thread. The other PC hears the link end, and once the FIFO is done the
+/// folder of the keys is free for the next start.
+#[test]
+fn a_closed_window_closes_the_device_on_the_fifo_and_frees_its_folder() {
+    use xirius_remote::{Settings, Store};
+    let folder = tempfile::tempdir().unwrap();
+    let (mut host, mut near, _) = loopback(folder.path());
+    use_open(&mut host, &mut near);
+    host.remote_window_closed();
+    assert!(host.remote.net.is_none());
+    let end = Instant::now() + Duration::from_secs(60);
+    while crate::ancillary_io::pending() {
+        assert!(Instant::now() < end, "the device closed in a minute");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    until_net(&mut host, &mut near, |_, n| {
+        n.remote
+            .link()
+            .is_some_and(|l| l.state != super::LinkState::Ready)
+    });
+    let store = Store::new(folder.path().join("host"));
+    host.remote.net = Some(Box::new(
+        super::net::Net::start(Settings::loopback(), store, "host".into()).unwrap(),
+    ));
+    until_net(&mut host, &mut near, |h, _| {
+        assert!(h.remote.failed.is_none(), "{:?}", h.remote.failed);
+        h.remote.available()
+    });
+}
+
+/// 「取り消す」 and 「一覧から外す」 save their lists on the link's threads: the screen's call
+/// returns once it is asked, the end comes once, and the lists on the disk are the new ones.
+#[test]
+fn a_revocation_and_a_host_taken_off_are_saved_on_the_link_s_threads() {
+    use xirius_remote::Store;
+    let folder = tempfile::tempdir().unwrap();
+    let (mut host, mut near, hosted) = loopback(folder.path());
+    let device = host.remote.devices()[0].id;
+    host.remote.revoke(device).unwrap();
+    let mut saved = None;
+    until_net(&mut host, &mut near, |h, n| {
+        saved = saved.take().or_else(|| h.remote.take_saved());
+        saved.is_some() && n.remote.link().is_some_and(|l| l.state.is_final())
+    });
+    assert!(matches!(saved, Some(Ok(()))));
+    assert!(host.remote.take_saved().is_none(), "said once");
+    assert!(host.remote.devices().is_empty());
+    let allowed = Store::new(folder.path().join("host")).allowed().unwrap();
+    assert!(allowed.peers().iter().all(|p| p.revoked));
+    // A PC not on the list is said so at once.
+    assert!(matches!(
+        host.remote.revoke(hosted),
+        Err(super::RemoteError::Unknown)
+    ));
+    near.remote.forget_host(hosted).unwrap();
+    let mut saved = None;
+    until_net(&mut host, &mut near, |_, n| {
+        saved = n.remote.take_saved();
+        saved.is_some()
+    });
+    assert!(matches!(saved, Some(Ok(()))));
+    assert!(near.remote.hosts().is_empty());
+    let hosts = Store::new(folder.path().join("near")).hosts().unwrap();
+    assert!(hosts.peers().is_empty());
+}
+
 #[test]
 fn with_remote_control_off_nothing_is_made() {
     let mut s = Studio::sample();
