@@ -94,6 +94,24 @@ impl Pair {
         panic!("not done in a minute");
     }
 
+    /// Steps as [`Pair::until_heard`] until the steps have come within 50 ms of each other
+    /// for half a second of real time: the sound sent meanwhile has come the way, and the
+    /// output has played what it held before it (at most 300 ms). The test's thread held up
+    /// (by the tests running beside it) leaves the near side's output unfed, as a held-up
+    /// screen would, and its playhead stays where the sound stopped until then.
+    fn on_time(&mut self) {
+        let mut since = Instant::now();
+        let mut last = since;
+        self.until_heard(|_| {
+            let now = Instant::now();
+            if now - last >= Duration::from_millis(50) {
+                since = now;
+            }
+            last = now;
+            now - since >= Duration::from_millis(500)
+        });
+    }
+
     /// Steps until nothing waits for an answer and both songs are the same.
     fn settle(&mut self) {
         self.until(|p| {
@@ -1054,13 +1072,38 @@ fn the_host_s_sound_reaches_the_near_side_where_the_host_plays_and_is_not_silent
     // The near side's playhead is where the sound leaving its output was on the host: behind
     // the host by the way and the buffer, under a second.
     p.until_heard(|p| p.near.playhead > 0 && p.near.transport.playing);
-    let rate = f64::from(p.host.transport.readings().rate.unwrap());
-    let map = xirius_core::tempo::TempoMap::from_project(&p.host.project());
-    let behind = map.seconds_at(p.host.playhead) - map.seconds_at(p.near.playhead);
+    let behind = |p: &Pair| {
+        let map = xirius_core::tempo::TempoMap::from_project(&p.host.project());
+        map.seconds_at(p.host.playhead) - map.seconds_at(p.near.playhead)
+    };
+    p.on_time();
+    let first = behind(&p);
     assert!(
-        (-0.05..1.0).contains(&behind),
-        "the near side plays {behind:.3} s behind the host ({rate} Hz)"
+        (-0.05..1.0).contains(&first),
+        "the near side plays {first:.3} s behind the host"
     );
+    // A screen held up, as on a busy PC, leaves the output unfed meanwhile. The sound that
+    // came during the hold is dropped rather than played late: the near side is as close again.
+    let skipped = |p: &Pair| {
+        p.near
+            .transport
+            .far
+            .as_ref()
+            .and_then(|f| f.stats())
+            .unwrap()
+            .skipped
+    };
+    let before = skipped(&p);
+    let hold = Duration::from_millis(1_500);
+    std::thread::sleep(hold);
+    p.now += hold;
+    p.on_time();
+    let after = behind(&p);
+    assert!(
+        (-0.05..1.0).contains(&after),
+        "after a hold, the near side plays {after:.3} s behind the host"
+    );
+    assert!(skipped(&p) > before, "the sound of the hold is dropped");
     // The host's player stops in its own time.
     p.near.toggle_play();
     p.until_heard(|p| !p.host.transport.playing);
