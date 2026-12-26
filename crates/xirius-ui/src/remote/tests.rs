@@ -1888,3 +1888,96 @@ fn remote_control_starts_from_the_settings_file_once_the_window_has_read_it() {
         assert!(!keys.exists(), "{name}: no key");
     }
 }
+
+/// A host as its window is: the song open there, its sound prepared behind the scenes
+/// (`windowed`) and ready before the other device uses it.
+fn windowed_host(host: &mut Studio) {
+    use xirius_session::output::OutputMode;
+    host.transport.mode = OutputMode::Silent { paced: true };
+    host.transport.bind_window();
+    host.prepare_song();
+    let end = Instant::now() + Duration::from_secs(60);
+    while host.sound_preparing() {
+        host.poll_preparing();
+        // Plug-ins this PC does not have: 「続ける」, as the person would.
+        host.prepare_continue();
+        assert!(
+            Instant::now() < end,
+            "the song never prepared: {:?}",
+            host.preparing
+                .as_ref()
+                .map(|c| (&c.failure, c.failures.len(), c.background))
+        );
+        std::thread::yield_now();
+    }
+    assert!(host.transport.is_live(), "ready before it is used");
+}
+
+/// The song open on the host is used as it is: its player, let go as the sound turns to
+/// this side, is prepared again as in the window, and the first play plays once it is.
+#[test]
+fn the_first_play_of_the_song_open_on_a_windowed_host_plays() {
+    use xirius_session::output::OutputMode;
+    let (mut p, _) = Pair::start_heard(wire::pair(ROUND_TRIP / 2), windowed_host);
+    p.near.transport.mode = OutputMode::Silent { paced: true };
+    p.near.toggle_play();
+    p.until_heard(|p| p.host.transport.playing && p.near.playhead > 0);
+    assert!(p.near.transport.playing, "lit as it plays");
+    assert!(p.near.error.is_none(), "{:?}", p.near.error);
+}
+
+/// While the host's player is prepared, the transport's asks are taken as they come and the
+/// last one is what it does once it is ready: played from where it was moved to, or stopped.
+#[test]
+fn what_is_asked_while_the_host_s_sound_is_prepared_is_done_once_it_is_ready() {
+    use xirius_remote::proto::Play;
+    let at = 1920 * 4;
+    for stop in [false, true] {
+        let mut p = Pair::link(wire::pair(ROUND_TRIP / 2));
+        windowed_host(&mut p.host);
+        // The song is used, and played, moved and maybe stopped, in one go.
+        p.near.remote.ask(ToHost::Resend).unwrap();
+        p.near
+            .remote
+            .ask(ToHost::Play(Play::Play { at: 0 }))
+            .unwrap();
+        p.near.remote.ask(ToHost::Play(Play::Seek { at })).unwrap();
+        if stop {
+            p.near.remote.ask(ToHost::Play(Play::Pause)).unwrap();
+        }
+        p.until(|p| p.host.remote.host.as_ref().is_some_and(|l| l.op.using()));
+        assert!(p.host.sound_preparing(), "asked while it is prepared");
+        p.until_heard(|p| !p.host.sound_preparing() && p.host.transport.is_live());
+        for _ in 0..20 {
+            p.step();
+        }
+        assert_eq!(p.host.transport.playing, !stop, "stopped: {stop}");
+        if stop {
+            assert_eq!(p.host.playhead, at);
+        } else {
+            assert_eq!(p.host.transport.from, at, "played from where it was moved");
+        }
+        p.until(|p| p.near.transport.playing == !stop);
+    }
+}
+
+/// A play the host cannot start, its player failing as it is prepared, is said on this side,
+/// and the button lit as it was pressed goes back.
+#[test]
+fn a_play_the_host_cannot_start_is_said_and_the_button_goes_back() {
+    use xirius_session::output::OutputMode;
+    let mut p = Pair::link(wire::pair(ROUND_TRIP / 2));
+    windowed_host(&mut p.host);
+    p.near.remote.ask(ToHost::Resend).unwrap();
+    p.until(|p| p.host.remote.host.as_ref().is_some_and(|l| l.op.using()));
+    // Prepared again as the song is used, and failing as a sound device can.
+    let card = p.host.preparing.as_mut().expect("prepared as it is used");
+    card.failure = Some("出力を開けません".into());
+    p.until(|p| p.near.transport.far.is_some());
+    p.near.transport.mode = OutputMode::Silent { paced: true };
+    p.near.toggle_play();
+    assert!(p.near.transport.playing, "lit at once");
+    p.until(|p| p.near.error.is_some() && !p.near.transport.playing);
+    assert_eq!(p.near.error.as_deref(), Some("出力を開けません"));
+    assert!(!p.host.transport.playing);
+}
