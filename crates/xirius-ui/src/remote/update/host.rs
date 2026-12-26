@@ -28,6 +28,7 @@ pub const CANNOT_OPERATED: &str = "ほかの PC から操作されているた�
 pub const CANNOT_OPERATING: &str = "ほかの PC を操作しているため、いまは更新できません";
 pub const CANNOT_SAVING: &str = "曲を保存しているため、いまは更新できません";
 pub const CANNOT_OPENING: &str = "曲を開いているため、いまは更新できません";
+pub const CANNOT_ASKING: &str = "相手の PC に確認が出ているため、いまは更新できません";
 pub const STOPPED: &str = "ダウンロードが途中で止まりました";
 pub const NOT_READY: &str = "更新の準備ができませんでした";
 pub const CALLED_OFF: &str = "更新を取りやめました";
@@ -121,6 +122,9 @@ impl Studio {
             CANNOT_SAVING
         } else if self.opening.is_some() {
             CANNOT_OPENING
+        } else if self.unsaved.is_some() {
+            // A question on this PC's screen is the person's: the update does not answer it.
+            CANNOT_ASKING
         } else {
             return None;
         })
@@ -355,9 +359,15 @@ impl Studio {
                 }
                 // The plug-ins' state could not be taken: going on would lose it, and only
                 // the person at this PC could say so.
-                if self.unsaved.is_some() {
+                if self.close_state_question() {
                     self.answer_unsaved(false);
                     return self.update_fail(PLUGIN_STATE.into());
+                }
+                // Another question the person at this PC was asked meanwhile (another song to
+                // open, a draft to delete): it stays theirs, and the update stops.
+                if self.unsaved.is_some() {
+                    self.drop_update_install(CALLED_OFF.into());
+                    return self.update_fail(CANNOT_ASKING.into());
                 }
             }
         }

@@ -314,6 +314,72 @@ fn a_device_s_cancel_or_the_plug_ins_question_keeps_the_window_and_says_why() {
     assert!(s.unsaved.is_none());
 }
 
+/// A question asked of the person at the host (here 「変更を保存しますか」 before another song)
+/// is theirs: an update asked meanwhile is refused with why, and one that comes to its close
+/// while it shows stops there. The question stays, and nothing is put in.
+#[test]
+fn a_question_on_the_host_s_screen_stays_its_person_s_and_stops_the_update() {
+    let open_another = |s: &mut Studio| {
+        assert!(s.request_open(crate::opening::Request::New));
+        // The question comes once the open has taken what it needs.
+        let end = Instant::now() + Duration::from_secs(30);
+        while s.opening.is_some() && s.unsaved.is_none() {
+            assert!(Instant::now() < end, "the open came to its question");
+            s.poll_opening();
+            std::thread::yield_now();
+        }
+        assert!(
+            matches!(s.save_question().map(|a| &a.after), Some(After::Open(_))),
+            "the person at the host is asked"
+        );
+    };
+    let asking = || Step::Failed {
+        why: serve::CANNOT_ASKING.into(),
+    };
+
+    // Asked while the question shows: refused at once, and the feed is not asked.
+    let (_tmp, mut s, started, feed) = updatable("asking");
+    open_another(&mut s);
+    assert_eq!(s.update_cannot(), Some(serve::CANNOT_ASKING));
+    let (host_end, near_end) = pipe(Ask::Start);
+    s.remote.serving.incoming.push(Box::new(host_end));
+    s.remote_step(Instant::now(), false);
+    assert_eq!(near_end.steps(), [asking()]);
+    assert!(!s.remote.serving.running());
+    assert_eq!(feed.load(std::sync::atomic::Ordering::SeqCst), 0);
+    assert!(matches!(
+        s.save_question().map(|a| &a.after),
+        Some(After::Open(_))
+    ));
+    assert_eq!(started.count(), 0);
+
+    // Asked at the update's close: the update stops with that word, not the plug-ins'.
+    let (_tmp, mut s, started, _) = updatable("asked-at-close");
+    let (host_end, near_end) = pipe(Ask::Start);
+    s.remote.serving.incoming.push(Box::new(host_end));
+    let end = Instant::now() + Duration::from_secs(30);
+    // The window is not closed yet: the question comes before it.
+    while !matches!(near_end.steps().last(), Some(Step::Closing { .. })) {
+        assert!(Instant::now() < end, "the update came to its close");
+        s.idle();
+        s.remote_step(Instant::now(), false);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(s.update.pending.is_some());
+    open_another(&mut s);
+    let gone = serve_until(&mut s, Duration::ZERO, |s, gone| {
+        gone || !s.remote.serving.running()
+    });
+    assert!(!gone, "the window stays");
+    assert_eq!(near_end.steps().last(), Some(&asking()));
+    assert!(s.update.pending.is_none(), "nothing is put in later");
+    assert!(
+        matches!(s.save_question().map(|a| &a.after), Some(After::Open(_))),
+        "the question stays the person's"
+    );
+    assert_eq!(started.count(), 0);
+}
+
 #[test]
 fn what_keeps_the_host_from_updating_is_said_and_nothing_is_asked_of_its_feed() {
     let (_tmp, mut s, started, feed) = updatable("cannot");

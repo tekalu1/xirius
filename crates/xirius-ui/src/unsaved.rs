@@ -246,6 +246,15 @@ impl Studio {
         )
     }
 
+    /// The question asked before the window closes because the plug-ins' state (or the song's
+    /// own record) could not be written.
+    pub(crate) fn close_state_question(&self) -> bool {
+        matches!(
+            self.unsaved.as_ref().map(|q| &q.pending),
+            Some(Pending::Close | Pending::CloseUnwritten)
+        )
+    }
+
     pub(crate) fn save_question(&self) -> Option<&SaveAsk> {
         match self.unsaved.as_ref().map(|q| &q.pending) {
             Some(Pending::Save(ask)) => Some(ask),
