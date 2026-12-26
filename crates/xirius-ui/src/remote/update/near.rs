@@ -157,6 +157,17 @@ impl Remote {
 }
 
 impl Studio {
+    /// The PC chosen on the start screen runs a newer beta than this one: this PC's own
+    /// update finds it only among the betas.
+    pub(crate) fn host_has_newer_beta(&self) -> bool {
+        use xirius_session::update::{is_newer, is_prerelease};
+        matches!(
+            self.remote_src().link().map(|l| l.state),
+            Some(LinkState::Version { host, local })
+                if is_newer(&host.app, &local.app) && is_prerelease(&host.app)
+        )
+    }
+
     /// Once a step, drawn or not: the update asked of the host, and the song it opens again
     /// once it is back. True when the card changes, and while it waits (its mark turns).
     pub(crate) fn update_follow(&mut self, now: Instant) -> bool {
@@ -197,8 +208,14 @@ impl Studio {
                 }
                 UpdateState::Ended { last } => {
                     f.handle = None;
-                    let restarting = matches!(f.state, FarUpdate::Restarting)
-                        || matches!(last, Some(Step::Closing { .. } | Step::Restarting { .. }));
+                    // Only the newest state is kept for this PC, which looks once a frame: a
+                    // last word told just before the close is first read here.
+                    if let Some(step) =
+                        last.filter(|s| s.is_last() || matches!(s, Step::Closing { .. }))
+                    {
+                        f.told(step);
+                    }
+                    let restarting = matches!(f.state, FarUpdate::Restarting);
                     // Cut on the way: the update goes on there; it is followed again, a few
                     // times, while this PC can still ask.
                     let again = (!restarting && f.state.busy() && f.watches < WATCHES)

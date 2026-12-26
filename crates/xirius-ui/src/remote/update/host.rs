@@ -118,7 +118,7 @@ impl Studio {
             CANNOT_OPERATED
         } else if self.remote.near.is_some() {
             CANNOT_OPERATING
-        } else if self.saving.is_some() {
+        } else if self.writing_song() {
             CANNOT_SAVING
         } else if self.opening.is_some() {
             CANNOT_OPENING

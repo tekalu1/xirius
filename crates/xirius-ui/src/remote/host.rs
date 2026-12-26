@@ -338,7 +338,8 @@ impl Studio {
         self.served_step(op, now);
     }
 
-    /// Whether the song is busy with something of its own (opening, saving, preparing).
+    /// Whether the song is busy with something of its own (opening, saving, preparing). An
+    /// AI's look counts: the session is away meanwhile, and what is asked waits for it.
     pub(crate) fn busy(&self) -> bool {
         self.opening.is_some()
             || self.transport.finishing_take

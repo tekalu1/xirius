@@ -112,9 +112,10 @@ impl Keep {
 
     pub fn mark(&self, song: &Song, now: u64) -> SaveMark {
         if let Some(shadow) = song.shadow() {
-            // Another PC's song: it is kept and saved there, and its mark is that PC's.
+            // Another PC's song: it is kept and saved there, and its mark is that PC's, with
+            // what waits for its answer.
             use xirius_remote::proto::SaveState;
-            return match shadow.head().mark {
+            return match shadow.save_state() {
                 SaveState::Hidden => SaveMark::Hidden,
                 SaveState::Unsaved => SaveMark::Unsaved,
                 SaveState::Saving => SaveMark::Saving,
@@ -442,10 +443,6 @@ impl Studio {
     pub fn save_mark(&self) -> SaveMark {
         if self.unsaved.is_none() && self.work_holds_input() {
             return SaveMark::Saving;
-        }
-        // A host's song while the link is cut: the host may save or close it meanwhile.
-        if self.song.shadow().is_some_and(|s| s.is_offline()) {
-            return SaveMark::Hidden;
         }
         self.keep.mark(&self.song, xirius_core::store::now_ms())
     }

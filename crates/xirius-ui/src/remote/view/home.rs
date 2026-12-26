@@ -283,10 +283,12 @@ fn switch_scene<'a>(
 ) -> B<'a> {
     let mut b = B::new(c, screen, pointer);
     let chosen = shown.far_pc().map(|(id, _)| id);
+    // As the chosen one is drawn, the wider: a button keeps its width as it is chosen.
+    let wide = |t: &str| crate::fonts::measure(t, FontSize::Caption, Weight::Medium).ceil();
     let names: Vec<String> = shown
         .hosts
         .iter()
-        .map(|(_, n)| crate::settings::fit_back(n, FontSize::Caption, NAME_MAX))
+        .map(|(_, n)| crate::draw::fit_text(n, NAME_MAX, wide))
         .collect();
     let mut segs = vec![crate::settings::parts::Seg {
         label: THIS_PC,
@@ -305,7 +307,7 @@ fn switch_scene<'a>(
             tip: None,
         });
     }
-    crate::settings::parts::seg_faced(&mut b, x, y, &segs, 24.0, 2.0, 30.0, 8.0, c.seg_on);
+    crate::settings::parts::seg_faced(&mut b, x, y, &segs, 24.0, 2.0, 30.0, 8.0, c.seg_on, wide);
     b
 }
 
@@ -1392,5 +1394,58 @@ impl Studio {
             return false;
         };
         home.follow_remote(dead, &songs)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fonts::measure;
+    use crate::remote::view::stage::sample_id;
+
+    /// A PC's name stays inside its button as it is drawn, chosen or not (names of capitals
+    /// and digits are wider than the settings' estimate).
+    #[test]
+    fn a_pcs_name_stays_inside_its_button() {
+        let c = crate::paint::Colors::new(crate::theme::THEME);
+        let screen = Rect::new(0.0, 0.0, 1280.0, 800.0);
+        for (name, whole) in [
+            ("STUDIO-MACHINE1", true),
+            ("WWWWWWWWWWWWWWW", false),
+            ("音楽室の大きなパソコン二", true),
+            ("スタジオの PC", true),
+        ] {
+            for (on, phase) in [(false, Phase::Ready), (true, Phase::OlderThere)] {
+                let hosts = vec![(sample_id(0), name.to_string())];
+                let chosen = if on {
+                    Chosen::Host {
+                        id: sample_id(0),
+                        name: name.into(),
+                        phase,
+                        versions: None,
+                        update: UpdateCard::default(),
+                    }
+                } else {
+                    Chosen::Here
+                };
+                let b = switch_scene(&c, &Shown { hosts, chosen }, 40.0, 20.0, None, screen);
+                let button = b.scene.items[1].r;
+                let text = b
+                    .ops
+                    .iter()
+                    .filter_map(|op| match op {
+                        scene::Op::Text(t) => Some(t),
+                        _ => None,
+                    })
+                    .nth(1)
+                    .unwrap();
+                assert_eq!(text.s == name, whole, "{}", text.s);
+                let right = text.r.x + measure(&text.s, text.size, text.weight);
+                assert!(
+                    right <= button.right() - 7.5,
+                    "{name}: {right} in {button:?}"
+                );
+            }
+        }
     }
 }

@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::Instant;
 
-use xirius_core::error::{CmdError, CmdResult, PluginStateFailure};
+use xirius_core::error::{CmdError, CmdResult, ErrorCode, PluginStateFailure};
 use xirius_core::session::{RunOptions, RunResult, SaveProgress, Session};
 
 use crate::studio::{FileRequest, Geometry, Rect, Studio};
@@ -92,6 +92,20 @@ impl Saving {
     pub fn veil(&self) -> bool {
         crate::wait::now().saturating_duration_since(self.since) >= crate::wait::OVERLAY_AFTER
     }
+    /// Only a look at the song (MCP-009): the session is with the worker, and nothing of the
+    /// song is written, now or once it is back.
+    fn only_looks(&self) -> bool {
+        let command = self
+            .mcp
+            .as_ref()
+            .map(|m| m.job.command.as_str())
+            .or(self.command.as_ref().map(|c| c.0.as_str()));
+        command.is_some_and(crate::ai::looks_only)
+            && self.mcp.as_ref().is_none_or(|m| m.result.is_none())
+            && self.target.is_none()
+            && self.leaving.is_none()
+            && self.after_open.is_none()
+    }
     pub fn cancellable(&self) -> bool {
         self.target.is_some() && self.mcp.is_none() && self.command.is_none()
     }
@@ -124,6 +138,14 @@ pub fn failure_text(error: &CmdError) -> String {
     }
 }
 
+/// Something was tried on the disk and failed (a full disk, a plugin's state not taken), as
+/// against a save refused before anything was written (a permission, an answer awaited).
+fn tried_to_write(error: &CmdError) -> bool {
+    matches!(error.code, ErrorCode::Io | ErrorCode::Corrupt)
+        || error.io_kind.is_some()
+        || error.save_reason.is_some()
+}
+
 fn plugin_failure_reason(reason: PluginStateFailure) -> &'static str {
     match reason {
         PluginStateFailure::Timeout => {
@@ -147,6 +169,12 @@ pub(crate) const ARA_LATE_LEAVING: &str =
     "プラグインの編集が届きません。未保存の変更が残っています";
 
 impl Studio {
+    /// Whether the song is being written, or changed on its worker. `saving` alone says only
+    /// that the session is away: an AI's look at the song takes it as well.
+    pub(crate) fn writing_song(&self) -> bool {
+        self.saving.as_ref().is_some_and(|s| !s.only_looks())
+    }
+
     #[cfg(test)]
     pub(crate) fn wait_for_save(&mut self) {
         let deadline = Instant::now() + std::time::Duration::from_secs(10);
@@ -1151,6 +1179,7 @@ impl Studio {
         for failure in &failures {
             self.save_failed(failure);
         }
+        let asked_by_ai = save.mcp.is_some();
         if let Some(mcp) = save.mcp.take() {
             let reply = match (&result, failures.first()) {
                 (Err(error), _) | (_, Some(error)) => Err(error.clone()),
@@ -1255,6 +1284,15 @@ impl Studio {
                 // The save was cancelled: the close is not going on, so the update is not
                 // waiting for it any more (UI-282).
                 self.drop_update_install("保存を中止したため、更新を取りやめました".into());
+            }
+            // The AI's save refused before anything was written (its permission, an answer
+            // awaited, the song busy): the AI is told why, and the screen's save is as it was.
+            // A write tried and failed is said as for any save. A close that waited for it goes
+            // on, as after a look (UI-282).
+            Err(error) if asked_by_ai && !tried_to_write(&error) => {
+                if save.close_when_done {
+                    self.window_ask = Some(crate::context::key_more::WindowAsk::Quit);
+                }
             }
             Err(error) => {
                 self.save_failed(&error);

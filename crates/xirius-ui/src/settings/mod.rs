@@ -317,6 +317,8 @@ pub struct SettingsUi {
     pub sub: Sub,
     /// How far the body is scrolled down, in px.
     pub scroll: f32,
+    /// The switch of this setting is scrolled into view, once the window's size is known.
+    pub reveal: Option<&'static str>,
     pub pointer: Option<(f32, f32)>,
     pub menu: Option<OpenMenu>,
     /// The text field that has the keyboard.
@@ -374,6 +376,7 @@ impl SettingsUi {
             section,
             sub: Sub::Keyboard,
             scroll: 0.0,
+            reveal: None,
             pointer: None,
             menu: None,
             field: None,
@@ -863,6 +866,23 @@ impl Studio {
         list.error = scan.error.clone();
         list.spin = self.browser.spin;
         list
+    }
+
+    /// The switch asked for ([`SettingsUi::reveal`]) is brought into view, once.
+    pub(crate) fn settings_reveal(&mut self, g: &Geometry) {
+        let Some(key) = self.settings.as_mut().and_then(|ui| ui.reveal.take()) else {
+            return;
+        };
+        let scene = self.settings_scene(g);
+        let switch = scene
+            .items
+            .iter()
+            .find(|i| matches!(&i.act, Do::Pref(k, _) if k == key));
+        // In the middle: what is under it (the update's own state) comes into view with it.
+        if let (Some(item), Some(ui)) = (switch, &mut self.settings) {
+            let below = item.r.y - (scene.body.y + scene.body.h / 2.0);
+            ui.scroll = (ui.scroll + below).clamp(0.0, scene.scroll_max);
+        }
     }
 
     pub fn close_settings(&mut self) -> bool {

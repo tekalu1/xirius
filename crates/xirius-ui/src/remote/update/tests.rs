@@ -408,6 +408,52 @@ fn what_keeps_the_host_from_updating_is_said_and_nothing_is_asked_of_its_feed() 
     assert_eq!(started.count(), 0);
 }
 
+/// An AI only looking at the song borrows it as a save does, and nothing is saved (MCP-009):
+/// the update is not held up for it, whether the person works meanwhile or not.
+#[test]
+fn an_ai_looking_at_the_song_does_not_keep_the_host_from_updating() {
+    let (_tmp, mut s, started, _) = updatable("looks");
+    s.save_test_delay = Duration::from_millis(200);
+    // On the song's worker, as in a window ([`Studio::ai_job`]).
+    let ask = |s: &mut Studio, name: &str, on_worker: fn(&mut Studio, xirius_mcp::Job)| {
+        let (job, answer) = xirius_mcp::Job::new(
+            name,
+            serde_json::Map::new(),
+            xirius_core::session::RunOptions::human(),
+        );
+        on_worker(s, job);
+        assert!(s.saving.is_some(), "{name} is on the song's worker");
+        answer
+    };
+    for on_worker in [Studio::io_command_for_mcp, Studio::read_on_worker] {
+        let answer = ask(&mut s, "track.list", on_worker);
+        assert_eq!(s.update_cannot(), None, "nothing is saved");
+        s.wait_for_save();
+        answer.recv().unwrap().expect("the look is answered");
+    }
+    // What writes the song still keeps the update waiting, and so does an edit.
+    let answer = ask(&mut s, "track.add.audio", Studio::io_command_for_mcp);
+    assert_eq!(s.update_cannot(), Some(serve::CANNOT_SAVING));
+    s.wait_for_save();
+    answer.recv().unwrap().expect("edited");
+    let answer = ask(&mut s, "project.save", |s, job| s.save_for_mcp(job, None));
+    assert_eq!(s.update_cannot(), Some(serve::CANNOT_SAVING));
+    s.wait_for_save();
+    answer.recv().unwrap().expect("saved");
+    // Looks that go on all the while do not stop an update on its way: the close waits for
+    // the one it meets.
+    let (host_end, near_end) = pipe(Ask::Start);
+    let mut looks = vec![ask(&mut s, "track.list", Studio::io_command_for_mcp)];
+    s.remote.serving.incoming.push(Box::new(host_end));
+    serve_until(&mut s, Duration::ZERO, |s, gone| {
+        if !gone && s.saving.is_none() && looks.len() < 5 {
+            looks.push(ask(s, "track.list", Studio::io_command_for_mcp));
+        }
+        gone
+    });
+    assert_eq!(started.count(), 1, "{:?}", near_end.steps());
+}
+
 #[test]
 fn a_second_press_follows_the_update_going_on_and_a_watch_says_what_is_left() {
     let (_tmp, mut s, started, _) = updatable("twice");
@@ -660,6 +706,92 @@ fn a_host_that_does_not_come_back_or_comes_back_as_it_was_is_said_with_what_to_d
     );
 }
 
+/// The host tells `step` and closes the stream at once, before this PC, which looks once a
+/// frame, has read anything: the card says `said`, and goes on saying it.
+fn told_and_closed(step: Step, said: &str) {
+    let now = Instant::now();
+    let mut s = near();
+    let end = follow(&mut s);
+    end.tell(step);
+    end.close();
+    s.update_follow(now);
+    let shown = card(&s);
+    assert_eq!(shown.note.as_deref(), Some(said));
+    assert_eq!(
+        shown.button,
+        Some((super::UPDATE_THERE.into(), false)),
+        "it can be asked again"
+    );
+    s.update_follow(now + Duration::from_secs(5));
+    assert_eq!(card(&s).note.as_deref(), Some(said));
+}
+
+#[test]
+fn nothing_newer_told_just_before_the_stream_closes_is_still_said() {
+    told_and_closed(Step::Latest, near::LATEST);
+}
+
+#[test]
+fn a_failure_told_just_before_the_stream_closes_is_still_said() {
+    let why = "更新を確かめられませんでした";
+    told_and_closed(Step::Failed { why: why.into() }, why);
+}
+
+#[test]
+fn an_update_no_longer_going_on_told_just_before_the_stream_closes_is_still_said() {
+    told_and_closed(Step::Idle, near::STOPPED);
+}
+
+/// With the device there to ask again: an update that ended is not followed again, one cut on
+/// the way is.
+#[test]
+fn only_an_update_cut_on_the_way_is_followed_again() {
+    let folder = tempfile::tempdir().unwrap();
+    let (_host, mut s, id) = crate::remote::tests::loopback_with(folder.path(), Studio::sample());
+    let mut after = |step: Step| {
+        let (_, end) = pipe(Ask::Start);
+        s.remote.following = Some(Following::new(
+            id,
+            ("1.2.0".into(), "1.1.0".into()),
+            Box::new(NearEnd(end.0.clone())),
+        ));
+        end.tell(step);
+        end.close();
+        s.update_follow(Instant::now());
+        s.remote.far_update().unwrap().2
+    };
+    assert_eq!(after(Step::Latest), FarUpdate::Failed(near::LATEST.into()));
+    let failed = Step::Failed { why: "断".into() };
+    assert_eq!(after(failed), FarUpdate::Failed("断".into()));
+    let cut = Step::Downloading {
+        got: 1,
+        total: None,
+    };
+    assert!(after(cut).busy(), "followed again");
+}
+
+#[test]
+fn the_song_told_just_before_the_stream_closes_opens_again() {
+    let now = Instant::now();
+    let song = || Some(SONG.to_string());
+    for step in [
+        Step::Closing { song: song() },
+        Step::Restarting { song: song() },
+    ] {
+        let mut s = near();
+        let end = follow(&mut s);
+        end.tell(step.clone());
+        s.remote.view = Some(link(LinkState::Connecting));
+        end.close();
+        s.update_follow(now);
+        assert_eq!(s.remote.far_update().unwrap().2, FarUpdate::Restarting);
+        s.remote.view = Some(link(LinkState::Ready));
+        s.update_follow(now + Duration::from_secs(20));
+        let opened = s.remote.reopen.as_ref().map(|(n, _)| n.clone());
+        assert_eq!(opened, song(), "{step:?}");
+    }
+}
+
 #[test]
 fn the_card_offers_the_update_only_as_the_host_says_and_this_pc_s_own_when_it_is_older() {
     use xirius_remote::update::Offer;
@@ -737,6 +869,108 @@ fn the_buttons_ask_the_host_once_and_open_this_pc_s_update() {
     assert!(s.home_press(&g, crate::home::Spot::Remote(Part::UpdateHere)));
     assert!(s.popup.as_ref().is_some_and(|p| p.about.is_some()));
     assert_eq!(s.update.check, crate::about::CheckState::Checking);
+}
+
+/// This PC the older, the other PC a beta, and the betas not taken here: the panel says what
+/// keeps this PC back in place of 「最新のバージョンです」 and leads to the switch, which only
+/// the person turns on; then the update is asked for again at once.
+#[test]
+fn an_older_pc_that_does_not_take_the_betas_is_led_to_the_switch() {
+    use crate::about::{Act, BETA_THERE, CheckState};
+    use crate::popup::Action;
+    use crate::settings::Do;
+    let tmp = scratch("beta-there");
+    let current = update::CURRENT;
+    let mut s = near();
+    s.song.load_settings(tmp.path());
+    s.remote.view = None;
+    s.update.root = Some(tmp.path().into());
+    let g = s.geometry(960.0, 640.0);
+    let host = |s: &mut Studio, app: &str| {
+        let hello = |app: &str| xirius_remote::Hello {
+            app: app.into(),
+            ..xirius_remote::Hello::current()
+        };
+        s.remote_view.stage.as_mut().unwrap().linked(
+            stage::sample_id(HOST),
+            LinkState::Version {
+                host: hello(app),
+                local: hello(current),
+            },
+        );
+    };
+    let row = |v: &str, beta: bool| {
+        json!({"tag_name": format!("v{v}"), "html_url": "https://example.invalid/", "body": "",
+            "prerelease": beta, "assets": []})
+    };
+    s.update.fetch = std::sync::Arc::new(move |url: &str| {
+        Ok(if url == update::RELEASES {
+            json!([row("99.0.0-beta.2", true), row(current, false)]).to_string()
+        } else {
+            row(current, false).to_string()
+        })
+    });
+    let settled = |s: &mut Studio| {
+        let end = Instant::now() + Duration::from_secs(10);
+        s.poll_update();
+        while s.update.asking() || s.update.check == CheckState::Checking {
+            assert!(Instant::now() < end, "asked for too long");
+            s.poll_update();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    let panel = |s: &Studio| -> Vec<(String, Option<Action>)> {
+        let p = s.popup.as_ref().expect("「Xirius について」");
+        let cells = p.layout(g.size).cells;
+        cells.into_iter().map(|c| (c.text, c.action)).collect()
+    };
+    let says = |cells: &[(String, Option<Action>)], text: &str| cells.iter().any(|c| c.0 == text);
+    let latest = "最新のバージョンです";
+    let to_switch = Some(Action::About(Act::BetaSwitch));
+
+    // A release there, not a beta: nothing about the betas.
+    host(&mut s, "99.0.0");
+    assert!(s.home_press(&g, crate::home::Spot::Remote(Part::UpdateHere)));
+    settled(&mut s);
+    assert!(says(&panel(&s), latest));
+    s.popup = None;
+
+    host(&mut s, "99.0.0-beta.2");
+    assert!(s.home_press(&g, crate::home::Spot::Remote(Part::UpdateHere)));
+    settled(&mut s);
+    let cells = panel(&s);
+    assert!(!says(&cells, latest), "a dead end: {cells:?}");
+    assert!(says(&cells, BETA_THERE), "said on one line: {cells:?}");
+    assert!(cells.iter().any(|c| c.1 == to_switch));
+    let beta = |s: &Studio| {
+        let shared = s.song.settings().clone();
+        let s = shared.lock().unwrap();
+        s.prefs.bool(update::BETA_PREF)
+    };
+    // The settings open with the switch in view, still off.
+    assert!(s.about_action(Act::BetaSwitch));
+    assert!(s.popup.is_none());
+    s.resized(&g);
+    let on = Do::Pref(update::BETA_PREF.into(), "true".into());
+    let scene = s.settings_scene(&g);
+    let r = scene.find(&on).expect("the switch, off").r;
+    assert_eq!(
+        scene.item_at(r.x + r.w / 2.0, r.y + r.h / 2.0).unwrap().act,
+        on
+    );
+    assert!(!beta(&s), "only the person turns it on");
+    assert!(!scene.has_text(latest));
+    assert!(scene.has_text("「ベータ版も受け取る」"), "said there too");
+    assert!(scene.find(&Do::Update(Act::BetaSwitch)).is_none());
+    // Turned on: asked again at once, and the beta is offered.
+    s.settings_do(&g, on, r);
+    assert!(beta(&s));
+    s.poll_update();
+    assert_eq!(s.update.check, CheckState::Checking);
+    settled(&mut s);
+    let newer = s.newer_release().expect("the beta is offered");
+    assert_eq!(newer.version, "99.0.0-beta.2");
+    assert!(s.settings_scene(&g).has_text("新しいバージョンがあります"));
 }
 
 #[test]
@@ -844,4 +1078,72 @@ fn over_the_loopback_the_host_updates_comes_back_taking_devices_and_this_pc_link
         Some(SONG),
         "the same song is asked for once the host's list comes"
     );
+}
+
+/// 「もう一度」 to a host of another version: its answer comes in a moment, and is drawn then.
+/// The window draws only when something asks for it: here as its two timers do, with no pointer
+/// moved and nothing else changing on the screen.
+#[test]
+fn over_the_loopback_a_second_answer_of_another_version_is_drawn_when_it_comes() {
+    use crate::remote::net::Net;
+    use crate::remote::tests::{loopback_with, until_closed, until_net};
+    use xirius_remote::{Hello, Options, Settings, Store};
+    let folder = tempfile::tempdir().unwrap();
+    let (paired, mut near, id) = loopback_with(folder.path(), Studio::sample());
+    drop(paired);
+    until_closed();
+    let options = Options {
+        hello: Hello {
+            app: "0.0.1".into(),
+            ..Hello::current()
+        },
+        ..Options::default()
+    };
+    let mut host = Studio::sample();
+    let store = Store::new(folder.path().join("host"));
+    host.remote.net = Some(Box::new(
+        Net::start_with(Settings::loopback(), store, "host".into(), options).unwrap(),
+    ));
+    until_net(&mut host, &mut near, |h, _| h.remote.available());
+    host.remote.set_accepting(true).unwrap();
+    told_where(&host, &near);
+    let phase = |s: &Studio| s.remote.link().map(|l| Phase::of(&l.state));
+    // Runs the window's timers until the versions are drawn, for at most `limit`: when the
+    // answer came, and when it was drawn.
+    let drawn = |host: &mut Studio, near: &mut Studio, limit: Duration| {
+        let start = Instant::now();
+        let mut polled = start;
+        let mut came = None;
+        while start.elapsed() < limit {
+            host.remote_step(Instant::now(), false);
+            let mut draw = near.remote_step(Instant::now(), false);
+            if polled.elapsed() >= crate::health::POLL {
+                polled = Instant::now();
+                draw |= near.idle().changed;
+            }
+            if phase(near) == Some(Phase::OlderThere) {
+                came.get_or_insert(start.elapsed());
+                if draw {
+                    return (came, Some(start.elapsed()));
+                }
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        (came, None)
+    };
+    near.remote_choose(None);
+    let _ = near.idle();
+    near.remote_choose(Some(id));
+    let limit = Duration::from_secs(10);
+    let (_, first) = drawn(&mut host, &mut near, limit);
+    assert!(first.is_some(), "chosen: the versions are drawn");
+    for _ in 0..2 {
+        near.remote_home_press(Part::Retry);
+        assert_eq!(phase(&near), Some(Phase::Connecting));
+        let (came, again) = drawn(&mut host, &mut near, limit);
+        assert!(
+            again.is_some(),
+            "the answer came after {came:?} and was not drawn in {limit:?}"
+        );
+    }
 }

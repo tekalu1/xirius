@@ -542,6 +542,64 @@ fn a_host_that_says_nothing_for_seconds_is_said_not_to_answer_and_takes_no_new_e
     );
 }
 
+/// Saved, then the host's screen held up, then an edit and Ctrl+S before this side says the
+/// host does not answer: the mark never says saved while an edit waits for its answer, says
+/// saving while the save does, and is not shown while the host does not answer, as while the
+/// link is cut. Once the host goes on, the mark is the host's again, and the edit is saved.
+#[test]
+fn the_save_mark_never_says_saved_while_an_edit_waits_for_the_host() {
+    use crate::keep::SaveMark;
+    let folder = tempfile::tempdir().unwrap();
+    // Saved: just saved, the mark says saving a moment, as on any PC.
+    let saved = |p: &Pair| {
+        let m = p.near.save_mark();
+        p.host.save_mark() == m && [SaveMark::Saved, SaveMark::Saving].contains(&m)
+    };
+    let (mut p, _) = cuttable_saved(folder.path());
+    // Saved, there and here.
+    assert!(p.near.start_save());
+    p.settle();
+    p.until(|p| saved(p));
+    // The host's screen is held up.
+    let held = p.now;
+    near_only(&mut p);
+    p.near
+        .run_command("track.add.audio", json!({"name": "Unanswered"}));
+    assert_eq!(p.near.error, None);
+    assert_eq!(named(&p.near, "Unanswered"), 1);
+    assert_eq!(
+        p.near.save_mark(),
+        SaveMark::Unsaved,
+        "an edit the host has not answered is not saved"
+    );
+    near_only(&mut p);
+    assert_eq!(p.near.save_mark(), SaveMark::Unsaved);
+    // Ctrl+S: said as this PC's own save is while it is on its way.
+    assert!(p.near.start_save());
+    assert_eq!(p.near.error, None);
+    assert_eq!(p.near.save_mark(), SaveMark::Saving);
+    while p.now < held + Duration::from_millis(2_000) {
+        near_only(&mut p);
+        assert_eq!(p.near.save_mark(), SaveMark::Saving);
+    }
+    assert!(!silent(&p));
+    // Said not to answer: no mark, as while the link is cut.
+    while p.now < held + Duration::from_secs(6) {
+        near_only(&mut p);
+    }
+    assert!(silent(&p), "said not to answer");
+    assert_eq!(p.near.save_mark(), SaveMark::Hidden);
+    // The host goes on: its mark again, the edit there and saved.
+    p.until(|p| !silent(p));
+    p.settle();
+    p.until(|p| saved(p));
+    assert_eq!(named(&p.host, "Unanswered"), 1);
+    assert_eq!(
+        p.host.project().content_hash(),
+        p.near.project().content_hash()
+    );
+}
+
 /// Linked and left alone for a long while, its song used or not, nothing played: the host
 /// has nothing to say, and this side never says it does not answer.
 #[test]
