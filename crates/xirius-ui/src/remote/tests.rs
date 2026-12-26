@@ -1995,3 +1995,28 @@ fn stopping_the_host_s_song_goes_back_to_where_it_played_from() {
     p.until_heard(|p| !p.host.transport.playing && p.host.playhead == at);
     p.until(|p| p.near.playhead == at && !p.near.transport.playing);
 }
+
+/// The device comes up on threads of its own after the window opened: the step that takes it
+/// says the screen changed, so that 「ほかの PC を追加…」 shows then, not at whatever draws the
+/// window next.
+#[test]
+fn the_step_that_takes_the_device_as_it_comes_up_says_the_screen_changed() {
+    use xirius_remote::{Settings, Store};
+    let folder = tempfile::tempdir().unwrap();
+    let mut s = Studio::sample();
+    let store = Store::new(folder.path().join("host"));
+    s.remote.net = Some(Box::new(
+        super::net::Net::start(Settings::loopback(), store, "host".into()).unwrap(),
+    ));
+    let end = Instant::now() + Duration::from_secs(10);
+    loop {
+        let changed = s.remote_step(Instant::now(), false);
+        if s.remote.available() {
+            assert!(changed, "the step that took the device redraws");
+            break;
+        }
+        assert!(Instant::now() < end, "the device came up");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(!s.remote_step(Instant::now(), false), "once");
+}
