@@ -27,7 +27,7 @@ struct Pair {
     now: Instant,
 }
 
-type Heard = std::rc::Rc<std::cell::RefCell<Vec<Vec<u8>>>>;
+type Heard = crate::remote::wire::Heard;
 
 impl Pair {
     fn new() -> Pair {
@@ -267,7 +267,8 @@ fn the_host_s_meters_reach_the_near_side_while_it_plays_and_stop_with_it() {
     p.near.toggle_play();
     let meters = |heard: &Heard| -> Vec<(usize, Meters)> {
         heard
-            .borrow()
+            .lock()
+            .unwrap()
             .iter()
             .filter(|d| d[0] == Datagram::Meters as u8)
             .map(|d| (d.len(), Meters::decode(&d[1..]).expect("whole meters")))

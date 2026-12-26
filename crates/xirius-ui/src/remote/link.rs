@@ -26,7 +26,8 @@ pub(crate) struct HostLink {
 }
 
 impl HostLink {
-    pub(crate) fn new(wire: Box<dyn Wire>, op: Operated, now: Instant) -> HostLink {
+    pub(crate) fn new(wire: Box<dyn Wire>, mut op: Operated, now: Instant) -> HostLink {
+        op.sound_out = Some(wire.sound_out());
         HostLink {
             wire,
             op,
@@ -217,6 +218,17 @@ impl Studio {
         } else {
             MAX_MS
         };
+        // The host's sound plays on a thread of its own from the start: it comes beside the
+        // frames, never through this thread.
+        let mode = self.transport.mode;
+        if let Some(far) = &mut self.transport.far {
+            if !far.listening()
+                && let Some(input) = link.wire.sound_in()
+            {
+                far.listen(input, mode, max_ms);
+            }
+            far.set(mode, max_ms);
+        }
         // Closed, the wire says so on every call: it was heard once.
         while !link.closed
             // design-lint: allow(ui-blocking-io) ARC-063: takes what the wire's threads queued, without waiting.
@@ -244,13 +256,9 @@ impl Studio {
                 }
                 Event::Arriving { tag, got, of } => link.arriving(tag, got, of),
                 Event::Frame(Frame::Datagram(d)) => {
+                    // The sound goes to the sound thread on the wire's own; the meters come here.
                     let (kind, rest) = d.split_first().ok_or(Malformed)?;
-                    if proto::Datagram::of(*kind) == Some(proto::Datagram::Sound) {
-                        let mode = self.transport.mode;
-                        if let Some(far) = &mut self.transport.far {
-                            far.sound(rest, mode, max_ms);
-                        }
-                    } else if proto::Datagram::of(*kind) == Some(proto::Datagram::Meters) {
+                    if proto::Datagram::of(*kind) == Some(proto::Datagram::Meters) {
                         self.far_meters(rest, now);
                     }
                 }

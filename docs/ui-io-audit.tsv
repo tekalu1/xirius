@@ -230,7 +230,11 @@ crates/xirius-ui/src/remote/mod.rs	lock	1
 crates/xirius-ui/src/remote/more/host.rs	run	1
 crates/xirius-ui/src/remote/near.rs	run_value	2
 crates/xirius-ui/src/remote/net.rs	read	2
+crates/xirius-ui/src/remote/net.rs	std :: thread :: sleep	1
 crates/xirius-ui/src/remote/net.rs	write	1
+crates/xirius-ui/src/remote/sound.rs	join	1
+crates/xirius-ui/src/remote/sound.rs	lock	1
+crates/xirius-ui/src/remote/sound.rs	std :: thread :: sleep	1
 crates/xirius-ui/src/remote/view/login.rs	Command :: new	2
 crates/xirius-ui/src/remote/view/login.rs	exists	1
 crates/xirius-ui/src/remote/view/login.rs	is_file	1

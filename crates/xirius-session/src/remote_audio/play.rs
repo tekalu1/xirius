@@ -75,6 +75,12 @@ impl Player {
         self.receiver.stats()
     }
 
+    /// Frames the device found the port empty for while playing: each is a gap, the port not
+    /// topped up in time.
+    pub fn starved(&self) -> u64 {
+        self.port.starved()
+    }
+
     /// Tops the port up. After a newer seek serial arrived, first drops what it queued.
     pub fn pump(&mut self) {
         if !self.port.alive() {

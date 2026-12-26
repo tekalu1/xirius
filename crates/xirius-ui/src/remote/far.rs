@@ -8,8 +8,11 @@ use xirius_core::model::Project;
 use xirius_core::tempo::TempoMap;
 use xirius_core::time::Tick;
 use xirius_remote::proto::{Play, Playing};
-use xirius_session::output::{Output, OutputMode};
+use xirius_session::output::OutputMode;
 use xirius_session::remote_audio;
+
+use super::sound::NearSound;
+use super::wire::SoundIn;
 
 /// The host's transport and sound, on this device.
 #[derive(Default)]
@@ -23,16 +26,8 @@ pub(crate) struct FarPlayer {
     /// The song's own sound is to be sent even though it is the song's (a drag ended without
     /// an edit).
     again: bool,
-    /// The host's sound, on this device's output.
-    sound: Option<Sound>,
-    /// The host's sound is lost to this device (no output could be opened): why.
-    pub(crate) silent: Option<String>,
-}
-
-struct Sound {
-    player: remote_audio::Player,
-    // Kept for as long as the player feeds it.
-    _output: Output,
+    /// The host's sound, on this device's output: its thread.
+    sound: Option<NearSound>,
 }
 
 impl FarPlayer {
@@ -71,41 +66,25 @@ impl FarPlayer {
         self.told = playing;
     }
 
-    /// Opens this device's output for the host's sound, the first time it comes.
-    fn open(&mut self, mode: OutputMode) -> Option<&mut Sound> {
-        if self.sound.is_none() && self.silent.is_none() {
-            let opened = remote_audio::play::engine().and_then(|(audio, control)| {
-                let player = remote_audio::Player::new(control.audition())?;
-                let output = Output::start(mode, audio)?.ok_or("オーディオ出力がありません")?;
-                Ok(Sound {
-                    player,
-                    _output: output,
-                })
-            });
-            match opened {
-                Ok(sound) => self.sound = Some(sound),
-                Err(e) => self.silent = Some(e),
-            }
-        }
-        self.sound.as_mut()
+    /// Starts playing the host's sound as it arrives on `input`, on a thread of its own.
+    pub(crate) fn listen(&mut self, input: Box<dyn SoundIn>, mode: OutputMode, max_ms: i64) {
+        self.sound = Some(NearSound::start(input, mode, max_ms));
     }
 
-    /// A packet of the host's sound arrived.
-    pub(crate) fn sound(&mut self, packet: &[u8], mode: OutputMode, max_ms: i64) {
-        if mode == OutputMode::None {
-            return;
-        }
-        if let Some(sound) = self.open(mode) {
-            sound.player.set_max_ms(max_ms);
-            sound.player.push(packet);
+    pub(crate) fn listening(&self) -> bool {
+        self.sound.is_some()
+    }
+
+    /// The output and the buffer's limit by the path, for the sound thread.
+    pub(crate) fn set(&self, mode: OutputMode, max_ms: i64) {
+        if let Some(sound) = &self.sound {
+            sound.set(mode, max_ms);
         }
     }
 
-    /// Tops the output up; where the sound leaving it is in the host's song, as a tick.
+    /// Where the sound now leaving the output is in the host's song, as a tick.
     pub(crate) fn pump(&mut self, song: &Project) -> Option<Tick> {
-        let sound = self.sound.as_mut()?;
-        sound.player.pump();
-        let heard = sound.player.heard()?;
+        let heard = self.sound.as_ref()?.heard()?;
         if !heard.playing {
             return None;
         }
@@ -115,6 +94,12 @@ impl FarPlayer {
 
     /// The statistics of the sound received, for the tests and the screen.
     pub(crate) fn stats(&self) -> Option<remote_audio::Stats> {
-        self.sound.as_ref().map(|s| s.player.stats())
+        self.sound.as_ref().and_then(NearSound::stats)
+    }
+
+    /// The sound thread, for the tests.
+    #[cfg(test)]
+    pub(crate) fn sound(&self) -> Option<&NearSound> {
+        self.sound.as_ref()
     }
 }

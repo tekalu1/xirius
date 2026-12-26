@@ -31,8 +31,9 @@ use xirius_remote::proto::{
     self, Bulk, Head, Heard, Play, Playing, SaveState, Seq, SongEntry, Stage, ToHost, ToNear,
 };
 use xirius_session::output::OutputMode;
-use xirius_session::remote_audio;
 
+use super::sound::HostSound;
+use super::wire::SoundOut;
 use crate::studio::Studio;
 
 /// The position is told this often while no sound carries it.
@@ -52,9 +53,9 @@ pub(crate) enum Outgoing {
     Datagram(Vec<u8>),
 }
 
-/// Where the host engine's heard audio is handed over when the player starts: the transport
-/// fills it, the sender takes it.
-pub(crate) type TapSlot = Arc<Mutex<Option<HeardTap>>>;
+/// Where the host engine's heard audio is handed over when the player starts, with the
+/// engine's rate: the transport fills it, the sound thread takes it.
+pub(crate) type TapSlot = Arc<Mutex<Option<(HeardTap, u32)>>>;
 
 /// The heard audio's ring: a second of frames, in up to this many spans.
 const TAP_FRAMES: usize = 48_000;
@@ -64,8 +65,9 @@ const TAP_SPANS: usize = 1_024;
 pub(crate) fn hand_tap(slot: &Option<TapSlot>, audio: &mut xirius_engine::AudioEngine) {
     if let Some(slot) = slot {
         let tap = audio.set_heard_tap(TAP_FRAMES, TAP_SPANS);
+        let rate = audio.setup().sample_rate as u32;
         // design-lint: allow(ui-blocking-io) ARC-063: the slot is memory only and held for a swap.
-        *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(tap);
+        *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some((tap, rate));
     }
 }
 
@@ -115,7 +117,11 @@ pub(crate) struct Operated {
     /// leaves it using that.
     was_using: bool,
     tap: TapSlot,
-    sender: Option<(HeardTap, remote_audio::Sender)>,
+    /// Where the sound goes: the link's, off this thread.
+    pub(crate) sound_out: Option<Arc<dyn SoundOut>>,
+    /// The sound's thread, while the other device uses the song.
+    sound: Option<HostSound>,
+    relayed: bool,
 }
 
 impl Operated {
@@ -158,22 +164,21 @@ impl Operated {
     /// The pace of the long texts: slow through a relay.
     pub(crate) fn set_relayed(&mut self, relayed: bool) {
         self.text_rate = if relayed { 8 * 1024 } else { 256 * 1024 };
-        if let Some((_, sender)) = &mut self.sender {
-            sender.set_bitrate(bitrate(relayed));
+        self.relayed = relayed;
+        if let Some(sound) = &self.sound {
+            sound.set_relayed(relayed);
         }
+    }
+
+    /// The sound's thread, for the tests.
+    #[cfg(test)]
+    pub(crate) fn sound(&self) -> Option<&HostSound> {
+        self.sound.as_ref()
     }
 }
 
 /// How long this side's own changes wait for an edit sent back to come again.
 const RESEND_WAIT: Duration = Duration::from_secs(1);
-
-fn bitrate(relayed: bool) -> remote_audio::Bitrate {
-    if relayed {
-        remote_audio::Bitrate::Kbps96
-    } else {
-        remote_audio::Bitrate::Kbps160
-    }
-}
 
 impl Studio {
     /// Another device linked to this one: it is told the songs it asks for, and nothing else
@@ -203,7 +208,9 @@ impl Studio {
             opened: None,
             was_using: false,
             tap: Arc::default(),
-            sender: None,
+            sound_out: None,
+            sound: None,
+            relayed: false,
         }
     }
 
@@ -220,6 +227,11 @@ impl Studio {
             self.transport
                 .switch_output(OutputMode::Silent { paced: true }, Some(op.tap.clone())),
         );
+        // The sound goes on a thread of its own: this screen held up does not hold it up.
+        op.sound = op
+            .sound_out
+            .clone()
+            .map(|out| HostSound::start(op.tap.clone(), out, op.relayed));
     }
 
     /// The other device no longer uses the song (it is gone, or what it asked to open did not
@@ -233,7 +245,10 @@ impl Studio {
             self.transport.pause();
         }
         self.transport.switch_output(output, None);
-        op.sender = None;
+        // Stopped, and gone before this returns.
+        op.sound = None;
+        // design-lint: allow(ui-blocking-io) ARC-063: the slot is memory only and held for a swap.
+        op.tap.lock().unwrap_or_else(|e| e.into_inner()).take();
         op.told = None;
     }
 
@@ -290,7 +305,6 @@ impl Studio {
         self.tell_playing(op, now);
         self.finish_check(op);
         self.send_texts(op, now);
-        self.send_sound(op);
         self.served_step(op, now);
     }
 
@@ -753,35 +767,14 @@ impl Studio {
             None => true,
             Some((told, at)) => {
                 *told != playing
-                    || (op.sender.is_none() && now.saturating_duration_since(*at) >= TELL_EVERY)
+                    || (!op.sound.as_ref().is_some_and(HostSound::sending)
+                        && now.saturating_duration_since(*at) >= TELL_EVERY)
             }
         };
         if due {
             op.told = Some((playing.clone(), now));
             op.out.push(Outgoing::Op(ToNear::Playing(playing)));
         }
-    }
-
-    /// The heard sound of the player, as packets for the datagrams.
-    fn send_sound(&mut self, op: &mut Operated) {
-        // design-lint: allow(ui-blocking-io) ARC-063: the slot is filled once when a player starts; held for a swap only.
-        let fresh = op.tap.lock().unwrap_or_else(|e| e.into_inner()).take();
-        if let Some(tap) = fresh
-            && let Some(rate) = self.transport.readings().rate
-            && let Ok(sender) = remote_audio::Sender::new(rate)
-        {
-            op.sender = Some((tap, sender));
-        }
-        let Some((tap, sender)) = &mut op.sender else {
-            return;
-        };
-        let out = &mut op.out;
-        sender.pump(tap, &mut |packet| {
-            let mut d = Vec::with_capacity(packet.len() + 1);
-            d.push(proto::Datagram::Sound as u8);
-            d.extend_from_slice(packet);
-            out.push(Outgoing::Datagram(d));
-        });
     }
 }
 

@@ -13,7 +13,7 @@ use xirius_remote::{
     Session, Settings, Store,
 };
 
-use super::wire::{Event, Frame, Wire};
+use super::wire::{Event, Frame, SoundIn, SoundOut, Wire};
 
 /// What starting the device gives: the device, and the note an update asked from another
 /// device left (ARC-066).
@@ -229,6 +229,8 @@ pub(crate) struct NetWire {
     /// link's own, so the screen's thread only reads it.
     rtt: Arc<AtomicU64>,
     link: xirius_remote::Link,
+    /// The sound as it arrives, until the near side's sound thread takes it.
+    sound: Option<mpsc::Receiver<Vec<u8>>>,
 }
 
 const NO_RTT: u64 = u64::MAX;
@@ -286,15 +288,26 @@ impl NetWire {
             let _ = ops.send(Event::Closed);
             reader.close();
         });
-        // The datagrams.
+        // The datagrams: the sound straight to the sound thread, the rest to the screen's.
         let grams = in_tx.clone();
+        let (sound_tx, sound) = mpsc::channel();
         let reader = link.clone();
         rt.spawn(async move {
             while let Ok(body) = reader.read_datagram().await {
-                if grams
-                    .send(Event::Frame(Frame::Datagram(body.to_vec())))
-                    .is_err()
-                {
+                let sent = match body.split_first() {
+                    Some((&kind, rest))
+                        if xirius_remote::proto::Datagram::of(kind)
+                            == Some(xirius_remote::proto::Datagram::Sound) =>
+                    {
+                        // Not listened to (no output here): dropped, as a lost datagram is.
+                        let _ = sound_tx.send(rest.to_vec());
+                        true
+                    }
+                    _ => grams
+                        .send(Event::Frame(Frame::Datagram(body.to_vec())))
+                        .is_ok(),
+                };
+                if !sent {
                     break;
                 }
             }
@@ -358,7 +371,37 @@ impl NetWire {
             relayed,
             rtt,
             link,
+            sound: Some(sound),
         }
+    }
+}
+
+/// The sound arriving over the network.
+struct NetSoundIn(mpsc::Receiver<Vec<u8>>);
+
+impl SoundIn for NetSoundIn {
+    fn next(&mut self, wait: Duration) -> Option<Vec<u8>> {
+        // A sleep, not a wait on the channel: a timed wait may round up to the system's
+        // timer tick (about 16 ms on Windows), most of what the output keeps queued.
+        match self.0.try_recv() {
+            Ok(packet) => Some(packet),
+            Err(mpsc::TryRecvError::Empty) if wait.is_zero() => None,
+            Err(_) => {
+                // design-lint: allow(ui-blocking-io) ENG-082: called on the near side's sound thread, not the screen's.
+                std::thread::sleep(wait);
+                self.0.try_recv().ok()
+            }
+        }
+    }
+}
+
+/// The sound going out over the network, from the host's sound thread.
+struct NetSoundOut(xirius_remote::Link);
+
+impl SoundOut for NetSoundOut {
+    fn send(&self, datagram: Vec<u8>) {
+        // Lost on the way or not sent, the next one carries on.
+        let _ = self.0.send_datagram(datagram.into());
     }
 }
 
@@ -394,6 +437,16 @@ impl Wire for NetWire {
 
     fn close(&mut self, why: xirius_remote::CloseCode) {
         self.link.close_with(why);
+    }
+
+    fn sound_in(&mut self) -> Option<Box<dyn SoundIn>> {
+        self.sound
+            .take()
+            .map(|rx| Box::new(NetSoundIn(rx)) as Box<dyn SoundIn>)
+    }
+
+    fn sound_out(&self) -> Arc<dyn SoundOut> {
+        Arc::new(NetSoundOut(self.link.clone()))
     }
 }
 

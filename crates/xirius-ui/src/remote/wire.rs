@@ -1,6 +1,10 @@
 //! The four streams of a session as the screen's thread sees them: frames to send, frames
 //! that arrived. [`Wire`] is the network's (iroh) or, in the tests, [`pair`]'s, which delays
 //! every frame by a set time on a clock the test moves.
+//!
+//! The sound goes beside them, never through the screen's thread: the host's sound thread
+//! sends it ([`SoundOut`]) and the near side's reads it ([`SoundIn`]) as it arrives, so a
+//! screen held up does not hold the sound up.
 
 #[cfg(test)]
 use std::cell::RefCell;
@@ -9,8 +13,8 @@ use std::collections::VecDeque;
 #[cfg(test)]
 use std::rc::Rc;
 #[cfg(test)]
-use std::time::Duration;
-use std::time::Instant;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use xirius_remote::CloseCode;
 
@@ -43,6 +47,18 @@ pub(crate) enum Event {
     Closed,
 }
 
+/// The sound as it arrives, read on the near side's sound thread.
+pub(crate) trait SoundIn: Send {
+    /// The next packet of the sound (its datagram without the kind), waiting at most `wait`
+    /// for one.
+    fn next(&mut self, wait: Duration) -> Option<Vec<u8>>;
+}
+
+/// Where the host's sound thread sends the sound's datagrams (the kind first).
+pub(crate) trait SoundOut: Send + Sync {
+    fn send(&self, datagram: Vec<u8>);
+}
+
 /// One end of a session.
 pub(crate) trait Wire {
     fn send(&mut self, frame: Frame, now: Instant);
@@ -53,6 +69,10 @@ pub(crate) trait Wire {
     fn rtt(&self) -> Option<std::time::Duration>;
     /// Closes the link, saying why; the other end gets [`Event::Closed`].
     fn close(&mut self, why: CloseCode);
+    /// The sound arriving, for the near side's sound thread; once (None after).
+    fn sound_in(&mut self) -> Option<Box<dyn SoundIn>>;
+    /// Where the host's sound thread sends the sound.
+    fn sound_out(&self) -> std::sync::Arc<dyn SoundOut>;
 }
 
 /// A frame on its way in the tests: its first bytes arrive at `from`, the whole of it at `at`.
@@ -76,8 +96,22 @@ struct Lane {
     op_free: Option<Instant>,
 }
 
+/// The sound one way in the tests: each datagram is due `one_way` after it was sent, on the
+/// real clock, as the sound's threads run on it.
+#[cfg(test)]
+#[derive(Default)]
+struct SoundLane {
+    packets: VecDeque<(Instant, Vec<u8>)>,
+    /// The way holds everything until then, and gives it all at once after.
+    held_until: Option<Instant>,
+}
+
+#[cfg(test)]
+type Lanes = Arc<Mutex<SoundLane>>;
+
 /// Both ends of a session in memory: each frame arrives `one_way` after it was sent, by the
-/// clock the test passes. Nothing goes over a network.
+/// clock the test passes; the sound, `one_way` after on the real clock. Nothing goes over a
+/// network.
 #[cfg(test)]
 pub(crate) fn pair(one_way: Duration) -> (TestWire, TestWire) {
     pair_with(one_way, Duration::ZERO)
@@ -102,22 +136,27 @@ pub(crate) fn pair_limited(one_way: Duration, rate: u64) -> (TestWire, TestWire)
 fn pair_of(one_way: Duration, slower: Duration, rate: Option<u64>) -> (TestWire, TestWire) {
     let a = Rc::new(RefCell::new(Lane::default()));
     let b = Rc::new(RefCell::new(Lane::default()));
+    let (sound_a, sound_b) = (Lanes::default(), Lanes::default());
     (
         TestWire {
             out: a.clone(),
             inn: b.clone(),
+            sound_out: sound_a.clone(),
+            sound_in: sound_b.clone(),
             one_way,
             slower,
             rate,
-            heard: Rc::default(),
+            heard: Arc::default(),
         },
         TestWire {
             out: b,
             inn: a,
+            sound_out: sound_b,
+            sound_in: sound_a,
             one_way,
             slower,
             rate,
-            heard: Rc::default(),
+            heard: Arc::default(),
         },
     )
 }
@@ -128,18 +167,30 @@ fn pair_of(one_way: Duration, slower: Duration, rate: Option<u64>) -> (TestWire,
 pub(crate) struct TestWire {
     out: Rc<RefCell<Lane>>,
     inn: Rc<RefCell<Lane>>,
+    sound_out: Lanes,
+    sound_in: Lanes,
     one_way: Duration,
     slower: Duration,
     /// Bytes a second, when the link has a set speed.
     rate: Option<u64>,
     /// A copy of every datagram this end received, for the test to look at.
-    heard: Rc<RefCell<Vec<Vec<u8>>>>,
+    heard: Heard,
 }
+
+/// Every datagram an end received, the sound's included, in the order they came.
+#[cfg(test)]
+pub(crate) type Heard = Arc<Mutex<Vec<Vec<u8>>>>;
 
 #[cfg(test)]
 impl TestWire {
-    pub(crate) fn heard(&self) -> Rc<RefCell<Vec<Vec<u8>>>> {
+    pub(crate) fn heard(&self) -> Heard {
         self.heard.clone()
+    }
+
+    /// The sound coming to this end stops on the way until `until`, then all of it comes at
+    /// once, as through a relay that stalls.
+    pub(crate) fn hold_sound(&self, until: Instant) {
+        lock(&self.sound_in).held_until = Some(until);
     }
 
     /// Why the other end closed the link, once it did.
@@ -191,7 +242,7 @@ impl Wire for TestWire {
         if let Some(i) = inn.frames.iter().position(|s| s.at <= now) {
             let frame = inn.frames.remove(i).map(|s| s.frame);
             if let Some(Frame::Datagram(d)) = &frame {
-                self.heard.borrow_mut().push(d.clone());
+                lock(&self.heard).push(d.clone());
             }
             return frame.map(Event::Frame);
         }
@@ -237,5 +288,84 @@ impl Wire for TestWire {
             .borrow_mut()
             .closed
             .get_or_insert_with(Instant::now);
+    }
+
+    fn sound_in(&mut self) -> Option<Box<dyn SoundIn>> {
+        Some(Box::new(TestSoundIn {
+            lane: self.sound_in.clone(),
+            heard: self.heard.clone(),
+        }))
+    }
+
+    fn sound_out(&self) -> std::sync::Arc<dyn SoundOut> {
+        std::sync::Arc::new(TestSoundOut {
+            lane: self.sound_out.clone(),
+            one_way: self.one_way,
+        })
+    }
+}
+
+#[cfg(test)]
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+#[cfg(test)]
+struct TestSoundOut {
+    lane: Lanes,
+    one_way: Duration,
+}
+
+#[cfg(test)]
+impl SoundOut for TestSoundOut {
+    fn send(&self, datagram: Vec<u8>) {
+        lock(&self.lane)
+            .packets
+            .push_back((Instant::now() + self.one_way, datagram));
+    }
+}
+
+#[cfg(test)]
+struct TestSoundIn {
+    lane: Lanes,
+    heard: Heard,
+}
+
+#[cfg(test)]
+impl TestSoundIn {
+    /// The packet due now, or how long until one may be.
+    fn due(&self) -> Result<Vec<u8>, Duration> {
+        let now = Instant::now();
+        let mut lane = lock(&self.lane);
+        if let Some(until) = lane.held_until {
+            if until > now {
+                return Err(until - now);
+            }
+            lane.held_until = None;
+        }
+        match lane.packets.front() {
+            Some((at, _)) if *at <= now => {
+                let (_, d) = lane.packets.pop_front().expect("the front is there");
+                lock(&self.heard).push(d.clone());
+                Ok(d)
+            }
+            Some((at, _)) => Err(*at - now),
+            None => Err(Duration::MAX),
+        }
+    }
+}
+
+#[cfg(test)]
+impl SoundIn for TestSoundIn {
+    fn next(&mut self, wait: Duration) -> Option<Vec<u8>> {
+        let d = match self.due() {
+            Ok(d) => d,
+            Err(_) if wait.is_zero() => return None,
+            Err(left) => {
+                std::thread::sleep(left.min(wait));
+                self.due().ok()?
+            }
+        };
+        d.split_first().map(|(_, rest)| rest.to_vec())
     }
 }

@@ -33,12 +33,13 @@ impl Pair {
         Pair::start_heard(wires, first).0
     }
 
-    /// As [`Pair::start`], with what the near side's end receives of the sound.
+    /// As [`Pair::start`], with the near side's end: what it receives of the sound, and the
+    /// way the sound comes to it.
     fn start_heard(
         (h, n): (wire::TestWire, wire::TestWire),
         first: impl FnOnce(&mut Studio),
-    ) -> (Pair, std::rc::Rc<std::cell::RefCell<Vec<Vec<u8>>>>) {
-        let heard = n.heard();
+    ) -> (Pair, wire::TestWire) {
+        let heard = n.clone();
         let mut pair = Pair::link((h, n));
         first(&mut pair.host);
         // The song open on the host is used as it is.
@@ -92,24 +93,6 @@ impl Pair {
             std::thread::sleep(Duration::from_millis(1));
         }
         panic!("not done in a minute");
-    }
-
-    /// Steps as [`Pair::until_heard`] until the steps have come within 50 ms of each other
-    /// for half a second of real time: the sound sent meanwhile has come the way, and the
-    /// output has played what it held before it (at most 300 ms). The test's thread held up
-    /// (by the tests running beside it) leaves the near side's output unfed, as a held-up
-    /// screen would, and its playhead stays where the sound stopped until then.
-    fn on_time(&mut self) {
-        let mut since = Instant::now();
-        let mut last = since;
-        self.until_heard(|_| {
-            let now = Instant::now();
-            if now - last >= Duration::from_millis(50) {
-                since = now;
-            }
-            last = now;
-            now - since >= Duration::from_millis(500)
-        });
     }
 
     /// Steps until nothing waits for an answer and both songs are the same.
@@ -850,7 +833,8 @@ fn what_a_window_runs_on_a_worker_is_sent_and_what_is_this_pc_s_own_is_refused()
 fn a_plug_in_state_of_megabytes_holds_back_neither_the_edits_nor_the_sound_on_a_slow_link() {
     use xirius_session::output::OutputMode;
     // About 1 Mbps each way.
-    let (mut p, heard) = Pair::start_heard(wire::pair_limited(ROUND_TRIP / 2, 125_000), |_| {});
+    let (mut p, near) = Pair::start_heard(wire::pair_limited(ROUND_TRIP / 2, 125_000), |_| {});
+    let heard = near.heard();
     p.near.transport.mode = OutputMode::Silent { paced: true };
     let track = p.near.project().tracks.keys().nth(1).unwrap().to_string();
     let eq = p
@@ -879,14 +863,17 @@ fn a_plug_in_state_of_megabytes_holds_back_neither_the_edits_nor_the_sound_on_a_
         .run("track.volume.set", json!({"ids": [track], "db": -3.0}))
         .unwrap();
     let start = p.now;
-    let sound = heard.borrow().len();
+    let sound = heard.lock().unwrap().len();
     p.until_heard(|p| {
         p.near.song.shadow().is_some_and(|s| s.waiting() == 0)
             && p.host.project().tracks[&track.parse().unwrap()].volume_db == -3.0
     });
     let took = p.now - start;
     assert!(took < Duration::from_secs(2), "the edit took {took:?}");
-    assert!(heard.borrow().len() > sound, "the sound went on meanwhile");
+    assert!(
+        heard.lock().unwrap().len() > sound,
+        "the sound went on meanwhile"
+    );
     // The state itself comes after, at its pace, and then the songs are the same.
     p.until_heard(|p| {
         p.near.song.shadow().is_some_and(|s| !s.waits())
@@ -1023,11 +1010,22 @@ fn a_whole_song_that_arrives_after_what_followed_it_is_taken_first() {
     );
 }
 
-#[test]
-fn the_host_s_sound_reaches_the_near_side_where_the_host_plays_and_is_not_silent() {
+/// The near side's sound as its thread tells it: what came, and the gaps the output found.
+fn near_sound(p: &Pair) -> (xirius_session::remote_audio::Stats, u64) {
+    let far = p.near.transport.far.as_ref().expect("operating the host");
+    let sound = far.sound().expect("the sound thread");
+    (sound.stats().unwrap_or_default(), sound.starved())
+}
+
+/// How far behind the host's playhead the near side's is, in seconds.
+fn behind(p: &Pair) -> f64 {
+    let map = xirius_core::tempo::TempoMap::from_project(&p.host.project());
+    map.seconds_at(p.host.playhead) - map.seconds_at(p.near.playhead)
+}
+
+/// Plays on the host from the near side until its sound has come for a while.
+fn play_heard(p: &mut Pair) {
     use xirius_session::output::OutputMode;
-    use xirius_session::remote_audio::Packet;
-    let (mut p, heard) = Pair::start_heard(wire::pair(ROUND_TRIP / 2), |_| {});
     // Silent outputs on both sides: no speaker in a test. The host opens no device of its own.
     p.near.transport.mode = OutputMode::Silent { paced: true };
     assert_eq!(p.host.transport.mode, OutputMode::Silent { paced: true });
@@ -1039,8 +1037,17 @@ fn the_host_s_sound_reaches_the_near_side_where_the_host_plays_and_is_not_silent
             .as_ref()
             .and_then(|f| f.stats())
             .is_some_and(|s| s.received > 100)
+            && p.near.playhead > 0
+            && p.near.transport.playing
     });
-    let packets = heard.borrow().clone();
+}
+
+#[test]
+fn the_host_s_sound_reaches_the_near_side_where_the_host_plays_and_is_not_silent() {
+    use xirius_session::remote_audio::Packet;
+    let (mut p, near) = Pair::start_heard(wire::pair(ROUND_TRIP / 2), |_| {});
+    play_heard(&mut p);
+    let packets = near.heard().lock().unwrap().clone();
     let mut audible = 0;
     let mut positions = Vec::new();
     for d in &packets {
@@ -1071,42 +1078,164 @@ fn the_host_s_sound_reaches_the_near_side_where_the_host_plays_and_is_not_silent
     );
     // The near side's playhead is where the sound leaving its output was on the host: behind
     // the host by the way and the buffer, under a second.
-    p.until_heard(|p| p.near.playhead > 0 && p.near.transport.playing);
-    let behind = |p: &Pair| {
-        let map = xirius_core::tempo::TempoMap::from_project(&p.host.project());
-        map.seconds_at(p.host.playhead) - map.seconds_at(p.near.playhead)
-    };
-    p.on_time();
     let first = behind(&p);
     assert!(
         (-0.05..1.0).contains(&first),
         "the near side plays {first:.3} s behind the host"
     );
-    // A screen held up, as on a busy PC, leaves the output unfed meanwhile. The sound that
-    // came during the hold is dropped rather than played late: the near side is as close again.
-    let skipped = |p: &Pair| {
-        p.near
-            .transport
-            .far
-            .as_ref()
-            .and_then(|f| f.stats())
-            .unwrap()
-            .skipped
-    };
-    let before = skipped(&p);
+    // Both screens held up, as on a busy PC: the sound goes on without them, with no gap,
+    // and the near side is no further behind.
+    let (before, starved) = near_sound(&p);
     let hold = Duration::from_millis(1_500);
     std::thread::sleep(hold);
     p.now += hold;
-    p.on_time();
-    let after = behind(&p);
+    p.step();
+    let (after, still) = near_sound(&p);
+    assert_eq!(still, starved, "the output never ran dry");
+    assert_eq!(after.dropouts, before.dropouts, "{after:?}");
+    assert_eq!(after.skipped, before.skipped, "{after:?}");
+    assert_eq!(after.concealed, before.concealed, "{after:?}");
+    let held = behind(&p);
     assert!(
-        (-0.05..1.0).contains(&after),
-        "after a hold, the near side plays {after:.3} s behind the host"
+        (held - first).abs() < 0.1,
+        "after the hold the near side plays {held:.3} s behind the host, {first:.3} s before"
     );
-    assert!(skipped(&p) > before, "the sound of the hold is dropped");
+    // The way stalls instead (a relay can, for a second or more), and gives it all at once:
+    // what came late is dropped rather than played late, and the near side is as close again.
+    let until = Instant::now() + hold;
+    near.hold_sound(until);
+    p.until_heard(|p| {
+        Instant::now() > until + Duration::from_millis(500)
+            && near_sound(p).0.skipped > after.skipped
+    });
+    let caught = behind(&p);
+    assert!(
+        (-0.05..1.0).contains(&caught),
+        "after the way stalled, the near side plays {caught:.3} s behind the host"
+    );
     // The host's player stops in its own time.
     p.near.toggle_play();
     p.until_heard(|p| !p.host.transport.playing);
+}
+
+#[test]
+fn the_host_s_sound_has_no_gap_while_both_screens_step_slowly_or_stall() {
+    let mut p = Pair::new();
+    play_heard(&mut p);
+    let (before, _) = near_sound(&p);
+    let first = behind(&p);
+    // The screens step every 50 ms (a heavy song drawing), and once stop for 200 ms; their
+    // clock is the real one, as in use.
+    let mut last = Instant::now();
+    for i in 0..60 {
+        let wait = if i == 30 { 200 } else { 50 };
+        std::thread::sleep(Duration::from_millis(wait));
+        let now = Instant::now();
+        p.now += now - last;
+        last = now;
+        p.host.remote_step(p.now, false);
+        p.near.remote_step(p.now, false);
+    }
+    // From the first packet on, not one frame was missing: none dropped, none concealed, and
+    // the output never ran dry.
+    let (after, starved) = near_sound(&p);
+    assert_eq!(starved, 0, "the output never ran dry: {after:?}");
+    assert_eq!(after.dropouts, 0, "{after:?}");
+    assert_eq!(after.skipped, 0, "{after:?}");
+    assert_eq!(after.concealed, 0, "{after:?}");
+    assert!(after.received > before.received + 100, "{after:?}");
+    let now_behind = behind(&p);
+    assert!(
+        (now_behind - first).abs() < 0.1,
+        "the near side plays {now_behind:.3} s behind the host, {first:.3} s at first"
+    );
+    p.near.toggle_play();
+    p.until_heard(|p| !p.host.transport.playing);
+}
+
+/// The sound threads of both sides alive now: the near side's, the host's.
+fn sound_threads(p: &Pair) -> (Option<std::sync::Weak<()>>, Option<std::sync::Weak<()>>) {
+    let near = p
+        .near
+        .transport
+        .far
+        .as_ref()
+        .and_then(|f| f.sound())
+        .map(super::sound::NearSound::alive);
+    let host = p
+        .host
+        .remote
+        .host
+        .as_ref()
+        .and_then(|l| l.op.sound())
+        .map(super::sound::HostSound::alive);
+    (near, host)
+}
+
+#[test]
+fn no_sound_thread_outlives_a_song_switched_or_the_song_taken_back() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut host = Studio::sample();
+    host.keep = crate::keep::Keep::at(folder.path().join("keep"));
+    let dir = folder.path().join("Other");
+    let mut other = Studio::new(crate::song::Song::empty());
+    other
+        .song
+        .run("track.add.audio", json!({"name": "Other"}))
+        .unwrap();
+    other.song.save_as(&dir).unwrap();
+    host.keep
+        .remember(&dir, "Other", false, xirius_core::store::now_ms());
+    host.keep.settle_recent();
+    let started = super::sound::started();
+    let mut p = Pair::link_to(host, wire::pair(ROUND_TRIP / 2));
+    p.near.remote.ask(ToHost::Resend).unwrap();
+    p.until(|p| p.near.song.shadow().is_some_and(|s| !s.is_offline()));
+    play_heard(&mut p);
+    let (near, host) = sound_threads(&p);
+    let (near, host) = (near.unwrap(), host.unwrap());
+    assert_eq!(super::sound::started() - started, 2, "one each side");
+    // Another song of the host's: the same two threads carry its sound.
+    p.until(|p| !p.near.remote.songs().is_empty());
+    let number = p.near.remote.songs()[0].number;
+    p.near.remote.open_song(number).unwrap();
+    p.until_heard(|p| {
+        if p.near.remote.question().is_some() {
+            p.near.remote.answer(crate::unsaved::Choice::Discard);
+        }
+        track_named(&p.near, "Other").is_some()
+    });
+    assert_eq!(super::sound::started() - started, 2, "no other thread");
+    assert!(near.upgrade().is_some() && host.upgrade().is_some());
+    // Taken back on the host: the host's thread ends with the session, and the near side's
+    // once it lets go of the host.
+    p.host.remote.take_back();
+    p.until(|p| p.host.remote.host.is_none());
+    assert!(host.upgrade().is_none(), "the host's sound thread ended");
+    p.until(|p| p.near.remote.near.as_ref().is_some_and(|n| n.closed));
+    p.near.remote.disconnect();
+    p.step();
+    assert!(p.near.transport.far.is_none());
+    assert!(
+        near.upgrade().is_none(),
+        "the near side's sound thread ended"
+    );
+}
+
+#[test]
+fn cut_here_while_the_host_plays_ends_both_sound_threads() {
+    let mut p = Pair::new();
+    play_heard(&mut p);
+    let (near, host) = sound_threads(&p);
+    let (near, host) = (near.unwrap(), host.unwrap());
+    p.near.remote.disconnect();
+    p.step();
+    assert!(
+        near.upgrade().is_none(),
+        "the near side's sound thread ended"
+    );
+    p.until(|p| p.host.remote.host.is_none());
+    assert!(host.upgrade().is_none(), "the host's sound thread ended");
 }
 
 /// Steps both sides in real time until `done`, for at most a minute: the link's own threads
@@ -1367,4 +1496,11 @@ fn with_remote_control_off_nothing_is_made() {
     assert!(matches!(s.remote.open_code(), Err(super::RemoteError::Off)));
     assert!(s.remote.link().is_none());
     assert!(s.song.shadow().is_none(), "the song is this device's own");
+    // Playing here starts no sound thread of the remote's.
+    let started = super::sound::started();
+    s.transport.mode = xirius_session::output::OutputMode::Silent { paced: true };
+    s.toggle_play();
+    s.remote_step(Instant::now(), false);
+    s.toggle_play();
+    assert_eq!(super::sound::started(), started);
 }

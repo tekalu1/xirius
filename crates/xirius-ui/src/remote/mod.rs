@@ -26,6 +26,7 @@ pub(crate) mod link;
 pub(crate) mod more;
 pub(crate) mod near;
 pub(crate) mod net;
+pub(crate) mod sound;
 #[cfg(test)]
 mod tests;
 pub(crate) mod update;
