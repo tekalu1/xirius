@@ -37,6 +37,16 @@ impl SilentOutput {
         let stop = Arc::new(AtomicBool::new(false));
         let flag = stop.clone();
         let thread = thread::spawn(move || {
+            // Paced, it stands for a device, and its thread is in the device callback's class:
+            // on an ordinary thread macOS let each wait run 10 to 25 ms late. Never when it runs
+            // as fast as it can, which would take a whole core at real-time priority.
+            // Only macOS: on Windows, with every test at once, a test waiting for the playhead
+            // fell behind it once (a script's check found bar 11 for 7), and they pass without it.
+            let _priority = if paced && cfg!(target_os = "macos") {
+                xirius_engine::rt::ProAudioThread::join()
+            } else {
+                None
+            };
             let mut buf = vec![0.0f32; CHUNK * 2];
             let mut due = Instant::now();
             while !flag.load(Ordering::Relaxed) {

@@ -1076,6 +1076,17 @@ fn the_ais_looks_are_answered_on_a_host_another_pc_operates() {
     assert!(track_named(&p.host, "After").is_some());
 }
 
+/// A look the AI asks on a host another PC operates is answered on the worker and goes no
+/// further: a refused `transport.status` said 「保存できません」 on the host's screen.
+#[test]
+fn the_ais_look_on_a_host_another_pc_operates_leaves_the_saved_mark_alone() {
+    let mut p = Pair::new();
+    p.host.bind_window_io();
+    assert!(p.host.remote.operated());
+    crate::review_io_tests::looks_leave_the_saved_mark_alone(&mut p.host, "operated");
+    assert!(p.host.remote.operated(), "the other PC still operates it");
+}
+
 #[test]
 fn a_plug_in_state_of_megabytes_holds_back_neither_the_edits_nor_the_sound_on_a_slow_link() {
     use xirius_session::output::OutputMode;
@@ -1269,21 +1280,21 @@ fn near_sound(p: &Pair) -> (xirius_session::remote_audio::Stats, u64) {
 
 /// The most the machine (not the screens) held each side's sound thread up since the last
 /// call: the near side's, the host's.
-fn held_up(p: &Pair) -> (Duration, Duration) {
+fn held_up(p: &Pair) -> (super::sound::Late, super::sound::Late) {
     let near = p
         .near
         .transport
         .far
         .as_ref()
         .and_then(|f| f.sound())
-        .map_or(Duration::ZERO, super::sound::NearSound::take_late);
+        .map_or_else(Default::default, super::sound::NearSound::take_late);
     let host = p
         .host
         .remote
         .host
         .as_ref()
         .and_then(|l| l.op.sound())
-        .map_or(Duration::ZERO, super::sound::HostSound::take_late);
+        .map_or_else(Default::default, super::sound::HostSound::take_late);
     (near, host)
 }
 
@@ -1306,7 +1317,7 @@ fn measured(p: &mut Pair, mut measure: impl FnMut(&mut Pair) -> Result<(), Strin
         held_up(p);
         let found = measure(p);
         let (near, host) = held_up(p);
-        if near <= HELD_UP_AT_MOST && host <= HELD_UP_AT_MOST {
+        if near.total <= HELD_UP_AT_MOST && host.total <= HELD_UP_AT_MOST {
             if let Err(wrong) = found {
                 panic!("{wrong}");
             }
@@ -1315,7 +1326,7 @@ fn measured(p: &mut Pair, mut measure: impl FnMut(&mut Pair) -> Result<(), Strin
         held.push((near, host));
     }
     panic!(
-        "the machine held the sound's threads up past {HELD_UP_AT_MOST:?} in all {TRIES}          measures, so the sound could not be measured (near side, host): {held:?}"
+        "the machine held the sound's threads up past {HELD_UP_AT_MOST:?} in all {TRIES}          measures, so the sound could not be measured (near side, host; each held up, of which the longest wait past its plan and the longest work of a round): {held:?}"
     );
 }
 
@@ -1988,6 +1999,175 @@ fn the_host_s_save_mark_is_not_shown_while_the_link_is_cut() {
     until_net(&mut host, &mut near, |_, n| {
         n.save_mark() == SaveMark::Unsaved
     });
+}
+
+/// 「閉じる」 on another PC's song (its menu: `project.close`) ends the link as 「切断」 does: this
+/// PC's own start screen comes back, and the song stays open on its PC. A notice said on that
+/// song is not left on the start screen, and one on the start screen not on the song opened.
+#[test]
+fn closing_another_pcs_song_cuts_the_link_and_leaves_no_notice_behind() {
+    let folder = tempfile::tempdir().unwrap();
+    let (mut host, mut near, hosted) = loopback(folder.path());
+    use_open(&mut host, &mut near);
+    near.home = None;
+    let song = host.project().name.clone();
+    let hash = host.project().content_hash();
+    assert!(near.toggle_record());
+    assert!(near.toast.is_some(), "the refusal is said");
+    let g = near.geometry(1440.0, 860.0);
+    near.run_parsed(&g, "project.close".into(), serde_json::Map::new(), false);
+    until_net(&mut host, &mut near, |h, n| {
+        n.remote_tick();
+        n.song.shadow().is_none() && !h.remote.operated()
+    });
+    assert!(near.home.is_some(), "the start screen");
+    assert!(near.opening.is_none(), "nothing of this PC's opens");
+    assert!(near.remote.near.is_none());
+    assert!(near.transport.far.is_none());
+    assert!(
+        near.toast.is_none(),
+        "the refusal is not left on the start screen"
+    );
+    assert_eq!(host.project().name, song, "the song stays open there");
+    assert_eq!(host.project().content_hash(), hash);
+    // Opened again from the start screen: what the start screen said does not follow.
+    near.warn("この画面での案内".into(), None);
+    near.remote_choose(Some(hosted));
+    until_net(&mut host, &mut near, |h, n| {
+        h.remote.host.is_some()
+            && n.remote
+                .link()
+                .is_some_and(|l| l.state == super::LinkState::Ready)
+    });
+    use_open(&mut host, &mut near);
+    assert!(
+        near.toast.is_none(),
+        "the start screen's notice is gone with it"
+    );
+}
+
+/// The host whose song, saved in `folder`, another PC operates: what that PC edits is not
+/// saved yet when `edit`.
+fn operated_saved_song(folder: &std::path::Path, edit: bool) -> (Pair, wire::TestWire) {
+    let mut host = Studio::new(crate::song::Song::empty());
+    host.song
+        .run("track.add.audio", json!({"name": "Saved"}))
+        .unwrap();
+    host.song.save_as(&folder.join("Saved")).unwrap();
+    host.after_edit();
+    let (h, n) = wire::pair(ROUND_TRIP / 2);
+    let watch = n.clone();
+    let mut p = Pair::link_to(host, (h, n));
+    p.near.remote.ask(ToHost::Resend).unwrap();
+    p.until(|p| p.near.song.shadow().is_some_and(|s| !s.is_offline()));
+    p.settle();
+    if edit {
+        p.near
+            .song
+            .run("track.add.audio", json!({"name": "Edited there"}))
+            .unwrap();
+        p.settle();
+        p.until(|p| p.host.song.unsaved());
+    }
+    assert!(p.host.remote.operated());
+    (p, watch)
+}
+
+/// The window's close the OS asked for (the caption's ×, Alt+F4, the taskbar), as the frame
+/// goes through it: true when the window goes.
+fn knock_to_close(s: &mut Studio) -> bool {
+    use crate::context::key_more::WindowAsk;
+    s.close_knock.set(true);
+    s.take_window_ask() == Some(WindowAsk::Quit) && s.close_now()
+}
+
+/// The person at the host closes its window while another PC operates it, nothing unsaved:
+/// the song comes back to this PC as with 「ここで操作する」 and the window goes. The other PC is
+/// told this Xirius is no longer there, not that the host's screen took the song.
+#[test]
+fn the_host_closes_while_another_pc_operates_it() {
+    let folder = tempfile::tempdir().unwrap();
+    let (mut p, watch) = operated_saved_song(folder.path(), false);
+    let mut gone = knock_to_close(&mut p.host);
+    for _ in 0..200 {
+        if gone {
+            break;
+        }
+        p.step();
+        p.host.poll_saving();
+        gone = p.host.take_window_ask().is_some() && p.host.close_now();
+    }
+    assert!(gone, "the window goes");
+    assert!(p.host.unsaved.is_none(), "nothing to ask");
+    assert!(!p.host.remote.operated());
+    assert!(p.host.remote.host.is_none());
+    // The window closed: the frame lets go of the device.
+    p.host.remote_window_closed();
+    assert_eq!(watch.closed_by_them(), Some(CloseCode::NotAccepting));
+}
+
+/// The same with an edit of the other PC not saved: 「変更を保存しますか」 shows on the host's
+/// screen. 「やめる」 keeps the window, and the song is this PC's to edit; the other PC is told
+/// the host's screen took it back, as with 「ここで操作する」.
+#[test]
+fn the_host_closes_while_operated_and_asks_and_stays_on_cancel() {
+    use crate::unsaved::Choice;
+    let folder = tempfile::tempdir().unwrap();
+    let (mut p, watch) = operated_saved_song(folder.path(), true);
+    assert!(!knock_to_close(&mut p.host), "the window stays");
+    p.until(|p| {
+        p.host.poll_saving();
+        p.host.unsaved.is_some() || p.host.saving.is_none() && !p.host.remote.operated()
+    });
+    assert!(p.host.save_question().is_some(), "「変更を保存しますか」");
+    assert!(!p.host.remote.operated(), "the song is back on this PC");
+    p.host.answer_save(Choice::Cancel);
+    p.until(|_| watch.closed_by_them().is_some());
+    assert_eq!(watch.closed_by_them(), Some(CloseCode::TakenBack));
+    assert!(p.host.window_ask.is_none(), "the window stays");
+    assert!(!p.host.input_blocked(), "this PC can edit");
+    assert!(p.host.remote.host.is_none());
+    p.host
+        .song
+        .run("track.add.audio", json!({"name": "Here"}))
+        .unwrap();
+    assert!(track_named(&p.host, "Here").is_some());
+}
+
+/// Over the network: the host's Xirius closes while this PC operates it, and this PC says at
+/// once that it cannot reach it (Xirius not running there), on its own start screen.
+#[test]
+fn the_near_side_hears_at_once_that_the_host_s_xirius_closed() {
+    use super::view::{Phase, home};
+    let folder = tempfile::tempdir().unwrap();
+    let (mut host, mut near, hosted) = loopback(folder.path());
+    use_open(&mut host, &mut near);
+    let mut gone = knock_to_close(&mut host);
+    let end = Instant::now() + Duration::from_secs(60);
+    while !gone {
+        assert!(Instant::now() < end, "the window goes in a minute");
+        host.remote_step(Instant::now(), false);
+        host.poll_saving();
+        if host.unsaved.is_some() {
+            host.answer_save(crate::unsaved::Choice::Discard);
+        }
+        gone = host.take_window_ask().is_some() && host.close_now();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    host.remote_window_closed();
+    let at = Instant::now();
+    until_net(&mut host, &mut near, |_, n| {
+        n.remote_tick();
+        n.remote.link().is_some_and(|l| l.state.is_final()) && n.song.shadow().is_none()
+    });
+    assert!(at.elapsed() < Duration::from_secs(10), "at once");
+    let state = near.remote.link().unwrap().state.clone();
+    assert_eq!(Phase::of(&state), Phase::Unreachable, "{state:?}");
+    assert!(near.home.as_ref().is_some_and(|h| h.host == Some(hosted)));
+    assert_eq!(
+        home::dead_why(&near, Phase::Unreachable),
+        Some(home::UNREACHABLE_WHY)
+    );
 }
 
 /// Taken back while only linked (the start screen, no song of the host's open): the start

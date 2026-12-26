@@ -210,6 +210,8 @@ impl Studio {
         self.song = song;
         self.song.show_remote(now);
         self.transport.far = Some(Box::default());
+        // What the start screen said is not left on the song.
+        self.toast = None;
         self.after_edit();
     }
 

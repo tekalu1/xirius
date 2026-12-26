@@ -38,6 +38,12 @@ struct Beat {
     /// in microseconds: how long the machine held the thread up.
     #[cfg(test)]
     late_us: std::sync::atomic::AtomicU64,
+    /// Of those rounds, the most its wait ran past the wait planned, in microseconds.
+    #[cfg(test)]
+    overslept_us: std::sync::atomic::AtomicU64,
+    /// Of those rounds, the most time spent outside the wait (the work), in microseconds.
+    #[cfg(test)]
+    worked_us: std::sync::atomic::AtomicU64,
 }
 
 impl Beat {
@@ -45,15 +51,42 @@ impl Beat {
         !self.stop.load(Ordering::Acquire)
     }
 
-    /// A round of the loop took `took`, of which `planned` was meant (its wait).
-    fn round(&self, took: Duration, planned: Duration) {
+    /// A round of the loop: `worked` outside its wait, `slept` in the wait, of which `planned`
+    /// was meant.
+    fn round(&self, worked: Duration, slept: Duration, planned: Duration) {
         #[cfg(test)]
-        self.late_us.fetch_max(
-            took.saturating_sub(planned).as_micros() as u64,
-            Ordering::AcqRel,
-        );
+        {
+            let us = |d: Duration| d.as_micros() as u64;
+            let late = (worked + slept).saturating_sub(planned);
+            self.late_us.fetch_max(us(late), Ordering::AcqRel);
+            let overslept = slept.saturating_sub(planned);
+            self.overslept_us.fetch_max(us(overslept), Ordering::AcqRel);
+            self.worked_us.fetch_max(us(worked), Ordering::AcqRel);
+        }
         #[cfg(not(test))]
-        let _ = (took, planned);
+        let _ = (worked, slept, planned);
+    }
+}
+
+/// How long the machine held a sound thread up at most since the tests last looked
+/// ([`Late::total`]), and of that, the longest wait past its plan and the longest work of a
+/// round (each the most of any round, not of the same one).
+#[cfg(test)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Late {
+    pub(crate) total: Duration,
+    pub(crate) overslept: Duration,
+    pub(crate) worked: Duration,
+}
+
+#[cfg(test)]
+impl std::fmt::Debug for Late {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{:?} (overslept {:?}, worked {:?})",
+            self.total, self.overslept, self.worked
+        )
     }
 }
 
@@ -109,8 +142,14 @@ impl Running {
 #[cfg(test)]
 impl Running {
     /// How long the machine held the thread up at most since the last call.
-    fn take_late(&self) -> Duration {
-        Duration::from_micros(self.beat.late_us.swap(0, Ordering::AcqRel))
+    fn take_late(&self) -> Late {
+        let take =
+            |at: &std::sync::atomic::AtomicU64| Duration::from_micros(at.swap(0, Ordering::AcqRel));
+        Late {
+            total: take(&self.beat.late_us),
+            overslept: take(&self.beat.overslept_us),
+            worked: take(&self.beat.worked_us),
+        }
     }
 }
 
@@ -186,7 +225,7 @@ impl NearSound {
 
     /// How long the machine held the thread up at most since the last call.
     #[cfg(test)]
-    pub(crate) fn take_late(&self) -> Duration {
+    pub(crate) fn take_late(&self) -> Late {
         self._running.take_late()
     }
 }
@@ -214,6 +253,7 @@ fn near_run(mut input: Box<dyn SoundIn>, shared: &Mutex<NearShared>, beat: &Beat
     while beat.going() {
         let began = Instant::now();
         let mut packet = input.next(NEAR_EVERY);
+        let slept = began.elapsed();
         let (mode, max_ms) = {
             let s = lock(shared);
             (s.mode, s.max_ms)
@@ -236,7 +276,7 @@ fn near_run(mut input: Box<dyn SoundIn>, shared: &Mutex<NearShared>, beat: &Beat
             s.stats = Some(o.player.stats());
             s.starved = o.player.starved();
         }
-        beat.round(began.elapsed(), NEAR_EVERY);
+        beat.round(began.elapsed().saturating_sub(slept), slept, NEAR_EVERY);
     }
 }
 
@@ -281,7 +321,7 @@ impl HostSound {
 
     /// How long the machine held the thread up at most since the last call.
     #[cfg(test)]
-    pub(crate) fn take_late(&self) -> Duration {
+    pub(crate) fn take_late(&self) -> Late {
         self._running.take_late()
     }
 }
@@ -322,8 +362,9 @@ fn host_run(
                 out.send(d);
             });
         }
+        let worked = began.elapsed();
         // design-lint: allow(ui-blocking-io) ENG-082: the host's sound thread, not the screen's.
         std::thread::sleep(HOST_EVERY);
-        beat.round(began.elapsed(), HOST_EVERY);
+        beat.round(worked, began.elapsed().saturating_sub(worked), HOST_EVERY);
     }
 }

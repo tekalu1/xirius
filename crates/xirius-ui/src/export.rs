@@ -1825,6 +1825,18 @@ fn ring(pen: &mut Pen, r: Rect, t: f32, color: gpui::Hsla) {
     pen.fill(Rect::new(r.right() - t, r.y + t, t, r.h - t * 2.0), color);
 }
 
+/// The face and the ink of 「書き出す」. One that cannot be pressed (another PC's song, a song
+/// not saved yet, a name without its tag) is faint, as the start screen's button that cannot.
+fn go_paint(c: &crate::paint::Colors, enabled: bool, hot: bool) -> (gpui::Hsla, gpui::Hsla) {
+    if !enabled {
+        (c.surface_3, c.ink_disabled)
+    } else if hot {
+        (c.fill_hover, c.on_fill)
+    } else {
+        (c.fill, c.on_fill)
+    }
+}
+
 /// Paints one of the panel's own cells.
 pub fn paint_cell(pen: &mut Pen, cell: &Cell, look: &XpLook, hot: bool) {
     let c = pen.c;
@@ -2048,13 +2060,7 @@ pub fn paint_cell(pen: &mut Pen, cell: &Cell, look: &XpLook, hot: bool) {
             }
         }
         XpLook::Go { badge } => {
-            let (face, ink) = if !cell.enabled {
-                (c.surface_3, c.ink_on_toggle)
-            } else if hot {
-                (c.fill_hover, c.on_fill)
-            } else {
-                (c.fill, c.on_fill)
-            };
+            let (face, ink) = go_paint(c, cell.enabled, hot);
             pen.round(r, face, Radius::S);
             let mut x = r.x + Space::X3.px();
             if let Some(icon) = cell.icon {
@@ -3032,6 +3038,42 @@ mod tests {
         assert!(said.contains(&super::FAR), "{said:?}");
         assert!(!said.contains(&"書き出すには、先に曲の保存が必要です"));
         assert!(!live(&s, &g).contains(&Act::Go));
+    }
+
+    /// While it is refused, 「書き出す」 is faint, as the start screen's button that cannot be
+    /// pressed: not in the words of a button that can.
+    #[test]
+    fn the_button_that_cannot_export_is_faint() {
+        for theme in xirius_design::Theme::ALL {
+            let c = crate::paint::Colors::new(theme);
+            let (face, ink) = super::go_paint(&c, false, false);
+            assert_eq!((face, ink), (c.surface_3, c.ink_disabled), "{theme:?}");
+            assert_eq!(super::go_paint(&c, false, true), (face, ink), "{theme:?}");
+            assert_ne!(ink, super::go_paint(&c, true, false).1, "{theme:?}");
+        }
+    }
+
+    /// On another PC's song the panel is laid out as on this PC's: only the reason and the
+    /// button differ. (The ringed strip under 「範囲」 is the song's span, on every song.)
+    #[test]
+    fn another_pcs_song_has_the_panel_of_this_pcs_but_its_reason() {
+        let laid = |far: bool| {
+            let mut s = Studio::sample();
+            if far {
+                s.song.show_remote(std::time::Instant::now());
+            }
+            let g = s.geometry(1600.0, 900.0);
+            s.open_export(Rect::new(1500.0, -40.0, 28.0, 28.0));
+            let cells = s.popup.as_ref().unwrap().layout(g.size).cells;
+            cells
+                .into_iter()
+                .filter(|c| {
+                    c.text != super::FAR && c.text != "書き出すには、先に曲の保存が必要です"
+                })
+                .map(|c| (format!("{:?}", c.look), c.rect, c.text))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(laid(true), laid(false));
     }
 
     #[test]
