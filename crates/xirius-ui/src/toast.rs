@@ -285,11 +285,13 @@ impl Studio {
 /// through [`Studio::notification_foot`]; the drawer never moves notifications.
 pub fn layout(studio: &Studio, g: &Geometry) -> Option<Parts> {
     let t = studio.toast_shown()?;
-    let width = |s: &str| crate::browser::text_width(s, FontSize::Small);
+    // As wide as the letters drawn, in the weight they are drawn in.
+    let width = |s: &str, weight| crate::fonts::measure(s, FontSize::Small, weight).ceil();
     let icon_w = if t.marked() { ICON + GAP } else { 0.0 };
     let button_w = |b: &Option<(String, Answer)>| {
-        b.as_ref()
-            .map_or(0.0, |(label, _)| width(label) + BUTTON_PAD * 2.0 + GAP)
+        b.as_ref().map_or(0.0, |(label, _)| {
+            width(label, Weight::Medium) + BUTTON_PAD * 2.0 + GAP
+        })
     };
     let (first_w, also_w) = (button_w(&t.button), button_w(&t.also));
     // Without the ×, the text ends as far from the edge as it starts.
@@ -297,7 +299,7 @@ pub fn layout(studio: &Studio, g: &Geometry) -> Option<Parts> {
     let foot = studio.notification_foot(g);
     let room = (foot.w - MARGIN * 2.0).max(0.0);
     let fixed = LEFT + icon_w + first_w + also_w + end;
-    let text_w = width(&t.text).min((room - fixed).max(0.0));
+    let text_w = width(&t.text, Weight::Regular).min((room - fixed).max(0.0));
     let w = (fixed + text_w).min(room);
     let lift = if studio.error.is_some() {
         30.0 + 4.0
@@ -496,6 +498,28 @@ mod tests {
         assert!(s.toast_press(&g, x, y));
         assert!(s.toast.is_none());
         assert!(!s.toast_press(&g, x, y));
+    }
+
+    #[test]
+    fn the_text_and_the_buttons_get_the_width_their_letters_take() {
+        let mut s = Studio::sample();
+        let g = s.geometry(1440.0, 860.0);
+        let need = |t: &str, weight| crate::fonts::measure(t, FontSize::Small, weight);
+        for text in [
+            "WORKSTATION-M につながりました",
+            "STUDIO PC 2 につながりました",
+            "Mix WAV を書き出しました",
+        ] {
+            s.toast = Some(Toast {
+                button: Some(("WAV".into(), Answer::Retry(Vec::new()))),
+                ..Toast::plain(text.into())
+            });
+            let p = layout(&s, &g).unwrap();
+            let want = need(text, Weight::Regular);
+            assert!(p.text.w >= want, "{text}: {} for {want}", p.text.w);
+            let button = p.button.unwrap();
+            assert!(button.w - BUTTON_PAD * 2.0 >= need("WAV", Weight::Medium));
+        }
     }
 
     #[test]
