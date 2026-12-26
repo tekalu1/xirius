@@ -282,7 +282,17 @@ impl Studio {
         if let Menu::Chain(t) = menu {
             return self.chain_menu_view(t);
         }
-        view(&self.project(), &self.instruments.presets, menu)
+        let (mut rows, now) = view(&self.project(), &self.instruments.presets, menu);
+        // A song of the host (UI-391): its presets load there, but a preset is not saved on
+        // it, and a file of this PC does not go to it, so those rows cannot be pressed.
+        if matches!(menu, Menu::Preset(..)) && self.song.shadow().is_some() {
+            for row in &mut rows {
+                if [SAVE, SAVE_AS, OPEN].contains(&row.to.as_str()) {
+                    row.to = format!("{OFF}{}", row.to);
+                }
+            }
+        }
+        (rows, now)
     }
 
     /// A row of an instrument's menu was picked (the menu is shut already).

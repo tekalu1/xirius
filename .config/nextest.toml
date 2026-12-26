@@ -20,6 +20,11 @@ archive.include = [
 filter = 'test(/^every_script_tests::every_step_of_the_scripts_plays_without_a_window_part_[0-2]$/) | test(/^cursor_sweep::/)'
 priority = 50
 
+# The tests that time the sound's threads (their `measured`) run alone: others beside them hold the threads up.
+[[profile.default.overrides]]
+filter = 'package(xirius-ui) & (test(=remote::tests::the_host_s_sound_reaches_the_near_side_where_the_host_plays_and_is_not_silent) | test(=remote::tests::the_host_s_sound_has_no_gap_while_both_screens_step_slowly_or_stall))'
+threads-required = "num-test-threads"
+
 [profile.ci]
 fail-fast = false
 # A test that fails and then passes is run once more and reported as flaky: ci_tests.py lists it

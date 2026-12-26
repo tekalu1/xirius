@@ -26,7 +26,8 @@ pub(crate) struct HostLink {
 }
 
 impl HostLink {
-    pub(crate) fn new(wire: Box<dyn Wire>, op: Operated, now: Instant) -> HostLink {
+    pub(crate) fn new(wire: Box<dyn Wire>, mut op: Operated, now: Instant) -> HostLink {
+        op.sound_out = Some(wire.sound_out());
         HostLink {
             wire,
             op,
@@ -79,10 +80,11 @@ impl Studio {
 }
 
 /// Begins what is refused while this PC operates another's song.
-const OPERATING: &str = "ほかの PC の曲を操作している間は、";
+pub(crate) const OPERATING: &str = "ほかの PC の曲を操作している間は、";
 
 /// Said when the copy changed without being sent, and the host's song replaces it.
-const STRAYED: &str = "この画面での変更がホストに送られなかったため、ホストの曲を受け取り直します";
+pub(crate) const STRAYED: &str =
+    "この画面での変更が送られなかったため、ほかの PC の曲を受け取り直します";
 
 /// The copy changed without being sent: a test fails here; in use, the screen goes on.
 fn stray_found() {
@@ -171,6 +173,8 @@ impl Studio {
         self.song = song;
         self.song.show_remote(now);
         self.transport.far = Some(Box::default());
+        // What the start screen said is not left on the song.
+        self.toast = None;
         self.after_edit();
     }
 
@@ -199,6 +203,39 @@ impl Studio {
         true
     }
 
+    /// On a host's song, a take is refused, saying why: this PC records nowhere there. True
+    /// when it is.
+    pub(crate) fn far_refuses_record(&mut self) -> bool {
+        self.far_refuses("録音はできません")
+    }
+
+    /// On a host's song, a track's arm (`track.arm` with `args`) is not turned on from here, as
+    /// a take is not: refused with the same words. Taking arms off goes through. True when
+    /// refused.
+    pub(crate) fn far_refuses_arm(&mut self, args: &Value) -> bool {
+        if self.song.shadow().is_none() {
+            return false;
+        }
+        let flag = |name: &str| args.get(name).and_then(Value::as_bool) == Some(true);
+        let on = if flag("off") {
+            false
+        } else if flag("on") {
+            true
+        } else {
+            // Turned over as the command does it: by the first track's arm.
+            let first = args
+                .get("ids")
+                .and_then(|ids| ids.get(0))
+                .and_then(Value::as_str)
+                .and_then(|id| id.parse::<xirius_core::id::TrackId>().ok());
+            let p = self.project();
+            !first
+                .and_then(|id| p.tracks.get(&id))
+                .is_some_and(|t| t.armed)
+        };
+        on && self.far_refuses_record()
+    }
+
     /// One step of the near side. `Err` as for [`Studio::host_step`].
     pub(crate) fn near_step(&mut self, link: &mut NearLink, now: Instant) -> Result<(), Malformed> {
         if let Some((shadow, session)) = self.song.shadow_mut()
@@ -217,6 +254,17 @@ impl Studio {
         } else {
             MAX_MS
         };
+        // The host's sound plays on a thread of its own from the start: it comes beside the
+        // frames, never through this thread.
+        let mode = self.transport.mode;
+        if let Some(far) = &mut self.transport.far {
+            if !far.listening()
+                && let Some(input) = link.wire.sound_in()
+            {
+                far.listen(input, mode, max_ms);
+            }
+            far.set(mode, max_ms);
+        }
         // Closed, the wire says so on every call: it was heard once.
         while !link.closed
             // design-lint: allow(ui-blocking-io) ARC-063: takes what the wire's threads queued, without waiting.
@@ -244,13 +292,9 @@ impl Studio {
                 }
                 Event::Arriving { tag, got, of } => link.arriving(tag, got, of),
                 Event::Frame(Frame::Datagram(d)) => {
+                    // The sound goes to the sound thread on the wire's own; the meters come here.
                     let (kind, rest) = d.split_first().ok_or(Malformed)?;
-                    if proto::Datagram::of(*kind) == Some(proto::Datagram::Sound) {
-                        let mode = self.transport.mode;
-                        if let Some(far) = &mut self.transport.far {
-                            far.sound(rest, mode, max_ms);
-                        }
-                    } else if proto::Datagram::of(*kind) == Some(proto::Datagram::Meters) {
+                    if proto::Datagram::of(*kind) == Some(proto::Datagram::Meters) {
                         self.far_meters(rest, now);
                     }
                 }
@@ -303,12 +347,15 @@ impl Studio {
         }
     }
 
-    fn near_lost(&mut self, link: &mut NearLink) {
+    pub(super) fn near_lost(&mut self, link: &mut NearLink) {
         // What was opening is not coming, and what the host asked is not waited for.
         link.opening = None;
         link.question = None;
         if let Some((shadow, session)) = self.song.shadow_mut() {
             link.dropped += shadow.lose_link(session);
+        }
+        if let Some(far) = &mut self.transport.far {
+            far.hang_up();
         }
         self.transport.playing = false;
         self.after_edit();
@@ -426,9 +473,8 @@ impl Studio {
                     .into_iter()
                     .map(|p| Frame::Op(proto::encode(&ToHost::Play(p)))),
             );
-            if let Some(song) = far.take_heard()
+            if let Some(song) = far.take_heard(&project)
                 && let Some((seen, base)) = &heard
-                && *song != *project
                 && let Ok(delta) = SongDelta::between(base, &song)
             {
                 out.push(Frame::Latest(proto::encode(&Heard { seen: *seen, delta })));

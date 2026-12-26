@@ -345,6 +345,11 @@ impl Studio {
             }
             Leave::Close | Leave::Dawproject(_) | Leave::Version(_) => {}
         }
+        // The person here closes while another PC operates this one (UI-391): the song comes
+        // back first, as with 「ここで操作する」. This PC's own work still holds the close.
+        if matches!(leave, Leave::Close) && !self.work_holds_input() {
+            self.take_back_to_close();
+        }
         if self.input_blocked() {
             return;
         }
@@ -418,7 +423,10 @@ impl Studio {
     pub(crate) fn save_before_open(&mut self, mut open: crate::opening::Opening) {
         open.asked = true;
         self.launch_save(None, None);
-        self.saving.as_mut().unwrap().after_open = Some(open);
+        // Refused (another PC's song is shown: UI-391), it said why and nothing is saved.
+        if let Some(save) = &mut self.saving {
+            save.after_open = Some(open);
+        }
     }
 
     /// 「保存…」 of a new song ended without a place to save: what waited is called off.
@@ -434,7 +442,9 @@ impl Studio {
 
     pub(crate) fn save_before_close(&mut self) {
         self.launch_save(None, None);
-        self.saving.as_mut().unwrap().close_when_done = true;
+        if let Some(save) = &mut self.saving {
+            save.close_when_done = true;
+        }
     }
 
     pub(crate) fn save_for_mcp(&mut self, job: xirius_mcp::Job, result: Option<RunResult>) {
@@ -576,7 +586,9 @@ impl Studio {
             None,
             Some((name.into(), raw, RunOptions::human(), false)),
         );
-        self.saving.as_mut().unwrap().operation = Some(crate::io_command::label(name));
+        if let Some(save) = &mut self.saving {
+            save.operation = Some(crate::io_command::label(name));
+        }
         self.popup = popup;
     }
 
@@ -594,7 +606,9 @@ impl Studio {
     ) {
         let command: SaveCommand = (name.into(), raw, RunOptions::human(), false);
         self.quiet_on_worker(command, None);
-        self.saving.as_mut().unwrap().operation = Some(crate::io_command::label(name));
+        if let Some(save) = &mut self.saving {
+            save.operation = Some(crate::io_command::label(name));
+        }
     }
 
     /// A look from outside on the song's owner while the person works (MCP-009): as quiet as
@@ -646,6 +660,17 @@ impl Studio {
     }
 
     pub(crate) fn io_command_for_mcp(&mut self, job: xirius_mcp::Job) {
+        // Another PC's song is shown (UI-391): nothing of it is here to run the command on.
+        // The AI is told why; the screen is told nothing.
+        if self.song.shadow().is_some() {
+            let why = if crate::ai::looks_only(&job.command) {
+                crate::ai::FAR_LOOK
+            } else {
+                crate::ai::FAR_EDIT
+            };
+            job.answer(Err(CmdError::conflict(why)));
+            return;
+        }
         if let Some(error) = self.io_device_change_error(&job.command, &job.raw) {
             job.answer(Err(CmdError::conflict(error)));
             return;
@@ -675,7 +700,9 @@ impl Studio {
             }),
             None,
         );
-        self.saving.as_mut().unwrap().operation = Some(crate::io_command::label(&name));
+        if let Some(save) = &mut self.saving {
+            save.operation = Some(crate::io_command::label(&name));
+        }
     }
 
     pub(crate) fn export_with_plugin_states(&mut self, path: PathBuf) {
@@ -1069,6 +1096,12 @@ impl Studio {
         };
         // design-lint: allow(ui-blocking-io) PRJ-031: worker.is_finished was observed above; this only claims a finished result.
         let (session, result) = worker.join().expect("save worker catches panics");
+        // A look from outside beside the person or another PC (MCP-009, ARC-063): its answer is
+        // the AI's alone. Neither the saved mark, nor a notice, nor an update waiting is touched
+        // by it, answered or refused; only what failed to be written is said, as for any work.
+        let look = save.operation.is_none()
+            && save.command.is_none()
+            && save.mcp.as_ref().is_some_and(|m| !m.told);
         let operation_command = save.operation.and_then(|_| {
             save.command
                 .clone()
@@ -1107,7 +1140,9 @@ impl Studio {
                 self.save_succeeded();
             }
         }
-        if let Err(error) = &result {
+        if let Err(error) = &result
+            && !look
+        {
             self.fail_macro(error.to_string());
         }
         if let Some(error) = failures.first() {
@@ -1128,6 +1163,16 @@ impl Studio {
                 self.ai_complete(&mcp.job.command, &reply, mcp.before);
             }
             mcp.job.answer(reply);
+        }
+        if look {
+            // A close that waited for the look goes on, as after any work (UI-282).
+            if save.close_when_done {
+                self.window_ask = Some(crate::context::key_more::WindowAsk::Quit);
+            }
+            if let Some(error) = save.record_error {
+                self.error = Some(error);
+            }
+            return true;
         }
         if let Some((name, raw, _, _)) = operation_command {
             if let Some(command) = save.palette_query {

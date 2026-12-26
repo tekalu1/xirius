@@ -18,6 +18,8 @@ struct State {
     wanted: AtomicU64,
     seen: AtomicU64,
     played: AtomicU64,
+    /// Frames the device asked for and found nothing queued, once a serial had begun: gaps.
+    starved: AtomicU64,
 }
 
 /// The control side, shared with the file reader's voice thread. Samples are at
@@ -91,6 +93,12 @@ impl Port {
         n
     }
 
+    /// Frames the device found nothing to play for, in the middle of a serial: each is a gap
+    /// in the sound. A serial's start, before its first frame was fed, is not one.
+    pub fn starved(&self) -> u64 {
+        self.state.starved.load(Ordering::Acquire)
+    }
+
     pub fn played(&self, serial: u64) -> Option<u64> {
         (self.state.seen.load(Ordering::Acquire) == serial)
             .then(|| self.state.played.load(Ordering::Acquire))
@@ -145,6 +153,9 @@ impl Bus {
                 return frame.pair;
             }
         }
+        if self.serial != 0 && self.played > 0 {
+            self.state.starved.fetch_add(1, Ordering::Release);
+        }
         [0.0; 2]
     }
 }
@@ -178,5 +189,23 @@ mod tests {
         assert_eq!(bus.pop(read), [0.5; 2]);
         assert_eq!(bus.next_frame(), [0.75; 2]);
         assert_eq!(port.played(2), Some(2));
+    }
+
+    #[test]
+    fn a_gap_counts_once_the_serial_has_begun() {
+        let (mut bus, port) = super::create(48_000);
+        port.start(1);
+        // Asked before the first frame came: the start, not a gap.
+        assert_eq!(bus.next_frame(), [0.0; 2]);
+        assert_eq!(port.starved(), 0);
+        assert_eq!(port.feed(1, &[0.5], &[0.5]), 1);
+        assert_eq!(bus.next_frame(), [0.5; 2]);
+        assert_eq!(bus.next_frame(), [0.0; 2]);
+        assert_eq!(bus.next_frame(), [0.0; 2]);
+        assert_eq!(port.starved(), 2);
+        // Stopped, nothing is asked of it.
+        port.stop();
+        assert_eq!(bus.next_frame(), [0.0; 2]);
+        assert_eq!(port.starved(), 2);
     }
 }

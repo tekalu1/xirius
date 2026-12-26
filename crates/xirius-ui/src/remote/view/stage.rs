@@ -5,6 +5,7 @@
 use std::time::{Duration, Instant};
 
 use super::{Operator, Source};
+use crate::remote::update::FarUpdate;
 use crate::remote::{
     DeviceId, LinkState, LinkView, Opening, PeerRow, Question, RemoteError, SongRow,
 };
@@ -77,6 +78,10 @@ pub struct Stage {
     pub question: Option<Question>,
     /// A link asked for is refused at once.
     pub refuse: bool,
+    /// What the host said of updating it from here.
+    pub offer: Option<xirius_remote::update::Offer>,
+    /// The update asked of the host, followed: the versions and where it is.
+    pub far_update: Option<((String, String), FarUpdate)>,
     /// What was asked of it, in order (the tests read it).
     pub asked: Vec<String>,
 }
@@ -220,6 +225,33 @@ impl Source for Stage {
     fn answer(&mut self, choice: crate::unsaved::Choice) {
         if self.question.take().is_some() {
             self.asked.push(format!("answer {choice:?}"));
+        }
+    }
+    fn far_update(&self) -> Option<(DeviceId, (String, String), FarUpdate)> {
+        let host = self.link.as_ref()?.host;
+        self.far_update
+            .as_ref()
+            .map(|(v, state)| (host, v.clone(), state.clone()))
+    }
+    fn update_offer(&self, _host: DeviceId) -> Option<xirius_remote::update::Offer> {
+        self.offer.clone()
+    }
+    fn update_host(&mut self, _host: DeviceId) -> Result<(), RemoteError> {
+        self.asked.push("update host".into());
+        if self.far_update.as_ref().is_some_and(|(_, s)| s.busy()) {
+            return Ok(());
+        }
+        let versions = self
+            .link
+            .as_ref()
+            .and_then(|l| super::versions(&l.state))
+            .ok_or(RemoteError::Unknown)?;
+        self.far_update = Some((versions, FarUpdate::Checking));
+        Ok(())
+    }
+    fn forget_update(&mut self) {
+        if self.far_update.as_ref().is_some_and(|(_, s)| !s.busy()) {
+            self.far_update = None;
         }
     }
 }

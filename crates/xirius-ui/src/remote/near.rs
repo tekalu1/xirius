@@ -175,7 +175,7 @@ impl Shadow {
         now: Instant,
     ) -> Result<Value, String> {
         if mark.is_none() || mark == Some(Mark::Never) {
-            return Err(format!("{name} はホストの曲には使えません"));
+            return Err(format!("{name} はほかの PC の曲には使えません"));
         }
         if self.offline {
             return Err(OFFLINE.into());

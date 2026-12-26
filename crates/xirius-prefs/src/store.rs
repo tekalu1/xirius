@@ -76,6 +76,9 @@ struct Reads {
     busy: std::sync::atomic::AtomicBool,
     reply: Mutex<Option<(u64, Settings)>>,
     due: Mutex<std::time::Instant>,
+    /// The window has the files as they were when it opened: a read came back and was taken
+    /// (or found nothing to take).
+    first: std::sync::atomic::AtomicBool,
 }
 
 pub type Shared = Arc<Mutex<Settings>>;
@@ -236,7 +239,17 @@ impl Settings {
             busy: Default::default(),
             reply: Default::default(),
             due: Mutex::new(std::time::Instant::now()),
+            first: Default::default(),
         }));
+    }
+    /// Whether the files are in memory as they were when the window opened. Settings read on
+    /// the spot (or kept in memory only) always are; a window's are once the first read in the
+    /// background came back to [`Settings::reload_if_changed`] on its thread. A missing or
+    /// broken file counts as read: its defaults are what it says.
+    pub fn first_read_in(&self) -> bool {
+        self.reads
+            .as_ref()
+            .is_none_or(|reads| reads.first.load(std::sync::atomic::Ordering::Acquire))
     }
     pub fn worker_copy(&self) -> Self {
         let mut copy = self.clone();
@@ -345,14 +358,17 @@ impl Settings {
         {
             let mut changed = false;
             let reply = reads.reply.try_lock().ok().and_then(|mut r| r.take());
+            use std::sync::atomic::Ordering;
             if let Some((rev, next)) = reply
                 && self.rev == rev
-                && next.rev != rev
             {
-                self.adopt_worker(next);
-                changed = true;
+                if next.rev != rev {
+                    self.adopt_worker(next);
+                    changed = true;
+                }
+                // What the files held is in memory now (nothing, when none was there).
+                reads.first.store(true, Ordering::Release);
             }
-            use std::sync::atomic::Ordering;
             let due = reads
                 .due
                 .try_lock()

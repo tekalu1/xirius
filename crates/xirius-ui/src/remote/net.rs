@@ -9,11 +9,15 @@ use std::time::{Duration, Instant};
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 use xirius_remote::{
-    Device, Inbound, LatestSender, LinkError, LinkHandle, Options, PairError, Peer, Session,
-    Settings, Store,
+    Device, Inbound, LatestSender, LinkError, LinkHandle, Options, PairError, Peer, Resume,
+    Session, Settings, Store,
 };
 
-use super::wire::{Event, Frame, Wire};
+use super::wire::{Event, Frame, SoundIn, SoundOut, Wire};
+
+/// What starting the device gives: the device, and the note an update asked from another
+/// device left (ARC-066).
+type Started = Result<(Device, Option<Resume>), LinkError>;
 
 /// The link's threads; given away whole when the device closes ([`Net`]'s `drop`).
 struct Threads(Option<Runtime>);
@@ -30,8 +34,12 @@ impl std::ops::Deref for Threads {
 /// The device starting, then running.
 pub(crate) struct Net {
     rt: Threads,
-    starting: Option<mpsc::Receiver<Result<Device, LinkError>>>,
+    starting: Option<mpsc::Receiver<Started>>,
     pub(crate) device: Option<Arc<Device>>,
+    /// The folder of the keys, where an update's note is left.
+    store: Store,
+    /// The note an update asked from another device left, until it is taken (ARC-066).
+    pub(crate) resumed: Option<Resume>,
     /// The code being redeemed.
     pub(crate) pairing: Option<mpsc::Receiver<Result<Peer, PairError>>>,
     /// The link to the host this device operates.
@@ -40,54 +48,75 @@ pub(crate) struct Net {
     saved: (mpsc::Sender<Saved>, mpsc::Receiver<Saved>),
 }
 
-/// The end of a change of a list of PCs saved on the link's threads: `Err` when it was not
-/// saved, with which list it was.
+/// The end of a change saved on the link's threads: `Err` when it was not saved, with what
+/// it was.
 pub(crate) type Saved = Result<(), (List, LinkError)>;
 
-/// A list of PCs this device keeps on its disk.
+/// What this device keeps on its disk of the PCs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum List {
     /// The PCs that may operate this one.
     Allowed,
     /// The PCs this one may operate.
     Hosts,
+    /// Whether the PCs allowed may operate this one now (「ほかの PC からの操作を許可」).
+    Accepting,
 }
 
 impl Net {
     /// Starts the device on threads of its own; [`Net::device`] is there once it started.
     pub(crate) fn start(settings: Settings, store: Store, name: String) -> std::io::Result<Net> {
+        Net::start_with(settings, store, name, Options::default())
+    }
+
+    /// As [`Net::start`], with the link's options (tests give other versions).
+    pub(crate) fn start_with(
+        settings: Settings,
+        store: Store,
+        name: String,
+        options: Options,
+    ) -> std::io::Result<Net> {
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .thread_name("remote")
             .enable_all()
             .build()?;
         let (tx, rx) = mpsc::channel();
+        let kept = store.clone();
         rt.spawn(async move {
-            let started = Device::start(&settings, store, &name, Options::default()).await;
+            let started = Device::start(&settings, store.clone(), &name, options)
+                .await
+                // The note is read by the Xirius that holds the folder, once.
+                .map(|device| (device, store.take_resume(xirius_remote::store::now_secs())));
             let _ = tx.send(started);
         });
         Ok(Net {
             rt: Threads(Some(rt)),
             starting: Some(rx),
             device: None,
+            store: kept,
+            resumed: None,
             pairing: None,
             link: None,
             saved: mpsc::channel(),
         })
     }
 
-    /// Takes the device once it started. `Err` when it could not.
-    pub(crate) fn poll_start(&mut self) -> Result<(), LinkError> {
+    /// Takes the device once it started: true on the call that took it. `Err` when it could
+    /// not start.
+    pub(crate) fn poll_start(&mut self) -> Result<bool, LinkError> {
         let Some(rx) = &self.starting else {
-            return Ok(());
+            return Ok(false);
         };
         match rx.try_recv() {
             Ok(started) => {
                 self.starting = None;
-                self.device = Some(Arc::new(started?));
-                Ok(())
+                let (device, resumed) = started?;
+                self.device = Some(Arc::new(device));
+                self.resumed = resumed;
+                Ok(true)
             }
-            Err(mpsc::TryRecvError::Empty) => Ok(()),
+            Err(mpsc::TryRecvError::Empty) => Ok(false),
             Err(mpsc::TryRecvError::Disconnected) => {
                 self.starting = None;
                 Err(LinkError::Closed)
@@ -116,6 +145,29 @@ impl Net {
         self.link = Some((host, handle));
     }
 
+    /// Asks `host`, whose version differs, to update itself, or watches its update (ARC-066).
+    pub(crate) fn update(
+        &self,
+        host: xirius_remote::PublicKey,
+        ask: xirius_remote::update::Ask,
+    ) -> Option<xirius_remote::UpdateHandle> {
+        let device = self.device.as_ref()?;
+        let _guard = self.rt.enter();
+        Some(device.guest().update(host, ask))
+    }
+
+    /// Leaves the note this Xirius reads as it starts again after an update another device
+    /// asked for, or throws it away (`None`), on the link's threads (ARC-066).
+    pub(crate) fn note_resume(&self, note: Option<Resume>) {
+        let store = self.store.clone();
+        self.rt.spawn_blocking(move || {
+            let _ = match note {
+                Some(note) => store.save_resume(&note),
+                None => store.drop_resume(),
+            };
+        });
+    }
+
     /// Runs `f` where the link's tasks may be started (a pairing code's timer, a revocation's
     /// closing).
     pub(crate) fn within<T>(&self, f: impl FnOnce() -> T) -> T {
@@ -123,9 +175,9 @@ impl Net {
         f()
     }
 
-    /// Changes a list of PCs on the link's threads, where it waits for the disk: the device
-    /// saves it while it holds the list, so the last save has every change. `f` says whether
-    /// it was saved; [`Net::take_saved`] tells how it ended.
+    /// Changes a list of PCs (or saves whether they may connect) on the link's threads, where
+    /// it waits for the disk: the device saves it while it holds it, so the last save has
+    /// every change. `f` says whether it was saved; [`Net::take_saved`] tells how it ended.
     pub(crate) fn save(
         &self,
         list: List,
@@ -180,6 +232,8 @@ pub(crate) struct NetWire {
     /// link's own, so the screen's thread only reads it.
     rtt: Arc<AtomicU64>,
     link: xirius_remote::Link,
+    /// The sound as it arrives, until the near side's sound thread takes it.
+    sound: Option<mpsc::Receiver<Vec<u8>>>,
 }
 
 const NO_RTT: u64 = u64::MAX;
@@ -237,15 +291,26 @@ impl NetWire {
             let _ = ops.send(Event::Closed);
             reader.close();
         });
-        // The datagrams.
+        // The datagrams: the sound straight to the sound thread, the rest to the screen's.
         let grams = in_tx.clone();
+        let (sound_tx, sound) = mpsc::channel();
         let reader = link.clone();
         rt.spawn(async move {
             while let Ok(body) = reader.read_datagram().await {
-                if grams
-                    .send(Event::Frame(Frame::Datagram(body.to_vec())))
-                    .is_err()
-                {
+                let sent = match body.split_first() {
+                    Some((&kind, rest))
+                        if xirius_remote::proto::Datagram::of(kind)
+                            == Some(xirius_remote::proto::Datagram::Sound) =>
+                    {
+                        // Not listened to (no output here): dropped, as a lost datagram is.
+                        let _ = sound_tx.send(rest.to_vec());
+                        true
+                    }
+                    _ => grams
+                        .send(Event::Frame(Frame::Datagram(body.to_vec())))
+                        .is_ok(),
+                };
+                if !sent {
                     break;
                 }
             }
@@ -309,7 +374,37 @@ impl NetWire {
             relayed,
             rtt,
             link,
+            sound: Some(sound),
         }
+    }
+}
+
+/// The sound arriving over the network.
+struct NetSoundIn(mpsc::Receiver<Vec<u8>>);
+
+impl SoundIn for NetSoundIn {
+    fn next(&mut self, wait: Duration) -> Option<Vec<u8>> {
+        // A sleep, not a wait on the channel: a timed wait may round up to the system's
+        // timer tick (about 16 ms on Windows), most of what the output keeps queued.
+        match self.0.try_recv() {
+            Ok(packet) => Some(packet),
+            Err(mpsc::TryRecvError::Empty) if wait.is_zero() => None,
+            Err(_) => {
+                // design-lint: allow(ui-blocking-io) ENG-082: called on the near side's sound thread, not the screen's.
+                std::thread::sleep(wait);
+                self.0.try_recv().ok()
+            }
+        }
+    }
+}
+
+/// The sound going out over the network, from the host's sound thread.
+struct NetSoundOut(xirius_remote::Link);
+
+impl SoundOut for NetSoundOut {
+    fn send(&self, datagram: Vec<u8>) {
+        // Lost on the way or not sent, the next one carries on.
+        let _ = self.0.send_datagram(datagram.into());
     }
 }
 
@@ -345,6 +440,16 @@ impl Wire for NetWire {
 
     fn close(&mut self, why: xirius_remote::CloseCode) {
         self.link.close_with(why);
+    }
+
+    fn sound_in(&mut self) -> Option<Box<dyn SoundIn>> {
+        self.sound
+            .take()
+            .map(|rx| Box::new(NetSoundIn(rx)) as Box<dyn SoundIn>)
+    }
+
+    fn sound_out(&self) -> Arc<dyn SoundOut> {
+        Arc::new(NetSoundOut(self.link.clone()))
     }
 }
 

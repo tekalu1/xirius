@@ -24,6 +24,7 @@ use xirius_core::command::Remote as Mark;
 use xirius_core::delta::SongDelta;
 use xirius_core::model::Project;
 use xirius_core::session::{RunOptions, RunResult};
+use xirius_core::time::Tick;
 use xirius_core::{CmdError, ErrorCode};
 use xirius_engine::tap::HeardTap;
 use xirius_remote::more::Ask as More;
@@ -31,8 +32,10 @@ use xirius_remote::proto::{
     self, Bulk, Head, Heard, Play, Playing, SaveState, Seq, SongEntry, Stage, ToHost, ToNear,
 };
 use xirius_session::output::OutputMode;
-use xirius_session::remote_audio;
 
+use super::more::host::scrub_value;
+use super::sound::HostSound;
+use super::wire::SoundOut;
 use crate::studio::Studio;
 
 /// The position is told this often while no sound carries it.
@@ -52,9 +55,9 @@ pub(crate) enum Outgoing {
     Datagram(Vec<u8>),
 }
 
-/// Where the host engine's heard audio is handed over when the player starts: the transport
-/// fills it, the sender takes it.
-pub(crate) type TapSlot = Arc<Mutex<Option<HeardTap>>>;
+/// Where the host engine's heard audio is handed over when the player starts, with the
+/// engine's rate: the transport fills it, the sound thread takes it.
+pub(crate) type TapSlot = Arc<Mutex<Option<(HeardTap, u32)>>>;
 
 /// The heard audio's ring: a second of frames, in up to this many spans.
 const TAP_FRAMES: usize = 48_000;
@@ -64,8 +67,9 @@ const TAP_SPANS: usize = 1_024;
 pub(crate) fn hand_tap(slot: &Option<TapSlot>, audio: &mut xirius_engine::AudioEngine) {
     if let Some(slot) = slot {
         let tap = audio.set_heard_tap(TAP_FRAMES, TAP_SPANS);
+        let rate = audio.setup().sample_rate as u32;
         // design-lint: allow(ui-blocking-io) ARC-063: the slot is memory only and held for a swap.
-        *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(tap);
+        *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some((tap, rate));
     }
 }
 
@@ -115,7 +119,14 @@ pub(crate) struct Operated {
     /// leaves it using that.
     was_using: bool,
     tap: TapSlot,
-    sender: Option<(HeardTap, remote_audio::Sender)>,
+    /// Where the sound goes: the link's, off this thread.
+    pub(crate) sound_out: Option<Arc<dyn SoundOut>>,
+    /// The sound's thread, while the other device uses the song.
+    sound: Option<HostSound>,
+    relayed: bool,
+    /// A play asked while the player is prepared: where from. It plays once the player is
+    /// ready, and is told as playing until then.
+    held: Option<Tick>,
 }
 
 impl Operated {
@@ -158,22 +169,21 @@ impl Operated {
     /// The pace of the long texts: slow through a relay.
     pub(crate) fn set_relayed(&mut self, relayed: bool) {
         self.text_rate = if relayed { 8 * 1024 } else { 256 * 1024 };
-        if let Some((_, sender)) = &mut self.sender {
-            sender.set_bitrate(bitrate(relayed));
+        self.relayed = relayed;
+        if let Some(sound) = &self.sound {
+            sound.set_relayed(relayed);
         }
+    }
+
+    /// The sound's thread, for the tests.
+    #[cfg(test)]
+    pub(crate) fn sound(&self) -> Option<&HostSound> {
+        self.sound.as_ref()
     }
 }
 
 /// How long this side's own changes wait for an edit sent back to come again.
 const RESEND_WAIT: Duration = Duration::from_secs(1);
-
-fn bitrate(relayed: bool) -> remote_audio::Bitrate {
-    if relayed {
-        remote_audio::Bitrate::Kbps96
-    } else {
-        remote_audio::Bitrate::Kbps160
-    }
-}
 
 impl Studio {
     /// Another device linked to this one: it is told the songs it asks for, and nothing else
@@ -203,7 +213,10 @@ impl Studio {
             opened: None,
             was_using: false,
             tap: Arc::default(),
-            sender: None,
+            sound_out: None,
+            sound: None,
+            relayed: false,
+            held: None,
         }
     }
 
@@ -220,6 +233,11 @@ impl Studio {
             self.transport
                 .switch_output(OutputMode::Silent { paced: true }, Some(op.tap.clone())),
         );
+        // The sound goes on a thread of its own: this screen held up does not hold it up.
+        op.sound = op
+            .sound_out
+            .clone()
+            .map(|out| HostSound::start(op.tap.clone(), out, op.relayed));
     }
 
     /// The other device no longer uses the song (it is gone, or what it asked to open did not
@@ -233,7 +251,10 @@ impl Studio {
             self.transport.pause();
         }
         self.transport.switch_output(output, None);
-        op.sender = None;
+        // Stopped, and gone before this returns.
+        op.sound = None;
+        // design-lint: allow(ui-blocking-io) ARC-063: the slot is memory only and held for a swap.
+        op.tap.lock().unwrap_or_else(|e| e.into_inner()).take();
         op.told = None;
     }
 
@@ -268,6 +289,9 @@ impl Studio {
         if op.quiet_until.is_some_and(|until| now >= until) {
             op.quiet_until = None;
         }
+        if op.using() {
+            self.play_held(op);
+        }
         if op.job.is_none() && !self.busy() {
             // A song being opened goes whole once it is open ([`Studio::follow_open`]), not
             // first as a change.
@@ -282,6 +306,18 @@ impl Studio {
                 self.take_ask(op, ask);
             }
         }
+        // While the player is prepared, playing, stopping and moving are taken as they come,
+        // from among what waits: the last of them is what it does once it is ready.
+        if op.using() && self.sound_preparing() {
+            for ask in std::mem::take(&mut op.asks) {
+                match ask {
+                    ToHost::Play(play @ (Play::Play { .. } | Play::Pause | Play::Seek { .. })) => {
+                        self.play_asked(op, play);
+                    }
+                    ask => op.asks.push_back(ask),
+                }
+            }
+        }
         self.follow_open(op);
         if !op.using() {
             return;
@@ -290,7 +326,6 @@ impl Studio {
         self.tell_playing(op, now);
         self.finish_check(op);
         self.send_texts(op, now);
-        self.send_sound(op);
         self.served_step(op, now);
     }
 
@@ -442,7 +477,7 @@ impl Studio {
             }
             ToHost::Play(play) => {
                 if op.using() {
-                    self.play_asked(play);
+                    self.play_asked(op, play);
                 }
             }
             ToHost::Songs => {
@@ -504,6 +539,7 @@ impl Studio {
             ToHost::Resend => {
                 // A device linked again goes on with the song open here.
                 self.begin_use(op);
+                self.prepare_used();
                 self.send_whole(op, false);
             }
         }
@@ -597,27 +633,80 @@ impl Studio {
         let head = self.tell_head(op);
         op.out.push(Outgoing::Op(ToNear::Done {
             seq,
-            result: result.map(|r| r.data).map_err(scrub),
+            // A file of this PC is named by its last part alone, as in an error: a song never
+            // saved is saved under a folder chosen here, and the answer would say which.
+            result: result.map(|r| scrub_value(r.data)).map_err(scrub),
             delta,
             head,
         }));
     }
 
-    fn play_asked(&mut self, play: Play) {
+    /// The song open here is used as it is: its player, let go as the sound turned to the
+    /// other device, is prepared again behind the scenes as after an open, so that the first
+    /// play does not wait for it.
+    fn prepare_used(&mut self) {
+        if self.transport.is_windowed() {
+            self.prepare_song();
+        }
+    }
+
+    /// While the player is prepared: plug-ins that could not be are left out, as 「続ける」
+    /// does (nobody may be here to choose; the other side sees them unavailable), and a play
+    /// held plays once it is ready. One that cannot start is said there.
+    fn play_held(&mut self, op: &mut Operated) {
+        self.prepare_continue();
+        let Some(at) = op.held else {
+            return;
+        };
+        let failed = self
+            .preparing
+            .as_ref()
+            .filter(|c| c.background && !c.cancelling)
+            .and_then(|c| c.failure.clone());
+        if let Some(why) = failed {
+            op.held = None;
+            refuse(op, &scrub_paths(&why));
+            op.told = None;
+        } else if !self.sound_preparing() {
+            op.held = None;
+            self.play_asked(op, Play::Play { at });
+        }
+    }
+
+    fn play_asked(&mut self, op: &mut Operated, play: Play) {
         match play {
             Play::Play { at } => {
                 if !self.transport.playing {
                     self.playhead = at.max(0);
-                    self.toggle_play();
+                    if !self.sound_preparing() {
+                        self.toggle_play();
+                    }
+                    if self.sound_preparing() {
+                        // The player is being prepared, or began to be: it plays from here
+                        // once it is ready ([`Studio::play_held`]).
+                        op.held = Some(self.playhead);
+                    } else if !self.transport.playing {
+                        let why = self.error.clone();
+                        refuse(
+                            op,
+                            &scrub_paths(why.as_deref().unwrap_or("再生を始められませんでした")),
+                        );
+                    }
                 }
             }
             Play::Pause => {
+                op.held = None;
                 if self.transport.playing {
                     self.toggle_play();
                 }
             }
-            // design-lint: allow(ui-blocking-io) PRJ-031: transport playhead seek updates memory and submits an engine command.
-            Play::Seek { at } => self.seek(at),
+            Play::Seek { at } => {
+                // design-lint: allow(ui-blocking-io) PRJ-031: transport playhead seek updates memory and submits an engine command.
+                self.seek(at);
+                if op.held.is_some() {
+                    op.held = Some(self.playhead);
+                }
+            }
             Play::Loop { on } => {
                 if self.transport.looping != on {
                     self.toggle_loop();
@@ -629,6 +718,9 @@ impl Studio {
                 }
             }
         }
+        // What came of it is told, changed or not: the guess made there as it was pressed
+        // goes.
+        op.told = None;
     }
 
     /// The other device uses a song from now on: `request` opens it, `None` is the song open
@@ -642,6 +734,9 @@ impl Studio {
         }));
         let opened = Rc::new(Cell::new(request.is_none()));
         op.opened = Some(opened.clone());
+        if request.is_none() {
+            self.prepare_used();
+        }
         // Refused at once (busy, recording), it did not open: [`Studio::follow_open`] says so.
         if let Some(request) = request
             && self.request_open(request)
@@ -736,7 +831,7 @@ impl Studio {
 
     fn tell_playing(&mut self, op: &mut Operated, now: Instant) {
         let playing = Playing {
-            playing: self.transport.playing,
+            playing: self.transport.playing || op.held.is_some(),
             looping: self.transport.looping,
             metronome: self.transport.metronome,
             at: self.playhead,
@@ -753,35 +848,14 @@ impl Studio {
             None => true,
             Some((told, at)) => {
                 *told != playing
-                    || (op.sender.is_none() && now.saturating_duration_since(*at) >= TELL_EVERY)
+                    || (!op.sound.as_ref().is_some_and(HostSound::sending)
+                        && now.saturating_duration_since(*at) >= TELL_EVERY)
             }
         };
         if due {
             op.told = Some((playing.clone(), now));
             op.out.push(Outgoing::Op(ToNear::Playing(playing)));
         }
-    }
-
-    /// The heard sound of the player, as packets for the datagrams.
-    fn send_sound(&mut self, op: &mut Operated) {
-        // design-lint: allow(ui-blocking-io) ARC-063: the slot is filled once when a player starts; held for a swap only.
-        let fresh = op.tap.lock().unwrap_or_else(|e| e.into_inner()).take();
-        if let Some(tap) = fresh
-            && let Some(rate) = self.transport.readings().rate
-            && let Ok(sender) = remote_audio::Sender::new(rate)
-        {
-            op.sender = Some((tap, sender));
-        }
-        let Some((tap, sender)) = &mut op.sender else {
-            return;
-        };
-        let out = &mut op.out;
-        sender.pump(tap, &mut |packet| {
-            let mut d = Vec::with_capacity(packet.len() + 1);
-            d.push(proto::Datagram::Sound as u8);
-            d.extend_from_slice(packet);
-            out.push(Outgoing::Datagram(d));
-        });
     }
 }
 

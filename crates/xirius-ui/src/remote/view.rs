@@ -27,6 +27,7 @@ use super::{
     DeviceId, LinkState, LinkView, OfflineReason, Opening, PeerRow, Question, Remote, RemoteError,
     SongRow,
 };
+use crate::remote::update::FarUpdate;
 use crate::studio::Studio;
 use xirius_session::background::Job;
 
@@ -83,6 +84,15 @@ pub trait Source {
     /// What the host asks before it replaces its song.
     fn question(&self) -> Option<Question>;
     fn answer(&mut self, choice: crate::unsaved::Choice);
+    /// The update asked of the host, while it is followed: the host, (this PC's version, the
+    /// host's), and where it is (ARC-066).
+    fn far_update(&self) -> Option<(DeviceId, (String, String), FarUpdate)>;
+    /// What the host said of updating it from here when it said its version differs.
+    fn update_offer(&self, host: DeviceId) -> Option<xirius_remote::update::Offer>;
+    /// 「相手の PC を更新」.
+    fn update_host(&mut self, host: DeviceId) -> Result<(), RemoteError>;
+    /// The card stops showing an update that ended.
+    fn forget_update(&mut self);
 }
 
 impl Source for Remote {
@@ -163,6 +173,18 @@ impl Source for Remote {
     }
     fn answer(&mut self, choice: crate::unsaved::Choice) {
         Remote::answer(self, choice)
+    }
+    fn far_update(&self) -> Option<(DeviceId, (String, String), FarUpdate)> {
+        Remote::far_update(self)
+    }
+    fn update_offer(&self, host: DeviceId) -> Option<xirius_remote::update::Offer> {
+        Remote::update_offer(self, host)
+    }
+    fn update_host(&mut self, host: DeviceId) -> Result<(), RemoteError> {
+        Remote::update_host(self, host)
+    }
+    fn forget_update(&mut self) {
+        Remote::forget_update(self)
     }
 }
 
@@ -362,14 +384,19 @@ impl Studio {
             self.remote_view.code_end = Some(CodeEnd::Used);
             changed = true;
         }
-        // A list of PCs changed on the link's threads: it shows as it is now, and one that
-        // could not be saved says so.
+        // A list of PCs, or whether they may connect, changed on the link's threads: it shows
+        // as it is now, and one that could not be saved says so (on the settings' page, where
+        // it was changed, when open).
         while self.remote_view.stage.is_none()
             && let Some(done) = self.remote.take_saved()
         {
             changed = true;
             if let Err((list, e)) = done {
-                if list == super::net::List::Allowed && self.settings.is_some() {
+                let settings = matches!(
+                    list,
+                    super::net::List::Allowed | super::net::List::Accepting
+                );
+                if settings && self.settings.is_some() {
                     self.remote_settings_tell(e.to_string());
                 } else {
                     self.warn(e.to_string(), None);

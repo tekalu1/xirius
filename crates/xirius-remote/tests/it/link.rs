@@ -15,15 +15,15 @@ use xirius_remote::{
     net::REMOTE_ALPN,
 };
 
-const WAIT: Duration = Duration::from_secs(20);
+pub(crate) const WAIT: Duration = Duration::from_secs(20);
 
-fn device() -> (TempDir, Store) {
+pub(crate) fn device() -> (TempDir, Store) {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::new(dir.path().join("remote"));
     (dir, store)
 }
 
-fn fast() -> Options {
+pub(crate) fn fast() -> Options {
     Options {
         handshake_timeout: Duration::from_secs(5),
         connect_timeout: Duration::from_secs(5),
@@ -33,32 +33,32 @@ fn fast() -> Options {
     }
 }
 
-async fn start(store: &Store, name: &str, options: Options) -> Device {
+pub(crate) async fn start(store: &Store, name: &str, options: Options) -> Device {
     Device::start(&Settings::loopback(), store.clone(), name, options)
         .await
         .unwrap()
 }
 
 /// A device that accepts, named "studio".
-async fn host_with(store: &Store, options: Options) -> Device {
+pub(crate) async fn host_with(store: &Store, options: Options) -> Device {
     let d = start(store, "studio", options).await;
     d.host().set_accepting(true);
     d
 }
 
 /// A device that only operates others.
-async fn guest_with(store: &Store, name: &str, options: Options) -> Device {
+pub(crate) async fn guest_with(store: &Store, name: &str, options: Options) -> Device {
     start(store, name, options).await
 }
 
-fn point(from: &Device, to: &Device) {
+pub(crate) fn point(from: &Device, to: &Device) {
     for addr in to.local_addrs() {
         from.guest().add_direct_address(to.id(), addr);
     }
 }
 
 /// Pairs `guest` with `host` through the code's text, as pasted.
-async fn pair(guest: &Device, host: &Device) -> Peer {
+pub(crate) async fn pair(guest: &Device, host: &Device) -> Peer {
     let code = host.host().open_pairing().unwrap();
     let pasted = PairCode::parse(&format!("{}\n", code.to_text())).unwrap();
     let on_guest = guest.guest().pair(&pasted).await.unwrap();

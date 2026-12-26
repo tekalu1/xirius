@@ -221,6 +221,32 @@ impl Studio {
         LinkPhase::of(&link.state).cut().then_some(name)
     }
 
+    /// Whether ‹ and › step through the host's presets of the plugin: not while the list
+    /// loads or the link is cut, and only as far as the host's list goes (the same rule as a
+    /// plugin's window). Until the host's list came, there is nothing to step through.
+    pub(crate) fn knobs_steps(&self) -> (bool, bool) {
+        let Some(k) = self.remote.far.knobs.as_ref() else {
+            return (false, false);
+        };
+        if k.loading() || self.knobs_cut().is_some() {
+            return (false, false);
+        }
+        let p = self.project();
+        let Some(x) = p
+            .tracks
+            .get(&k.track)
+            .and_then(|t| t.inserts.iter().find(|x| x.id == k.plugin))
+        else {
+            return (false, false);
+        };
+        let presets = &self.instruments.presets;
+        let list = presets.external.get(&x.uid.to_ascii_lowercase());
+        let known = presets
+            .origin(x)
+            .is_some_and(|o| list.is_some_and(|l| l.contains(&o)));
+        xirius_vst3::preset_steps(list.map_or(0, Vec::len), known)
+    }
+
     /// The part of the list at a point, when it is over one. A menu over it, or a card over
     /// the screen, has the press first.
     pub(crate) fn knobs_hit(&self, g: &Geometry, x: f32, y: f32) -> Option<Part> {
@@ -248,9 +274,13 @@ impl Studio {
                 .into_iter()
                 .find(|(r, _)| r.is_some_and(|r| r.contains(x, y)))
                 .map_or(Part::Head, |(_, p)| p);
-            // While the list loads, or the link is cut, the presets do not step.
-            let off = (k.loading() || cut)
-                && matches!(part, Part::Prev | Part::Next | Part::Preset | Part::Power);
+            // While the list loads, or the link is cut, the presets do not step; nor past the
+            // ends of the host's list.
+            let (prev, next) = self.knobs_steps();
+            let off = ((k.loading() || cut)
+                && matches!(part, Part::Prev | Part::Next | Part::Preset | Part::Power))
+                || (part == Part::Prev && !prev)
+                || (part == Part::Next && !next);
             return Some(if off { Part::Head } else { part });
         }
         if cut {
@@ -723,7 +753,7 @@ pub fn paint(pen: &mut Pen, s: &Studio, g: &Geometry) {
                     plugin.and_then(|x| x.preset.as_deref()).unwrap_or("")
                 },
                 modified: false,
-                steps: (!loading, !loading),
+                steps: s.knobs_steps(),
                 pinned: k.pinned,
                 keyed: false,
                 seats: Seats {
@@ -735,7 +765,7 @@ pub fn paint(pen: &mut Pen, s: &Studio, g: &Geometry) {
             },
         );
         paint_search(pen, s, k, &l, hover, cut.as_deref());
-        pen.mask(l.list, |pen| paint_rows(pen, s, k, &l, hover));
+        pen.mask(l.list, |pen| paint_rows(pen, k, &l, hover));
         if let Some(name) = &cut {
             paint_cut(pen, s, &l, name);
         }
@@ -798,21 +828,33 @@ fn paint_search(
     }
 }
 
-fn paint_rows(pen: &mut Pen, s: &Studio, k: &Panel, l: &Layout, hover: Option<Part>) {
+fn paint_rows(pen: &mut Pen, k: &Panel, l: &Layout, hover: Option<Part>) {
     let c = pen.c;
-    let middle = |pen: &mut Pen, text: &str| {
-        let w = pen.fit(text, FontSize::Body, Weight::Regular, l.list.w - 32.0);
+    // What the list says instead of rows sits where the first row's name would, as the
+    // other lists' notes do (the browser's, a menu's 「見つかりません」).
+    let note = |pen: &mut Pen, text: &str| {
+        let w = pen.fit(
+            text,
+            FontSize::Body,
+            Weight::Regular,
+            l.list.w - 2.0 * NAME_X,
+        );
         pen.text(
             &w,
             FontSize::Body,
             Weight::Regular,
             c.ink,
-            Rect::new(l.list.x + 16.0, l.list.y + 24.0, l.list.w - 32.0, 24.0),
-            Align::Center,
+            Rect::new(
+                l.list.x + NAME_X,
+                l.list.y + 8.0,
+                l.list.w - 2.0 * NAME_X,
+                ROW,
+            ),
+            Align::Left,
         );
     };
     if let Phase::Cannot(why) = &k.phase {
-        middle(pen, why);
+        note(pen, why);
         return;
     }
     if k.rows.is_empty() {
@@ -832,12 +874,12 @@ fn paint_rows(pen: &mut Pen, s: &Studio, k: &Panel, l: &Layout, hover: Option<Pa
                 crate::mixer::paint::knob_track(pen, l.dial(r, Kind::Glide), 2.0);
             }
         } else {
-            middle(pen, NONE);
+            note(pen, NONE);
         }
         return;
     }
     if k.hits.is_empty() {
-        middle(pen, NO_HIT);
+        note(pen, NO_HIT);
         return;
     }
     let first = (k.scroll / ROW).floor().max(0.0) as usize;
@@ -986,15 +1028,17 @@ fn paint_rows(pen: &mut Pen, s: &Studio, k: &Panel, l: &Layout, hover: Option<Pa
             Radius::Pill,
         );
     }
-    let _ = s;
 }
 
 /// The link is cut: a veil under the bar, and a card in the middle.
 fn paint_cut(pen: &mut Pen, s: &Studio, l: &Layout, name: &str) {
     let c = pen.c;
-    pen.fill(
+    // The bar stays clear; the veil's bottom corners follow the panel's.
+    pen.shape(
         Rect::new(l.panel.x, l.bar.bottom(), l.panel.w, l.panel.h - l.bar.h),
         c.veil,
+        Radius::M,
+        crate::draw::Round::rows(false, true),
     );
     let w = CUT_W.min(l.panel.w - 24.0);
     let card = Rect::new(

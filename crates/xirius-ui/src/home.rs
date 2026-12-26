@@ -692,6 +692,12 @@ impl Studio {
             return false;
         }
         self.popup = None;
+        // Another PC's song (UI-391): closing it here ends the link, as 「切断」 does. The song
+        // stays open on its PC, and this PC's start screen comes back.
+        if self.song.shadow().is_some() {
+            self.remote_cut();
+            return true;
+        }
         if self.request_open(crate::opening::Request::New) {
             // The start screen has no sound: it starts with the song opened from it.
             if let Some(open) = self.opening.as_mut() {
@@ -809,6 +815,7 @@ impl Studio {
             if let Some(home) = self.home.as_mut() {
                 home.touched = true;
             }
+            self.remote_update_here(g, part);
             self.remote_home_press(part);
             return true;
         }
@@ -933,6 +940,7 @@ impl Studio {
         if let Some(Focus::Remote(part)) = self.home.as_ref().map(|h| h.focus) {
             match key {
                 "enter" | "space" => {
+                    self.remote_update_here(g, part);
                     self.remote_home_press(part);
                     return true;
                 }

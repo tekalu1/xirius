@@ -32,10 +32,16 @@ pub const NOT_SAVED: &str = "相手の PC でこの PC を登録できません�
 pub const FAR: &str = "相手の PC につながりません";
 pub const ONLY_HERE: &str = "この PC の曲だけ開けます";
 pub const UNREACHABLE_WHY: &str = "電源かインターネットが切れているか、Xirius が起動していません";
+/// The host's own screen took its song back.
+pub const TAKEN_BACK_WHY: &str = "相手の PC の画面で操作が始まったため、つながりを切りました";
+/// The host is linked to another PC: operated from it, or operating it.
+pub const BUSY_WHY: &str = "相手の PC は、ほかの PC とつながっています";
 pub const RETRY: &str = "もう一度";
 pub const DROP: &str = "一覧から外す";
 pub const RE_ADD: &str = "接続コードを入力…";
 pub const NEEDS_UPDATE: &str = "更新が必要です";
+/// The host could not be asked to update; its name comes before and the reason after.
+pub const CANNOT_UPDATE: &str = " に更新を頼めません。";
 
 /// The room the switch takes over the columns: its height and the gap under it.
 pub const SWITCH_H: f32 = 28.0;
@@ -65,6 +71,10 @@ pub enum Part {
     Field,
     Cancel,
     Submit,
+    /// 「相手の PC を更新」, while the host's version is the older (ARC-066).
+    Update,
+    /// 「この PC を更新…」, while this PC's is: the update in 「Xirius について」.
+    UpdateHere,
 }
 
 /// What the start screen shows of the chosen PC.
@@ -79,7 +89,60 @@ pub enum Chosen {
         phase: Phase,
         /// (this PC's version, the host's) when they differ.
         versions: Option<(String, String)>,
+        /// Updating the older of the two, while they differ (ARC-066).
+        update: UpdateCard,
     },
+}
+
+/// What the card of versions that differ offers (ARC-066).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct UpdateCard {
+    /// The update's button: what it says, and whether it waits (a turning mark, no press).
+    /// `None`: 「もう一度」 in its place.
+    pub button: Option<(String, bool)>,
+    /// Said under the versions: why the host cannot be updated now, or why it was not.
+    pub note: Option<String>,
+}
+
+impl UpdateCard {
+    fn of(src: &dyn super::Source, id: DeviceId, name: &str, phase: Phase) -> UpdateCard {
+        use crate::remote::update::{FarUpdate, UPDATE_HERE, UPDATE_THERE, near};
+        let idle = |note: Option<String>| UpdateCard {
+            button: Some((UPDATE_THERE.into(), false)),
+            note,
+        };
+        match phase {
+            Phase::OlderHere => UpdateCard {
+                button: Some((UPDATE_HERE.into(), false)),
+                note: None,
+            },
+            Phase::OlderThere => match src.far_update().filter(|(h, _, _)| *h == id) {
+                Some((_, _, state)) => match state {
+                    FarUpdate::Failed(why) => idle(Some(why)),
+                    FarUpdate::Gone => UpdateCard {
+                        button: None,
+                        note: Some(format!("{name}{}。{}", near::GONE, near::GONE_WHY)),
+                    },
+                    busy => UpdateCard {
+                        button: busy.label().map(|l| (l, true)),
+                        note: None,
+                    },
+                },
+                None => match src.update_offer(id) {
+                    Some(offer) => match offer.cannot {
+                        Some(why) => UpdateCard {
+                            button: None,
+                            note: Some(why),
+                        },
+                        None => idle(offer.failed),
+                    },
+                    // A host without this work: 「もう一度」, as before.
+                    None => UpdateCard::default(),
+                },
+            },
+            _ => UpdateCard::default(),
+        }
+    }
 }
 
 /// What remote control adds to the start screen.
@@ -102,13 +165,22 @@ impl Shown {
             None => Chosen::Here,
             Some((id, name)) => {
                 let link = src.link().filter(|l| l.host == *id);
+                let mut phase = link
+                    .as_ref()
+                    .map_or(Phase::Connecting, |l| Phase::of(&l.state));
+                let mut versions = link.as_ref().and_then(|l| super::versions(&l.state));
+                // While the host updates, the card stays as it was asked from, whatever the
+                // link does meanwhile (the host closes and starts again).
+                if let Some((_, v, _)) = src.far_update().filter(|(h, _, _)| h == id) {
+                    phase = Phase::OlderThere;
+                    versions = Some(v);
+                }
                 Chosen::Host {
                     id: *id,
                     name: name.clone(),
-                    phase: link
-                        .as_ref()
-                        .map_or(Phase::Connecting, |l| Phase::of(&l.state)),
-                    versions: link.as_ref().and_then(|l| super::versions(&l.state)),
+                    phase,
+                    versions,
+                    update: UpdateCard::of(src, *id, name, phase),
                 }
             }
         };
@@ -166,7 +238,7 @@ impl Parts {
         match part {
             Part::Pc(id) => self.pcs.iter().find(|(p, _)| *p == id).map(|(_, r)| *r),
             Part::Add => Some(self.add).filter(|r| r.w > 0.0),
-            Part::Retry | Part::Drop | Part::ReAdd => self
+            Part::Retry | Part::Drop | Part::ReAdd | Part::Update | Part::UpdateHere => self
                 .message
                 .iter()
                 .find(|(p, _)| *p == part)
@@ -295,9 +367,35 @@ pub fn parts(
     p
 }
 
+/// The update's button: as wide as its longest word, so it keeps its place as it changes.
+pub const UPDATE_W: f32 = 168.0;
+
+/// The update's card, while the versions of the chosen PC differ.
+fn update_card(shown: &Shown) -> Option<&UpdateCard> {
+    match &shown.chosen {
+        Chosen::Host {
+            phase: Phase::OlderHere | Phase::OlderThere,
+            update,
+            ..
+        } => Some(update),
+        _ => None,
+    }
+}
+
 /// The buttons under what says why, by the phase.
 fn message_buttons(phase: Phase, shown: &Shown, list: Rect) -> Vec<(Part, Rect)> {
     let y = list.y + message_buttons_y(phase, shown);
+    if let Some(UpdateCard {
+        button: Some(_), ..
+    }) = update_card(shown)
+    {
+        let part = if phase == Phase::OlderHere {
+            Part::UpdateHere
+        } else {
+            Part::Update
+        };
+        return vec![(part, Rect::new(list.x, y, UPDATE_W, 28.0))];
+    }
     let place = |parts: &[(Part, &str, bool)]| {
         let mut x = list.x;
         parts
@@ -317,18 +415,24 @@ fn message_buttons(phase: Phase, shown: &Shown, list: Rect) -> Vec<(Part, Rect)>
             place(&[(Part::Retry, RETRY, true), (Part::Drop, DROP, false)])
         }
         Phase::Refused => place(&[(Part::ReAdd, RE_ADD, false), (Part::Drop, DROP, false)]),
-        // This PC's version is older: only updating it helps, and that is not here yet.
         Phase::OlderHere => Vec::new(),
         Phase::OlderThere => place(&[(Part::Retry, RETRY, true)]),
         Phase::Connecting | Phase::Again | Phase::Ready => Vec::new(),
     }
 }
 
+/// The note under the versions: its top, under the list's top.
+const NOTE_Y: f32 = 6.0 + 16.0 + 12.0 + 15.0 + 8.0 + 15.0 + 12.0;
+const NOTE_H: f32 = 19.0;
+
 /// How far under the list's top the buttons of a message stand.
-fn message_buttons_y(phase: Phase, _shown: &Shown) -> f32 {
+fn message_buttons_y(phase: Phase, shown: &Shown) -> f32 {
     match phase {
         Phase::Refused => 6.0 + 16.0 + 12.0 + 4.0,
-        Phase::OlderHere | Phase::OlderThere => 6.0 + 16.0 + 12.0 + 15.0 + 8.0 + 15.0 + 12.0 + 4.0,
+        Phase::OlderHere | Phase::OlderThere => {
+            let note = update_card(shown).is_some_and(|u| u.note.is_some());
+            NOTE_Y + if note { NOTE_H + 8.0 } else { 0.0 } + 4.0
+        }
         _ => 6.0 + 16.0 + 12.0 + 19.0 + 12.0 + 4.0,
     }
 }
@@ -505,6 +609,20 @@ fn paint_placeholder(pen: &mut Pen, l: &crate::home::HomeLayout) {
     }
 }
 
+/// What the start screen says under its head while the chosen PC cannot be used.
+pub fn dead_why(s: &Studio, phase: Phase) -> Option<&'static str> {
+    use xirius_remote::{LinkState, OfflineReason};
+    match phase {
+        Phase::Unreachable => Some(UNREACHABLE_WHY),
+        // In use there: by the person at the host, who took it back, or by another PC.
+        Phase::Taken => Some(match s.remote_src().link().map(|l| l.state.clone()) {
+            Some(LinkState::Offline(OfflineReason::Busy)) => BUSY_WHY,
+            _ => TAKEN_BACK_WHY,
+        }),
+        _ => None,
+    }
+}
+
 /// Why the chosen PC's songs are not there, in the list's place, and what can be done.
 fn paint_message(
     pen: &mut Pen,
@@ -545,7 +663,7 @@ fn paint_message(
     match phase {
         Phase::Unreachable | Phase::Taken => {
             pen.text(
-                UNREACHABLE_WHY,
+                dead_why(s, phase).unwrap_or_default(),
                 FontSize::Small,
                 Weight::Regular,
                 c.ink,
@@ -609,12 +727,28 @@ fn paint_message(
                     }
                 }
             }
+            // Why the host cannot be updated now, or why it was not (ARC-066).
+            if let Some(note) = update_card(shown).and_then(|u| u.note.as_ref()) {
+                pen.text(
+                    note,
+                    FontSize::Small,
+                    Weight::Regular,
+                    c.ink,
+                    Rect::new(x, top.y + NOTE_Y, top.w, NOTE_H),
+                    Align::Left,
+                );
+            }
         }
         _ => {}
     }
     for (part, r) in &p.message {
         let hot = hover == Some(*part);
         match part {
+            Part::Update | Part::UpdateHere => {
+                if let Some((label, busy)) = update_card(shown).and_then(|u| u.button.as_ref()) {
+                    paint_update_button(pen, s, *r, label, *busy, hot);
+                }
+            }
             Part::Drop => paint_bare(pen, *r, DROP, hot),
             Part::Retry => {
                 let mut cell = Cell::new(*r, Look::Button).text(RETRY);
@@ -630,6 +764,29 @@ fn paint_message(
             pen.outline(*r, c.ring, Radius::S, 2.0);
         }
     }
+}
+
+/// The update's button: the primary one, or while it waits a quiet face with the turning mark
+/// and where the update is, as 「追加」 says 「確かめています」.
+fn paint_update_button(pen: &mut Pen, s: &Studio, r: Rect, label: &str, busy: bool, hot: bool) {
+    let c = pen.c;
+    if !busy {
+        crate::popup::paint_cell(pen, &Cell::new(r, Look::Primary).text(label), hot);
+        return;
+    }
+    pen.round(r, c.surface_3, Radius::S);
+    let tw = pen.measure(label, FontSize::Small, Weight::Medium);
+    let x = r.x + (r.w - 14.0 - 6.0 - tw) / 2.0;
+    let mid = r.y + (r.h - 14.0) / 2.0;
+    pen.icon_turned("spinner", Rect::new(x, mid, 14.0, 14.0), c.ink, s.spin());
+    pen.text(
+        label,
+        FontSize::Small,
+        Weight::Medium,
+        c.ink,
+        Rect::new(x + 20.0, r.y, tw + 2.0, r.h),
+        Align::Left,
+    );
 }
 
 /// A button of words only (「一覧から外す」): the face shows under the pointer.
@@ -890,20 +1047,32 @@ pub fn marks(s: &Studio, l: &crate::home::HomeLayout) -> Vec<crate::a11y::Mark> 
             Part::Add,
         ));
     }
+    let update = update_card(shown);
     for (part, r) in &p.message {
-        let label = match part {
-            Part::Retry => RETRY,
-            Part::Drop => DROP,
-            Part::ReAdd => RE_ADD,
+        let (label, busy) = match part {
+            Part::Retry => (RETRY.to_string(), false),
+            Part::Drop => (DROP.to_string(), false),
+            Part::ReAdd => (RE_ADD.to_string(), false),
+            Part::Update | Part::UpdateHere => match update.and_then(|u| u.button.clone()) {
+                Some(b) => b,
+                None => continue,
+            },
             _ => continue,
         };
-        out.push(mark(
+        let mut m = mark(
             format!("remote-{part:?}"),
             accesskit::Role::Button,
-            label.into(),
+            label,
             *r,
             *part,
-        ));
+        );
+        if busy {
+            m.node.set_disabled();
+        }
+        if let Some(note) = update.and_then(|u| u.note.clone()) {
+            m.node.set_description(note);
+        }
+        out.push(m);
     }
     out
 }
@@ -964,9 +1133,22 @@ impl Studio {
             }
             Part::Retry => {
                 if let Some(id) = self.home.as_ref().and_then(|h| h.host) {
+                    // An update that ended is not shown any more: the link says how it stands.
+                    self.remote_src_mut().forget_update();
                     self.remote_connect(id);
                 }
             }
+            Part::Update => {
+                if let Some(id) = self.home.as_ref().and_then(|h| h.host)
+                    && let Err(e) = self.remote_src_mut().update_host(id)
+                {
+                    let name = self.remote_host_name(id).unwrap_or_default();
+                    self.warn(format!("{name}{CANNOT_UPDATE}{e}"), None);
+                }
+            }
+            // This PC's own update, asked for now; 「Xirius について」 shows it, opened by the
+            // press itself where the window's size is known ([`Studio::remote_update_here`]).
+            Part::UpdateHere => self.manual_update_check(),
             Part::Drop => {
                 let Some(id) = self.home.as_ref().and_then(|h| h.host) else {
                     return;
@@ -989,6 +1171,13 @@ impl Studio {
             }
             Part::Cancel => self.remote_view.add = None,
             Part::Submit => self.remote_submit(),
+        }
+    }
+
+    /// 「この PC を更新…」 opens 「Xirius について」, where this PC's update is (ARC-066).
+    pub(crate) fn remote_update_here(&mut self, g: &Geometry, part: Part) {
+        if part == Part::UpdateHere && self.popup.as_ref().is_none_or(|p| p.about.is_none()) {
+            self.open_about(self.about_anchor(g));
         }
     }
 
@@ -1144,7 +1333,7 @@ impl Studio {
         true
     }
 
-    fn remote_open_number(&mut self, n: u32) {
+    pub(crate) fn remote_open_number(&mut self, n: u32) {
         if self.remote_leave_first(move |s| s.remote_open_number(n)) {
             return;
         }

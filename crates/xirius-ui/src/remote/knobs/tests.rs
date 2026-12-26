@@ -713,3 +713,180 @@ fn a_vst3_plugin_s_knobs_show_as_numbers_and_a_crash_says_why() {
     );
     p.host.transport.reset();
 }
+
+#[test]
+fn the_presets_step_through_the_host_s_list_and_what_cannot_go_there_is_off() {
+    use crate::instrument::menu::{Menu, OFF, OPEN, SAVE, SAVE_AS};
+    // A uid of this test's own, so the presets it saves are not another test's.
+    const UID: &str = "5E7A0C80";
+    let mut host = Studio::sample();
+    host.use_plugins(Catalog::default());
+    let (t, id) = add_plugin(&mut host, "Step Comp", "vst3", UID);
+    for name in ["Bright", "Dark"] {
+        host.song
+            .run(
+                "preset.save",
+                json!({"track": t.to_string(), "kind": "fx", "of": id.to_string(),
+                       "name": name, "overwrite": true}),
+            )
+            .unwrap();
+    }
+    host.song
+        .run(
+            "preset.load",
+            json!({"track": t.to_string(), "of": id.to_string(), "preset": "Bright"}),
+        )
+        .unwrap();
+    let mut p = Pair::start(host);
+    p.until(|p| p.near.project().tracks.contains_key(&t));
+    assert!(p.near.far_knobs_open(t, id));
+    // Until the host's list came there is nothing to step through.
+    assert_eq!(p.near.knobs_steps(), (false, false));
+    // The window's tick asks the host while the list shows (its half second is the wall
+    // clock's; the test's clock is not, so it reads the answer itself after).
+    p.near.poll_presets();
+    p.until(|p| {
+        p.near.refresh_presets();
+        p.near.knobs_steps() == (true, true)
+    });
+    let listed = &p.near.instruments.presets.external[&UID.to_ascii_lowercase()];
+    assert!(listed.iter().any(|n| n == "Dark"), "{listed:?}");
+
+    // › loads the next preset of the host's list there, in one step to take back.
+    let g = geometry(&p.near);
+    p.near.knobs_press(&g, super::view::Part::Next, 0.0, 0.0, 1);
+    p.until(|p| plugin_of(&p.host, id).preset.as_deref() == Some("Dark"));
+    p.until(|p| plugin_of(&p.near, id).preset.as_deref() == Some("Dark"));
+
+    // The menu loads from the host's list; saving and a file of this PC cannot go there.
+    let (rows, now) = p.near.inst_menu_view(Menu::Preset(t, id));
+    assert_eq!(now, format!("{}Dark", crate::instrument::menu::LOAD));
+    for off in [SAVE, SAVE_AS, OPEN] {
+        assert!(
+            rows.iter().any(|r| r.to == format!("{OFF}{off}")),
+            "{off} is off: {rows:?}"
+        );
+        assert!(!rows.iter().any(|r| r.to == off), "{off}: {rows:?}");
+    }
+    assert!(rows.iter().any(|r| r.to.ends_with("load:Bright")));
+    // On the host itself, the rows are as they always were.
+    let (rows, _) = p.host.inst_menu_view(Menu::Preset(t, id));
+    assert!(rows.iter().any(|r| r.to == SAVE_AS));
+    assert!(rows.iter().any(|r| r.to == OPEN));
+
+    // The link cut, as the screen reads it: ‹ and › do not step.
+    use crate::remote::view::stage;
+    let seen = |state| {
+        let mut st = stage::Stage::on();
+        st.hosts = vec![stage::sample_peer(0, stage::STUDIO, Some(0))];
+        st.linked(stage::sample_id(0), state);
+        st
+    };
+    p.near.remote_view.was_ready = true;
+    p.near.remote_view.stage = Some(seen(crate::remote::LinkState::Ready));
+    assert_eq!(p.near.knobs_steps(), (true, true));
+    p.near.remote_view.stage = Some(seen(crate::remote::LinkState::Reconnecting { attempt: 1 }));
+    assert_eq!(p.near.knobs_steps(), (false, false));
+    p.near.remote_view.stage = None;
+    for name in ["Bright", "Dark"] {
+        let _ = p.host.song.run(
+            "preset.remove",
+            json!({"preset": name, "device": UID, "kind": "fx"}),
+        );
+    }
+}
+
+/// The value the plugin on the host plays with, read by the list opened again.
+fn heard_again(p: &mut Pair, t: TrackId, id: PluginId, knob: u32, want: f64, what: &str) {
+    p.near.far_knobs_close();
+    assert!(p.near.open_plugin_from(t, id, 0));
+    p.until_real("the list again", |p| p.panel().phase == Phase::Ready);
+    p.until_real(what, |p| {
+        p.row(knob).value.is_some_and(|v| (v - want).abs() < 1e-3)
+    });
+}
+
+/// A drag let go of by shutting the list (Esc, 「閉じる」) never went into the song: the host
+/// plays the song's value again, not the one the drag had reached.
+#[test]
+fn a_drag_left_by_shutting_the_list_gives_the_host_the_song_s_sound_back() {
+    crate::plugin_reload_shots::require_plugin_host();
+    let _records = crate::shot::CrashRecords::new();
+    let path = crate::user_flow_tests::clap_fixture();
+    let (mut p, t, id) = real_pair(&path, "clap");
+    let gain = xirius_test_clap::GAIN;
+    let key = gain.to_string();
+    p.near.knobs_set(gain, 0.9);
+    p.until_real("set", |p| {
+        p.host_kept(id, &key)
+            .is_some_and(|v| (v - 0.9).abs() < 1e-9)
+    });
+    for shut in ["escape", "close"] {
+        let g = geometry(&p.near);
+        p.near.knobs_grab(gain, 400.0, 1);
+        assert!(p.near.knobs_moved(&g, 10.0, 460.0, Mods::default()));
+        p.until_real("the drag heard", |p| {
+            p.row(gain).value.is_some_and(|v| (v - 0.6).abs() < 1e-3)
+        });
+        if shut == "escape" {
+            assert!(p.near.knobs_key("escape", Mods::default()));
+        } else {
+            p.near.far_knobs_close();
+        }
+        assert!(p.near.remote.far.knobs.is_none(), "{shut}");
+        // The button let go afterwards changes nothing.
+        assert!(!p.near.knobs_up());
+        p.steps(20);
+        assert_eq!(p.host_kept(id, &key), Some(0.9), "not in the song");
+        heard_again(&mut p, t, id, gain, 0.9, "the song's sound");
+    }
+}
+
+/// The plugin taken out on the host while a knob of it is dragged here: its sound goes with it,
+/// the drag ends here, and put back it plays the song's value.
+#[test]
+fn a_plugin_taken_out_on_the_host_during_a_drag_comes_back_with_the_song_s_value() {
+    crate::plugin_reload_shots::require_plugin_host();
+    let _records = crate::shot::CrashRecords::new();
+    let path = crate::user_flow_tests::clap_fixture();
+    let (mut p, t, id) = real_pair(&path, "clap");
+    let gain = xirius_test_clap::GAIN;
+    let key = gain.to_string();
+    p.near.knobs_set(gain, 0.9);
+    p.until_real("set", |p| {
+        p.host_kept(id, &key)
+            .is_some_and(|v| (v - 0.9).abs() < 1e-9)
+    });
+    let g = geometry(&p.near);
+    p.near.knobs_grab(gain, 400.0, 1);
+    assert!(p.near.knobs_moved(&g, 10.0, 460.0, Mods::default()));
+    p.until_real("the drag heard", |p| {
+        p.row(gain).value.is_some_and(|v| (v - 0.6).abs() < 1e-3)
+    });
+    p.host
+        .song
+        .run("plugin.remove", json!({"ids": [id.to_string()]}))
+        .unwrap();
+    p.host.after_edit();
+    p.until_real("gone here too", |p| {
+        !p.near
+            .project()
+            .tracks
+            .values()
+            .any(|tr| tr.inserts.iter().any(|x| x.id == id))
+    });
+    p.until_real("the list says so", |p| p.panel().drag.is_none());
+    // Let go afterwards: nothing goes into the song.
+    p.near.knobs_up();
+    assert!(p.host.song.undo());
+    p.host.after_edit();
+    p.until_real("back here", |p| {
+        p.near
+            .project()
+            .tracks
+            .values()
+            .any(|tr| tr.inserts.iter().any(|x| x.id == id))
+    });
+    assert_eq!(p.host_kept(id, &key), Some(0.9));
+    heard_again(&mut p, t, id, gain, 0.9, "the song's sound");
+}
