@@ -79,6 +79,13 @@ thread_local! {
     /// The chunks this window waits for: one of them read is a reason to draw again.
     static ASKED: RefCell<HashSet<(PathBuf, u64)>> = RefCell::new(HashSet::new());
     static SAMPLES_SEEN: Cell<u64> = const { Cell::new(0) };
+    /// Times what a clip shows came in: a cached picture of the song is painted again for it.
+    static CAME: Cell<u64> = const { Cell::new(0) };
+}
+
+/// Changes each time peaks or samples came in that a clip shows (see [`poll`]).
+pub fn came() -> u64 {
+    CAME.get()
 }
 
 /// The file a clip names, on the disk: relative ones are in the song folder.
@@ -125,6 +132,9 @@ pub fn poll() -> bool {
                 }
                 changed = true;
             }
+        }
+        if changed {
+            CAME.set(CAME.get().wrapping_add(1));
         }
         changed
     })
