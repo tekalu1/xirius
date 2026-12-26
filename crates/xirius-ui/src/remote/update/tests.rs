@@ -871,6 +871,108 @@ fn the_buttons_ask_the_host_once_and_open_this_pc_s_update() {
     assert_eq!(s.update.check, crate::about::CheckState::Checking);
 }
 
+/// This PC the older, the other PC a beta, and the betas not taken here: the panel says what
+/// keeps this PC back in place of 「最新のバージョンです」 and leads to the switch, which only
+/// the person turns on; then the update is asked for again at once.
+#[test]
+fn an_older_pc_that_does_not_take_the_betas_is_led_to_the_switch() {
+    use crate::about::{Act, BETA_THERE, CheckState};
+    use crate::popup::Action;
+    use crate::settings::Do;
+    let tmp = scratch("beta-there");
+    let current = update::CURRENT;
+    let mut s = near();
+    s.song.load_settings(tmp.path());
+    s.remote.view = None;
+    s.update.root = Some(tmp.path().into());
+    let g = s.geometry(960.0, 640.0);
+    let host = |s: &mut Studio, app: &str| {
+        let hello = |app: &str| xirius_remote::Hello {
+            app: app.into(),
+            ..xirius_remote::Hello::current()
+        };
+        s.remote_view.stage.as_mut().unwrap().linked(
+            stage::sample_id(HOST),
+            LinkState::Version {
+                host: hello(app),
+                local: hello(current),
+            },
+        );
+    };
+    let row = |v: &str, beta: bool| {
+        json!({"tag_name": format!("v{v}"), "html_url": "https://example.invalid/", "body": "",
+            "prerelease": beta, "assets": []})
+    };
+    s.update.fetch = std::sync::Arc::new(move |url: &str| {
+        Ok(if url == update::RELEASES {
+            json!([row("99.0.0-beta.2", true), row(current, false)]).to_string()
+        } else {
+            row(current, false).to_string()
+        })
+    });
+    let settled = |s: &mut Studio| {
+        let end = Instant::now() + Duration::from_secs(10);
+        s.poll_update();
+        while s.update.asking() || s.update.check == CheckState::Checking {
+            assert!(Instant::now() < end, "asked for too long");
+            s.poll_update();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    let panel = |s: &Studio| -> Vec<(String, Option<Action>)> {
+        let p = s.popup.as_ref().expect("「Xirius について」");
+        let cells = p.layout(g.size).cells;
+        cells.into_iter().map(|c| (c.text, c.action)).collect()
+    };
+    let says = |cells: &[(String, Option<Action>)], text: &str| cells.iter().any(|c| c.0 == text);
+    let latest = "最新のバージョンです";
+    let to_switch = Some(Action::About(Act::BetaSwitch));
+
+    // A release there, not a beta: nothing about the betas.
+    host(&mut s, "99.0.0");
+    assert!(s.home_press(&g, crate::home::Spot::Remote(Part::UpdateHere)));
+    settled(&mut s);
+    assert!(says(&panel(&s), latest));
+    s.popup = None;
+
+    host(&mut s, "99.0.0-beta.2");
+    assert!(s.home_press(&g, crate::home::Spot::Remote(Part::UpdateHere)));
+    settled(&mut s);
+    let cells = panel(&s);
+    assert!(!says(&cells, latest), "a dead end: {cells:?}");
+    assert!(says(&cells, BETA_THERE), "said on one line: {cells:?}");
+    assert!(cells.iter().any(|c| c.1 == to_switch));
+    let beta = |s: &Studio| {
+        let shared = s.song.settings().clone();
+        let s = shared.lock().unwrap();
+        s.prefs.bool(update::BETA_PREF)
+    };
+    // The settings open with the switch in view, still off.
+    assert!(s.about_action(Act::BetaSwitch));
+    assert!(s.popup.is_none());
+    s.resized(&g);
+    let on = Do::Pref(update::BETA_PREF.into(), "true".into());
+    let scene = s.settings_scene(&g);
+    let r = scene.find(&on).expect("the switch, off").r;
+    assert_eq!(
+        scene.item_at(r.x + r.w / 2.0, r.y + r.h / 2.0).unwrap().act,
+        on
+    );
+    assert!(!beta(&s), "only the person turns it on");
+    assert!(!scene.has_text(latest));
+    assert!(scene.has_text("「ベータ版も受け取る」"), "said there too");
+    assert!(scene.find(&Do::Update(Act::BetaSwitch)).is_none());
+    // Turned on: asked again at once, and the beta is offered.
+    s.settings_do(&g, on, r);
+    assert!(beta(&s));
+    s.poll_update();
+    assert_eq!(s.update.check, CheckState::Checking);
+    settled(&mut s);
+    let newer = s.newer_release().expect("the beta is offered");
+    assert_eq!(newer.version, "99.0.0-beta.2");
+    assert!(s.settings_scene(&g).has_text("新しいバージョンがあります"));
+}
+
 #[test]
 fn with_remote_control_off_the_update_adds_nothing() {
     let mut s = Studio::sample();

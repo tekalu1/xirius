@@ -433,9 +433,26 @@ pub enum Act {
     Page,
     /// Downloads the newer version, then puts it in and starts Xirius again (UI-282).
     UpdateNow,
+    /// The switch in the settings that takes the betas (UI-282).
+    BetaSwitch,
     /// Opens the licence text (for the Rust libraries, their list).
     License(Item),
 }
+
+/// Where the switch that takes the betas is, from the section that names it (ARC-066).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BetaSwitch {
+    /// Just above: the settings.
+    Above,
+    /// In the settings: the panel leads there.
+    InSettings,
+}
+
+/// Nothing newer in the releases this PC takes, while the PC chosen on the start screen runs
+/// a newer beta (ARC-066).
+pub(crate) const BETA_THERE: &str =
+    "相手の PC はベータ版です。「ベータ版も受け取る」を入れると更新できます";
+pub(crate) const TO_BETA_SWITCH: &str = "設定を開く";
 
 /// What the panel shows.
 #[derive(Clone, Debug, PartialEq)]
@@ -456,6 +473,8 @@ pub struct View {
     pub progress: update::Progress,
     /// Why an update could not be put in, or the note the installer left (UI-282).
     pub notice: Option<String>,
+    /// The PC to operate runs a newer beta, and this one does not take them.
+    pub beta_there: Option<BetaSwitch>,
     /// What the search over the Rust libraries holds.
     pub query: String,
 }
@@ -484,6 +503,7 @@ impl View {
             newer: None,
             progress: update::Progress::default(),
             notice: None,
+            beta_there: None,
             query: String::new(),
         }
     }
@@ -673,8 +693,15 @@ pub(crate) fn update_cells(v: &View, width: f32) -> Vec<Cell> {
         );
     }
     let checking = v.check == CheckState::Checking;
+    let beta_there = v.beta_there.filter(|_| {
+        v.newer.is_none() && matches!(v.check, CheckState::Latest | CheckState::NoRelease)
+    });
+    // In the panel the line has the whole width, and the buttons are under it.
+    let to_switch = beta_there == Some(BetaSwitch::InSettings);
     let status = if checking {
         Some("更新を確認しています")
+    } else if beta_there.is_some() {
+        Some(BETA_THERE)
     } else if v.check == CheckState::NoRelease {
         Some(update::NO_RELEASE)
     } else if v.newer.is_some() {
@@ -698,7 +725,7 @@ pub(crate) fn update_cells(v: &View, width: f32) -> Vec<Cell> {
         // A narrow section stacks the next action under the status.
         let room = if width >= 400.0 && v.newer.is_some() {
             width - 184.0
-        } else if width >= 400.0 {
+        } else if width >= 400.0 && !to_switch {
             width - check_width - Space::X2.px()
         } else {
             width
@@ -720,6 +747,11 @@ pub(crate) fn update_cells(v: &View, width: f32) -> Vec<Cell> {
             y += NOTE_H;
         }
         y = y.max(status_top + BUTTON_H);
+    }
+    let mut under = 0.0;
+    if to_switch {
+        let act = Act::BetaSwitch;
+        under = button(&mut cells, 0.0, y, TO_BETA_SWITCH, "gear", act) + Space::X2.px();
     }
     if let Some(newer) = &v.newer {
         let (label, icon, act) = match &v.progress.phase {
@@ -755,7 +787,9 @@ pub(crate) fn update_cells(v: &View, width: f32) -> Vec<Cell> {
         cells.push(primary);
         y = y.max(by + BUTTON_H) + Space::X2.px();
     }
-    let (check_x, check_y) = if v.newer.is_none() && width >= 400.0 {
+    let (check_x, check_y) = if to_switch {
+        (under, y)
+    } else if v.newer.is_none() && width >= 400.0 {
         (width - check_width, status_top)
     } else {
         (0.0, y)
@@ -1332,6 +1366,7 @@ impl Studio {
         let newer = self.newer_release().cloned();
         let progress = self.update.progress();
         let notice = self.update.notice.clone();
+        let beta_there = self.beta_there(BetaSwitch::InSettings);
         let spin = self.spin();
         let view = self.update.encoder_view.clone().unwrap_or_else(View::now);
         if self.transport.is_windowed() {
@@ -1354,6 +1389,7 @@ impl Studio {
                 newer,
                 progress,
                 notice,
+                beta_there,
                 ..view
             }));
         }
@@ -1486,6 +1522,7 @@ impl Studio {
             check: self.update.check.clone(),
             progress: self.update.progress(),
             notice: self.update.notice.clone(),
+            beta_there: self.beta_there(BetaSwitch::Above),
             crashes: None,
             version: update::CURRENT.into(),
             lame_path: View::now().lame_path,
@@ -1493,6 +1530,12 @@ impl Studio {
             open: None,
             query: String::new(),
         }
+    }
+
+    /// Where to turn the betas on, when that is what keeps this PC from the version of the PC
+    /// chosen on the start screen (ARC-066). Never turned on by itself.
+    fn beta_there(&self, at: BetaSwitch) -> Option<BetaSwitch> {
+        (self.host_has_newer_beta() && !self.update_beta()).then_some(at)
     }
 
     fn update_on(&self) -> bool {
@@ -1656,6 +1699,8 @@ impl Studio {
                 self.update.channel = Some(beta);
             }
             self.update.recheck = true;
+            // Turned on for the version of the other PC: asked again at once, and shown.
+            self.update.manual_pending |= beta && self.host_has_newer_beta();
             changed = true;
         }
         if self.update.asking.as_ref().is_some_and(|a| a.is_finished())
@@ -1746,11 +1791,13 @@ impl Studio {
         let newer = self.newer_release().cloned();
         let progress = self.update.progress();
         let notice = self.update.notice.clone();
+        let beta_there = self.beta_there(BetaSwitch::InSettings);
         let spin = self.spin();
         if let Some(p) = &mut self.popup
             && p.kind == PopupKind::About
             && let Some(v) = &mut p.about
         {
+            v.beta_there = beta_there;
             v.spin = spin;
             v.check = self.update.check.clone();
             v.newer = newer;
@@ -2097,6 +2144,13 @@ impl Studio {
                 self.manual_update_check();
                 Ok(())
             }
+            Act::BetaSwitch => {
+                self.open_settings(crate::settings::Section::General);
+                if let Some(ui) = &mut self.settings {
+                    ui.reveal = Some(update::BETA_PREF);
+                }
+                Ok(())
+            }
             Act::Source => self.open_web(mp3::LAME_SOURCE_URL),
             Act::SourceRelease => self.open_web(mp3::LAME_RELEASE_URL),
             Act::Repository => self.open_web(update::REPOSITORY),
@@ -2211,13 +2265,14 @@ impl Studio {
                     }
                 })
             }
-            // The web pages: [`Studio::about_action`] opens them.
+            // [`Studio::about_action`] does them: the web pages, the settings, the update.
             Act::Source
             | Act::SourceRelease
             | Act::Repository
             | Act::Download
             | Act::Page
             | Act::UpdateNow
+            | Act::BetaSwitch
             | Act::Check => Ok(()),
             Act::License(item) => crate::ancillary_io::dispatch(move || {
                 license_file(item).and_then(|p| xirius_session::os::open(&p.display().to_string()))

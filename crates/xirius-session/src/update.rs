@@ -524,6 +524,11 @@ pub fn is_newer(candidate: &str, current: &str) -> bool {
     }
 }
 
+/// Is `version` a pre-release (`1.1.0-beta.2`), offered only to those who take the betas?
+pub fn is_prerelease(version: &str) -> bool {
+    parse_version(version).is_some_and(|v| !v.pre.is_empty())
+}
+
 fn pre_is_newer(a: &[String], b: &[String]) -> bool {
     for (x, y) in a.iter().zip(b) {
         if x == y {

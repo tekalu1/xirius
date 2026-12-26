@@ -60,6 +60,8 @@ pub const SHOTS: &[Shot] = shots![
     "5-33-host-on" => 24,
     "5-34-host-back" => 25,
     "6-35-ver-this" => 26,
+    "6-35-ver-this-beta" => 50,
+    "6-35-ver-this-beta-set" => 51,
     "6-36-ver-far" => 27,
     "6-37-ver-cannot" => 48,
     "6-37-ver-checking" => 43,
@@ -806,6 +808,20 @@ fn play(s: &mut Studio, g: &Geometry, n: u8) {
                 local: version("1.2.0"),
             }),
         ),
+        // The studio PC runs a newer beta and this PC does not take them (ARC-066): what
+        // 「この PC を更新…」 opens once asked, and the settings it leads to.
+        50 | 51 => {
+            let state = LinkState::Version {
+                host: version("1.2.0-beta.1"),
+                local: version(xirius_session::update::CURRENT),
+            };
+            chosen(s, g, Some(state));
+            s.update.check = crate::about::CheckState::Latest;
+            s.remote_update_here(g, Part::UpdateHere);
+            if n == 51 {
+                s.about_action(crate::about::Act::BetaSwitch);
+            }
+        }
         // The studio PC's is older and can be updated from here (ARC-066): the offer, its
         // steps as the card follows them, one that did not take, one that did not come back,
         // and the studio PC busy with a recording.
