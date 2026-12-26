@@ -60,7 +60,8 @@ impl Studio {
     /// the history cursor (undo, redo, a jump, a version restored), since an
     /// older state's arms come back with it.
     pub(crate) fn follow_selection(&mut self) {
-        if self.transport.recording {
+        // A host's song arms its tracks there: the follow would change the copy only.
+        if self.transport.recording || self.song.shadow().is_some() {
             return;
         }
         let follow = self

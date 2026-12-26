@@ -86,3 +86,30 @@ fn filled_arguments_make_the_same_edit_whatever_the_settings_and_selection() {
     );
     assert_eq!(filled["overlap"], json!("trim"));
 }
+
+/// Operating Xirius from another device is turned on only by writing it into the settings file
+/// (ARC-063): the file's value is read and written back, and the settings screen, which shows
+/// every preference of `PREFS`, does not show it.
+#[test]
+fn remote_control_is_turned_on_only_in_the_settings_file() {
+    use xirius_prefs::prefs::{HIDDEN, PREFS, Prefs};
+    let off = Prefs::default();
+    assert!(!off.bool("remote.preview"), "off unless written");
+    let mut problems = Vec::new();
+    let file = "[remote]\npreview = true\n".parse().unwrap();
+    let on = Prefs::from_toml(&file, &mut problems);
+    assert!(problems.is_empty(), "{problems:?}");
+    assert!(on.bool("remote.preview"));
+    let again = Prefs::from_toml(&on.to_toml().parse().unwrap(), &mut problems);
+    assert!(
+        again.bool("remote.preview"),
+        "kept when the settings are saved"
+    );
+    for hidden in HIDDEN {
+        assert!(
+            PREFS.iter().all(|p| p.key != hidden.key),
+            "{} is shown",
+            hidden.key
+        );
+    }
+}

@@ -220,6 +220,16 @@ impl Studio {
     }
 
     pub(crate) fn input_blocked(&self) -> bool {
+        self.work_holds_input()
+            // Another device operates this one (ARC-063): its edits come in, this screen's do not.
+            || self.remote.operated()
+            // A song of the PC this one operates is on its way (UI-391).
+            || self.remote_opening_holds()
+    }
+
+    /// Whether this PC's own work on the song holds the input (opening, saving, preparing):
+    /// the top bar says 「保存中」 meanwhile. Another PC operating this one is not such work.
+    pub(crate) fn work_holds_input(&self) -> bool {
         self.opening.is_some()
             || self.transport.finishing_take
             || self.saving.is_some()
@@ -242,6 +252,9 @@ impl Studio {
         self.request_open(Request::File(request, path.to_path_buf()))
     }
     pub(crate) fn request_open(&mut self, request: Request) -> bool {
+        if self.far_refuses("この PC の曲は開けません") {
+            return false;
+        }
         if self.sound_preparing() || self.unsaved.is_some() {
             return false;
         }
@@ -382,7 +395,8 @@ impl Studio {
     }
     pub(crate) fn opening_key(&mut self, key: &str) -> bool {
         let Some(open) = &mut self.opening else {
-            return false;
+            // A song of the PC this one operates: the host takes no 中止, the keys wait.
+            return self.remote_opening_holds();
         };
         if open.confirm_close {
             match key {
@@ -482,7 +496,7 @@ impl Studio {
 
     pub(crate) fn opening_press(&mut self, g: &Geometry, x: f32, y: f32) -> bool {
         let Some(open) = &self.opening else {
-            return false;
+            return self.remote_opening_holds();
         };
         if open.confirm_close {
             let (back, close) = crate::opening_view::close_buttons(g);

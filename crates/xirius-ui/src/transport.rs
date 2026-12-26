@@ -207,6 +207,11 @@ pub struct Transport {
     pub(crate) fail_start: Option<String>,
     /// What the screen reads of the player, as of the last [`Transport::poll`].
     readings: Readings,
+    /// Where the next player hands its heard audio, while another device operates this one
+    /// (ARC-063).
+    heard: Option<crate::remote::host::TapSlot>,
+    /// The host's player, while this device operates another (ARC-064): the buttons go there.
+    pub(crate) far: Option<Box<crate::remote::far::FarPlayer>>,
 }
 
 /// What the screen reads of the player every frame, as one copy. [`Transport::poll`] takes it
@@ -281,6 +286,8 @@ impl Transport {
             #[cfg(test)]
             fail_start: None,
             readings: Readings::default(),
+            heard: None,
+            far: None,
         }
     }
 
@@ -307,6 +314,21 @@ impl Transport {
         if crate::audition::is_playing() {
             crate::audition::invalidate();
         }
+    }
+
+    /// Sends the sound to `mode` from the next player on, its heard audio to `heard`; returns
+    /// the mode it went to before (ARC-063).
+    pub(crate) fn switch_output(
+        &mut self,
+        mode: OutputMode,
+        heard: Option<crate::remote::host::TapSlot>,
+    ) -> OutputMode {
+        let old = std::mem::replace(&mut self.mode, mode);
+        self.heard = heard;
+        self.cancel_pending_start();
+        self.forget_player();
+        self.playing = false;
+        old
     }
 
     fn forget_player(&mut self) {
@@ -620,6 +642,10 @@ impl Transport {
 
     /// Starts the player for `p` if there is none (or the song moved).
     fn ensure(&mut self, p: &Project, dir: Option<PathBuf>) -> Result<&mut Player, String> {
+        // A host's song sounds there: no player of its plug-ins here.
+        if self.far.is_some() {
+            return Err("ほかの PC の曲は、その PC で鳴らします".into());
+        }
         if self.prepared_start.is_some() {
             return Err(PREPARING.into());
         }
@@ -689,6 +715,8 @@ impl Transport {
             if self.mode == OutputMode::Device {
                 host.set_midi_out(Some(xirius_session::midi_out::system_maker()));
             }
+            let mut audio = audio;
+            crate::remote::host::hand_tap(&self.heard, &mut audio);
             let opened = match Output::open(self.mode, audio, &self.io_prefs, &self.drivers) {
                 Ok(o) => o,
                 Err(e) => {
@@ -855,6 +883,11 @@ impl Transport {
 
     /// Plays from `at`.
     pub fn play(&mut self, p: &Project, dir: Option<PathBuf>, at: Tick) -> Result<(), String> {
+        if let Some(far) = &mut self.far {
+            far.press(xirius_remote::proto::Play::Play { at });
+            self.playing = true;
+            return Ok(());
+        }
         if crate::audition::is_playing() {
             self.stop_preview();
         }
@@ -948,6 +981,11 @@ impl Transport {
 
     /// Stops where it is.
     pub fn pause(&mut self) {
+        if let Some(far) = &mut self.far {
+            far.press(xirius_remote::proto::Play::Pause);
+            self.playing = false;
+            return;
+        }
         self.cancel_pending_start();
         self.playing = false;
         self.recording = false;
@@ -967,6 +1005,10 @@ impl Transport {
     /// Moves the position, playing or not.
     pub fn seek(&mut self, at: Tick) {
         self.parked = at;
+        if let Some(far) = &mut self.far {
+            far.press(xirius_remote::proto::Play::Seek { at });
+            return;
+        }
         let Some(pl) = &mut self.player else { return };
         let host = &mut pl.host;
         let frame = host.tempo_map().frame_at(at, f64::from(host.rate()));
@@ -978,6 +1020,10 @@ impl Transport {
     /// Turns the metronome on and off; a running player hears it at once.
     pub fn set_metronome(&mut self, p: &Project, on: bool) {
         self.metronome = on;
+        if let Some(far) = &mut self.far {
+            far.press(xirius_remote::proto::Play::Metronome { on });
+            return;
+        }
         if let Some(pl) = &mut self.player {
             send_click(&mut pl.host, p, on);
         }
@@ -1180,6 +1226,10 @@ impl Transport {
 
     pub fn set_looping(&mut self, p: &Project, on: bool) {
         self.looping = on;
+        if let Some(far) = &mut self.far {
+            far.press(xirius_remote::proto::Play::Loop { on });
+            return;
+        }
         if let Some(pl) = &mut self.player {
             pl.host.set_looping(p, on);
         }
@@ -1189,6 +1239,10 @@ impl Transport {
     /// a new mix when the routing changed). A song from another folder
     /// stops the player; the next play starts a new one.
     pub fn sync(&mut self, p: &Project, dir: Option<PathBuf>) {
+        if let Some(far) = &mut self.far {
+            far.hear(p);
+            return;
+        }
         if self.player.as_ref().is_some_and(|pl| pl.dir != dir) {
             self.reset();
             return;
@@ -1740,6 +1794,9 @@ impl Studio {
         if self.sound_preparing() || self.unsaved.is_some() {
             return false;
         }
+        if self.far_refuses("録音はできません") {
+            return false;
+        }
         self.stop_export_preview();
         if self.transport.take.is_some() {
             self.finish_take();
@@ -2114,10 +2171,12 @@ impl Studio {
     /// for the next frame.
     pub fn tick(&mut self) -> bool {
         let Some(moving) = self.advance() else {
+            self.remote_step(Instant::now(), true);
             return true;
         };
+        let remote = self.remote_step(Instant::now(), true);
         let shown = self.tick_view();
-        moving || shown
+        moving || shown || remote
     }
 
     /// Moves the song on: what was read from disk, the song opening and saving, the player's
@@ -2165,6 +2224,7 @@ impl Studio {
         self.auto_settle();
         self.sync_param_steps();
         let levels = self.transport.take_levels();
+        let levels = self.remote_levels(levels);
         let meters = self.mixer.meters.feed(&levels);
         let inputs = self.watch_inputs();
         let scan = self.poll_plugin_scan();

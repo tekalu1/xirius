@@ -362,3 +362,130 @@ fn the_copy_follows_an_undo_and_hands_out_the_same_ids() {
     );
     let _ = a;
 }
+
+#[test]
+fn a_song_shows_before_its_long_texts_and_is_whole_once_they_arrive() {
+    let (s, ..) = song();
+    let p = s.project_arc();
+    let mut whole = SongDelta::between(&Project::new(""), &p).unwrap();
+    let texts = std::mem::take(&mut whole.blobs);
+    assert_eq!(texts.len(), 1, "the plug-in's state is the long text");
+    // Without its texts the song cannot be made whole, but it can be shown.
+    assert!(whole.apply(&Project::new("")).is_err());
+    let shown = whole.apply_waiting(&Project::new(""), |_| None).unwrap();
+    let waits = xirius_core::delta::waiting_in(&shown).unwrap();
+    assert_eq!(waits, texts.keys().cloned().collect());
+    assert_eq!(shown.tracks.len(), p.tracks.len());
+    // A text that is not the one named is not taken.
+    let wrong = xirius_core::delta::fill_waiting(&shown, |_| Some("x".into())).unwrap();
+    assert_eq!(xirius_core::delta::waiting_in(&wrong).unwrap(), waits);
+    let filled = xirius_core::delta::fill_waiting(&shown, |h| texts.get(h).cloned()).unwrap();
+    assert!(xirius_core::delta::waiting_in(&filled).unwrap().is_empty());
+    assert_eq!(filled.content_hash(), p.content_hash());
+}
+
+/// The song a drag on another PC sounds: `song` with what `edit` makes of a copy.
+fn dragged(song: &Session, edit: impl FnOnce(&mut Session)) -> Project {
+    let mut copy = Session::from_project(song.project().clone());
+    edit(&mut copy);
+    copy.project().clone()
+}
+
+#[test]
+fn a_drag_within_the_song_sounds() {
+    use xirius_core::commands::remote::within_song;
+    let (s, a, _, eq) = song();
+    let heard = dragged(&s, |c| {
+        run(c, "track.volume.set", json!({"ids": [a], "db": -6.0}));
+        run(c, "plugin.bypass", json!({"ids": [eq]}));
+    });
+    assert!(within_song(s.project(), &heard));
+}
+
+#[test]
+fn a_drag_naming_a_file_the_song_does_not_is_not_sounded() {
+    use xirius_core::commands::remote::within_song;
+    let (s, _, _, _) = song();
+    let b = s
+        .project()
+        .tracks
+        .values()
+        .find(|t| t.name == "B")
+        .unwrap()
+        .id
+        .to_string();
+    let heard = dragged(&s, |c| {
+        run(
+            c,
+            "clip.add.audio",
+            json!({"track": b, "at": 0, "length": 960, "file": "Media/Audio/elsewhere.wav"}),
+        );
+    });
+    assert!(!within_song(s.project(), &heard));
+    let mut moved = s.project().clone();
+    moved.media.folder = "../Other".into();
+    assert!(!within_song(s.project(), &moved), "another media folder");
+}
+
+/// The track `B` of `song`, to change.
+fn on_b(song: &mut Project) -> &mut xirius_core::model::Track {
+    let id = song.tracks.values().find(|t| t.name == "B").unwrap().id;
+    Arc::make_mut(song.tracks.get_mut(&id).unwrap())
+}
+
+#[test]
+fn a_drag_naming_a_plug_in_the_song_does_not_is_not_sounded() {
+    use xirius_core::commands::remote::within_song;
+    let (s, _, _, _) = song();
+    let base = s.project().clone();
+    let eq = base
+        .tracks
+        .values()
+        .flat_map(|t| &t.inserts)
+        .next()
+        .unwrap()
+        .clone();
+    for change in [
+        |x: &mut xirius_core::model::Plugin| x.format = "vst3".into(),
+        |x: &mut xirius_core::model::Plugin| x.uid = "another".into(),
+        |x: &mut xirius_core::model::Plugin| x.name = "Another".into(),
+        |x: &mut xirius_core::model::Plugin| x.state = Some("not this song's".into()),
+    ] {
+        let mut heard = base.clone();
+        let mut x = eq.clone();
+        change(&mut x);
+        on_b(&mut heard).inserts[0] = x.clone();
+        assert!(!within_song(s.project(), &heard), "{x:?}");
+    }
+    // A second of the same plug-in, with the state the song has, is the song's own.
+    let mut twice = base.clone();
+    let mut copy = eq.clone();
+    copy.id = xirius_core::id::PluginId(999_999);
+    on_b(&mut twice).inserts.push(copy);
+    assert!(within_song(s.project(), &twice));
+}
+
+#[test]
+fn a_drag_naming_a_network_path_is_not_sounded() {
+    use xirius_core::commands::remote::within_song;
+    let (s, _, _, _) = song();
+    let b = s
+        .project()
+        .tracks
+        .values()
+        .find(|t| t.name == "B")
+        .unwrap()
+        .id
+        .to_string();
+    let heard = dragged(&s, |c| {
+        run(
+            c,
+            "clip.add.audio",
+            json!({"track": b, "at": 0, "length": 960, "file": r"\server\share\take.wav"}),
+        );
+    });
+    assert!(!within_song(s.project(), &heard));
+    let mut moved = s.project().clone();
+    moved.media.folder = r"\server\share\Media".into();
+    assert!(!within_song(s.project(), &moved));
+}

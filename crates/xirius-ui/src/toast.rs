@@ -50,6 +50,8 @@ pub enum Answer {
     Reload,
     /// Takes back what came in from another app, as Ctrl+Z (UI-289).
     UndoReload,
+    /// Takes back the leave of a PC that was just allowed to operate this one (UI-391).
+    Revoke(crate::remote::DeviceId),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -254,6 +256,7 @@ impl Studio {
             Answer::Reveal(path) => self.reveal_file(path),
             Answer::Reload => self.other_load(g),
             Answer::UndoReload => self.other_undo(g),
+            Answer::Revoke(id) => self.remote_revoke(id),
         }
     }
 

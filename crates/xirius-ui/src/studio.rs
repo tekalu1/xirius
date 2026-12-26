@@ -167,6 +167,9 @@ pub enum Hit {
     Entrance(crate::start::Part),
     /// A part of the start screen (UI-350).
     Home(crate::home::Spot),
+    /// The mark of the PC operated on the top bar, its menu and the cards of remote control
+    /// (UI-391).
+    Remote(crate::remote::view::bar::Spot),
     /// A switch or field of the record panel (REC-007).
     Rec(crate::rec_panel::RecPart),
     /// A part of the toast at the foot of the lanes.
@@ -761,6 +764,10 @@ pub struct Studio {
     /// Editing the arrangement with the pointer (ARR, AUT, EDT).
     pub arrange: crate::arrange::Arrange,
     pub transport: crate::transport::Transport,
+    /// Operating this device from another, and another from this one (ARC-063, ARC-064).
+    pub remote: crate::remote::Remote,
+    /// What the remote control screens hold (UI-391).
+    pub remote_view: crate::remote::view::View,
     pub mixer: crate::mixer::Mixer,
     /// A copy or a paste of inserts waiting for what their plug-ins hold now (MIX-045).
     pub(crate) inserts_wait: Option<crate::insert_states::Wait>,
@@ -988,6 +995,8 @@ impl Studio {
             over: crate::independent::Over::default(),
             arrange: crate::arrange::Arrange::default(),
             transport: crate::transport::Transport::new(xirius_session::output::OutputMode::None),
+            remote: crate::remote::Remote::default(),
+            remote_view: crate::remote::view::View::default(),
             mixer: crate::mixer::Mixer::default(),
             inserts_wait: None,
             draft_pull: None,
@@ -1318,6 +1327,7 @@ impl Studio {
             Hit::Start(e) => Some(mid(self.entry_rects(g, e).0)),
             Hit::Entrance(part) => self.entrance_rect(g, part).map(mid),
             Hit::Home(spot) => self.home_rect(g, spot).map(mid),
+            Hit::Remote(spot) => self.remote_rect(g, spot).map(mid),
             Hit::Rec(part) => self.rec_center(g, part),
             Hit::AllOff(flag, _) => crate::head_foot::button(g, flag).map(mid),
             Hit::RailSettings => Some(mid(browser::rail_io_button(g.rail))),
@@ -1410,6 +1420,10 @@ impl Studio {
     // ---------------------------------------------------------------- hits
 
     pub fn hit(&self, g: &Geometry, x: f32, y: f32) -> Hit {
+        // Remote control's card covers everything; its menu takes the press (UI-391).
+        if let Some(hit) = self.remote_hit(g, x, y) {
+            return hit;
+        }
         if let Some(p) = &self.popup {
             let l = p.layout(g.size);
             if l.contains(x, y) {
@@ -1932,6 +1946,7 @@ impl Studio {
             Hit::Start(e) => self.start_press(g, e),
             Hit::Entrance(part) => self.entrance_press(g, part),
             Hit::Home(spot) => self.home_press(g, spot),
+            Hit::Remote(spot) => self.remote_bar_press(g, spot),
             Hit::Rec(part) => self.rec_press(g, part),
             Hit::Arm(t) => self.track_toggle("track.arm", t),
             Hit::Monitor(t) => self.track_toggle("track.monitor", t),
@@ -2431,6 +2446,7 @@ impl Studio {
             Some(kind) if crate::pick_list::is(kind) => self.pick_view(kind),
             _ => None,
         };
+        let far = self.far_popup_lists();
         let Some(p) = &mut self.popup else { return };
         if let Some(ctx) = ctx {
             p.ctx = ctx;
@@ -2478,6 +2494,9 @@ impl Studio {
             .and_then(|i| p.versions.get(i))
             .map(|v| v.id.clone());
         p.versions = self.song.versions();
+        if let Some(far) = far {
+            far.fill(p);
+        }
         if let Some(id) = selected_version {
             p.selected = p.versions.iter().position(|v| v.id == id);
         }

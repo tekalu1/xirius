@@ -595,7 +595,7 @@ fn callbacks(s: &mut Studio) {
 
 /// While the person works, a write from outside is refused and starts nothing, and a look is
 /// answered (MCP-009).
-fn held(s: &mut Studio) {
+pub(crate) fn held(s: &mut Studio) {
     let call = request(s, "track.add.audio", json!({}), RunOptions::human());
     let refused = call.join().unwrap().unwrap_err();
     assert_eq!(refused.code, xirius_core::ErrorCode::Conflict);

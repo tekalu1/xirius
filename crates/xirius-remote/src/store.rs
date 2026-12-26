@@ -260,6 +260,13 @@ impl PeerList {
         }
     }
 
+    /// Takes a key off the list. `false` if it was not on it.
+    pub fn remove(&mut self, key: &PublicKey) -> bool {
+        let before = self.peers.len();
+        self.peers.retain(|p| p.key != *key);
+        self.peers.len() != before
+    }
+
     /// Records that a key connected now.
     pub fn touch(&mut self, key: &PublicKey) {
         if let Some(p) = self.peers.iter_mut().find(|p| p.key == *key) {

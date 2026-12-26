@@ -297,6 +297,7 @@ impl Start {
         let catalog_update = retry_catalog.clone();
         let status = progress.clone();
         let config = t.host_config(dir.clone());
+        let heard = t.heard.clone();
         let sample_start = t.sample_start;
         let track_snapshot = p.tracks.iter().map(|(id, t)| (*id, t.clone())).collect();
         let p = p.clone();
@@ -412,6 +413,8 @@ impl Start {
             if stopped.load(Ordering::Acquire) {
                 return Err("中止しました".into());
             }
+            let mut audio = audio;
+            crate::remote::host::hand_tap(&heard, &mut audio);
             let opened = Output::open(mode, audio, &prefs, &drivers)?;
             let out = opened.output.ok_or("オーディオ出力がありません")?;
             if metronome {

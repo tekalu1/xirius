@@ -10,9 +10,12 @@ use std::io::{self, Read, Write};
 
 use xirius_vst3::{Caption, PluginState};
 
+mod params;
+pub use params::{MAX_ASKS, MAX_TEXT, ParamAnswer, ParamAsk, ParamShape};
+
 /// The version of these messages and of the shared memory's layout together. Bump it with
 /// any change to either.
-pub const PROTOCOL: u32 = 19;
+pub const PROTOCOL: u32 = 20;
 /// Starts the encoded [`FromHost::Hello`], so a stray first message is not taken for one.
 const HELLO_MAGIC: u32 = u32::from_le_bytes(*b"XPHH");
 
@@ -73,6 +76,13 @@ pub enum ToHost {
     CaptureState {
         slot: u32,
         request: u64,
+    },
+    /// Read the plugin's parameters for a list of its knobs (PLG-080). Answered with
+    /// [`FromHost::ParamsRead`] of the same `request`.
+    ReadParams {
+        slot: u32,
+        request: u64,
+        asks: Vec<ParamAsk>,
     },
     /// Move a parameter the way the editor does (begin, perform each value, end). For tests.
     SimulateEdit {
@@ -173,6 +183,12 @@ pub enum FromHost {
         request: u64,
         result: Result<PluginState, String>,
         values: Vec<(u32, String, f64)>,
+    },
+    /// The answers to one [`ToHost::ReadParams`], in its order.
+    ParamsRead {
+        slot: u32,
+        request: u64,
+        result: Result<Vec<ParamAnswer>, String>,
     },
     /// The plugin asked for its latency to be read again (`kLatencyChanged`, ENG-011).
     Latency {
@@ -484,6 +500,14 @@ impl ToHost {
             ToHost::CaptureState { slot, request } => {
                 o.u8(9).u32(*slot).u64(*request);
             }
+            ToHost::ReadParams {
+                slot,
+                request,
+                asks,
+            } => {
+                o.u8(14).u32(*slot).u64(*request);
+                params::put_asks(&mut o, asks);
+            }
         }
         o.0
     }
@@ -626,6 +650,11 @@ impl ToHost {
             9 => ToHost::CaptureState {
                 slot: i.u32()?,
                 request: i.u64()?,
+            },
+            14 => ToHost::ReadParams {
+                slot: i.u32()?,
+                request: i.u64()?,
+                asks: params::read_asks(&mut i)?,
             },
             _ => return Err(bad("message to the host")),
         })
@@ -778,6 +807,14 @@ impl FromHost {
             FromHost::Closed { slot } => {
                 o.u8(8).u32(*slot);
             }
+            FromHost::ParamsRead {
+                slot,
+                request,
+                result,
+            } => {
+                o.u8(15).u32(*slot).u64(*request);
+                params::put_answers(&mut o, result);
+            }
         }
         o.0
     }
@@ -889,6 +926,11 @@ impl FromHost {
                     Ok(i.state()?)
                 },
                 values: i.list(|i| Ok((i.u32()?, i.str()?, i.f64()?)))?,
+            },
+            15 => FromHost::ParamsRead {
+                slot: i.u32()?,
+                request: i.u64()?,
+                result: params::read_answers(&mut i)?,
             },
             _ => return Err(bad("message from the host")),
         })

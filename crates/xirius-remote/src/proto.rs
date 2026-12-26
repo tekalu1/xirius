@@ -1,0 +1,352 @@
+//! What two linked devices say once a session is open (ARC-063, ARC-064): the same types on
+//! both sides, for each of the four streams.
+//!
+//! - The operation stream (ordered, nothing lost): [`ToHost`] one way, [`ToNear`] the other.
+//! - The latest-only stream: [`Heard`], the song as a drag sounds it; only the newest counts.
+//! - The bulk streams: [`Bulk`], one per message: a whole song, the long texts it left out,
+//!   a clip's peaks.
+//! - The datagrams: [`Datagram`], the host's sound (with its position) and its meters.
+//!
+//! The near side keeps the song as the host last confirmed it and the edits not answered
+//! yet. Each edit carries its number and how many of the host's own changes the near side had
+//! seen; the host runs it only when that is still the count, and otherwise answers
+//! [`ToNear::Retry`], the near side having its own changes on the way to it.
+//!
+//! A message that does not parse, is too large or is not one of these closes the session:
+//! [`decode`] returns an error and never panics.
+
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::{Map, Value};
+use xirius_core::{
+    delta::SongDelta,
+    error::{CmdError, CmdResult},
+    model::Project,
+    time::Tick,
+};
+
+/// The near side's edit number.
+pub type Seq = u64;
+
+/// How often the near side says it is there when it says nothing else.
+pub const HERE_EVERY: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// How long the host waits without a word before it takes the song back.
+pub const GONE_AFTER: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Near to host, on the operation stream.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "t", rename_all = "snake_case")]
+pub enum ToHost {
+    /// Runs a command: its arguments as the near side filled them, so the host fills nothing.
+    /// `seen` counts the host's own changes the near side had taken when it sent this.
+    Run {
+        seq: Seq,
+        seen: u64,
+        name: String,
+        args: Map<String, Value>,
+    },
+    /// A transport button.
+    Play(Play),
+    /// The host's recent songs, answered with [`ToNear::Songs`].
+    Songs,
+    /// Opens the song numbered so in the last [`ToNear::Songs`]; the song open there already
+    /// is used as it is. Until this, [`ToHost::New`] or [`ToHost::Resend`], the host's song
+    /// and sound stay the host's: a link only lists the songs.
+    Open { number: u32 },
+    /// Opens a new song.
+    New,
+    /// Answers [`ToNear::Question`].
+    Answer { choice: Answer },
+    /// A clip's peaks, by its id: answered on a bulk stream.
+    Peaks { clip: String },
+    /// The near side's fingerprint of the confirmed song, after a quiet second: the host sends
+    /// the whole song when its own differs.
+    Check { seen: u64, hash: String },
+    /// The near side lost its copy (it reconnected): the whole song, please, the one open
+    /// there now.
+    Resend,
+    /// Nothing else to say: the near side is still there. Sent every [`HERE_EVERY`] that
+    /// nothing else is; the host gives the song back after [`GONE_AFTER`] without a word.
+    Here,
+    /// What the screen shows of the host beyond the song ([`crate::more`]).
+    More(crate::more::Ask),
+}
+
+/// A transport button, as the near side's screen pressed it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "do", rename_all = "snake_case")]
+pub enum Play {
+    Play { at: Tick },
+    Pause,
+    Seek { at: Tick },
+    Loop { on: bool },
+    Metronome { on: bool },
+}
+
+/// The answer to 「変更を保存しますか」.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Answer {
+    Cancel,
+    Discard,
+    Save,
+}
+
+/// What the near side shows of the host's history.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Head {
+    /// The history's position.
+    pub cursor: u64,
+    pub can_undo: bool,
+    pub can_redo: bool,
+    /// The name of the step at the cursor.
+    pub label: Option<String>,
+    pub unsaved: bool,
+    /// The song's name.
+    pub name: String,
+    /// What the host's top bar says of saving it, for the near side to say the same.
+    pub mark: SaveState,
+}
+
+/// What the host's top bar says of saving the song.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SaveState {
+    /// Nothing: a new song with nothing in it.
+    #[default]
+    Hidden,
+    Unsaved,
+    /// Just saved.
+    Saving,
+    Saved,
+    /// Keeping or saving it failed there.
+    Failed,
+}
+
+/// The transport, as the near side shows it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Playing {
+    pub playing: bool,
+    pub looping: bool,
+    pub metronome: bool,
+    /// Where it plays, when no sound says so: told when it changes and every half second.
+    pub at: Tick,
+    /// The tracks that make no sound, and why.
+    pub unavailable: Vec<(String, String)>,
+    /// Why play could not start, once.
+    pub refused: Option<String>,
+}
+
+/// Host to near, on the operation stream.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "t", rename_all = "snake_case")]
+pub enum ToNear {
+    /// The edit `seq` ran: how the song changed, and the history after. An error made no change.
+    Done {
+        seq: Seq,
+        result: Result<Value, CmdError>,
+        delta: SongDelta,
+        head: Head,
+    },
+    /// The edit `seq` was not run: the host's song changed by itself first. The near side
+    /// takes the changes sent before this and sends it again.
+    Retry { seq: Seq },
+    /// The host's own change (a plugin's state, a finished job): `seen` is its count.
+    Changed {
+        seen: u64,
+        delta: SongDelta,
+        head: Head,
+    },
+    /// The history or the saving changed without the song (a save that ended).
+    Head(Head),
+    /// The transport changed.
+    Playing(Playing),
+    /// The recent songs: names, times and numbers, never their paths.
+    Songs { songs: Vec<SongEntry> },
+    /// Opening a song: how far it has come.
+    Opening { stage: Stage },
+    /// The host's song has unsaved changes and would be replaced.
+    Question { name: String, new_song: bool },
+    /// Something the near side asked for could not be done: why, without the host's paths.
+    Refused { reason: String },
+    /// The whole song `serial` goes on a bulk stream now: what follows on this stream is
+    /// taken after it, whichever arrives first.
+    Whole { serial: u64 },
+    /// What the screen shows of the host beyond the song ([`crate::more`]).
+    More(crate::more::Told),
+}
+
+/// A song of the host's recent list.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SongEntry {
+    pub number: u32,
+    pub name: String,
+    /// When it was last saved, in seconds since the Unix epoch.
+    pub saved: u64,
+}
+
+/// How far opening a song has come on the host.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "at", rename_all = "snake_case")]
+pub enum Stage {
+    /// The host opens it.
+    Opening,
+    /// It is open; its body is on the way (`bytes` of it).
+    Sending { bytes: u64 },
+    /// The body arrived; the long texts follow, `bytes` of them.
+    Extras { bytes: u64 },
+    /// Everything arrived.
+    Done,
+    /// It did not open.
+    Failed,
+}
+
+/// One message on a bulk stream.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "t", rename_all = "snake_case")]
+pub enum Bulk {
+    /// The whole song: the change from an empty song, its long texts left out and named in
+    /// `later`. `seen` is the count of the host's own changes it includes.
+    Song {
+        serial: u64,
+        seen: u64,
+        song: SongDelta,
+        later: Vec<String>,
+        head: Head,
+    },
+    /// Long texts the song named and left out, by their hash.
+    Texts { texts: Vec<(String, String)> },
+    /// A clip's peaks, as the near side's peak store keeps them.
+    Peaks { clip: String, peaks: Vec<u8> },
+}
+
+/// The drag's sound: the song as a drag sounds it, as a change from the confirmed song the
+/// near side had seen `seen` of the host's changes in. Only the newest is sent.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Heard {
+    pub seen: u64,
+    pub delta: SongDelta,
+}
+
+/// The first byte of a datagram says what it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Datagram {
+    /// The rest is an audio packet (`remote_audio::Packet`).
+    Sound = 1,
+    /// The rest is the meters ([`crate::more::Meters`]).
+    Meters = 2,
+}
+
+impl Datagram {
+    pub fn of(first: u8) -> Option<Datagram> {
+        match first {
+            1 => Some(Datagram::Sound),
+            2 => Some(Datagram::Meters),
+            _ => None,
+        }
+    }
+}
+
+/// A whole song as [`Bulk::Song`] carries it: the change from an empty song.
+pub fn whole(song: &Project) -> CmdResult<SongDelta> {
+    SongDelta::between(&Project::new(""), song)
+}
+
+/// The song [`whole`] was taken from, `known` giving the long texts it left out.
+pub fn from_whole(song: &SongDelta, known: impl Fn(&str) -> Option<String>) -> CmdResult<Project> {
+    song.apply_with(&Project::new(""), known)
+}
+
+/// Why a message was not taken: the session closes.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Malformed;
+
+impl std::fmt::Display for Malformed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("相手から読めないメッセージが届きました")
+    }
+}
+
+impl std::error::Error for Malformed {}
+
+/// A message's body, as the frames carry it.
+pub fn encode<T: Serialize>(message: &T) -> Vec<u8> {
+    // The types here serialize without failing: maps with string keys, no floats as keys.
+    serde_json::to_vec(message).unwrap_or_default()
+}
+
+/// A message from its body; anything else (broken, unknown, too deep) is [`Malformed`].
+pub fn decode<T: DeserializeOwned>(body: &[u8]) -> Result<T, Malformed> {
+    serde_json::from_slice(body).map_err(|_| Malformed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_message_comes_back_as_it_went() {
+        let asks = [
+            ToHost::Run {
+                seq: 3,
+                seen: 1,
+                name: "track.add.audio".into(),
+                args: serde_json::json!({"name": "a"})
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+            },
+            ToHost::Play(Play::Seek { at: 960 }),
+            ToHost::Open { number: 2 },
+            ToHost::Answer {
+                choice: Answer::Discard,
+            },
+            ToHost::Check {
+                seen: 4,
+                hash: "00ff".into(),
+            },
+            ToHost::More(crate::more::Ask::Plugins),
+            ToHost::More(crate::more::Ask::Peaks {
+                clips: vec!["clp7".into()],
+            }),
+        ];
+        for a in asks {
+            assert_eq!(decode::<ToHost>(&encode(&a)).unwrap(), a);
+        }
+        let told = ToNear::Done {
+            seq: 3,
+            result: Err(CmdError::invalid("x")),
+            delta: SongDelta::default(),
+            head: Head::default(),
+        };
+        assert_eq!(decode::<ToNear>(&encode(&told)).unwrap(), told);
+        let more = ToNear::More(crate::more::Told::Answer {
+            id: 2,
+            result: Ok(serde_json::json!({"rows": []})),
+        });
+        assert_eq!(decode::<ToNear>(&encode(&more)).unwrap(), more);
+        assert_eq!(
+            decode::<ToHost>(br#"{"t":"more","m":"format_disk"}"#),
+            Err(Malformed)
+        );
+    }
+
+    #[test]
+    fn what_is_not_a_message_is_refused_without_a_panic() {
+        for body in [
+            &b""[..],
+            b"{",
+            b"null",
+            b"{\"t\":\"format_disk\"}",
+            b"{\"t\":\"run\",\"seq\":-1}",
+            &[0xff; 64],
+            "[".repeat(100_000).as_bytes(),
+        ] {
+            assert_eq!(decode::<ToHost>(body), Err(Malformed));
+            assert_eq!(decode::<ToNear>(body), Err(Malformed));
+            assert_eq!(decode::<Bulk>(body), Err(Malformed));
+        }
+        assert_eq!(Datagram::of(0), None);
+        assert_eq!(Datagram::of(9), None);
+    }
+}

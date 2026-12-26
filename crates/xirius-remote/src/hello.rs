@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 /// The version of what this crate sends on the link. Raised when the frames or the
 /// [`Hello`] exchange change.
-pub const PROTOCOL_VERSION: u32 = 1;
+pub const PROTOCOL_VERSION: u32 = 2;
 
 /// The versions a device runs.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

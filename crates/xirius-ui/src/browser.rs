@@ -350,6 +350,9 @@ fn group_name(item: &LibItem, view: View) -> &'static str {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Browser {
     pub track_library: Option<Vec<xirius_core::track_browser::Entry>>,
+    /// Is the song the far PC's (UI-391)? Its plugins are the host's and this PC's files
+    /// cannot go there.
+    pub(crate) far: bool,
     pub track_kind: bool,
     /// Is the panel next to the rail shown?
     pub open: bool,
@@ -694,6 +697,7 @@ impl Browser {
     pub fn new() -> Browser {
         Browser {
             track_library: None,
+            far: false,
             track_kind: false,
             open: true,
             tab: RailTab::Instruments,

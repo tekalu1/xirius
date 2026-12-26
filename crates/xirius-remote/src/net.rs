@@ -48,6 +48,9 @@ pub enum CloseCode {
     Protocol = 7,
     /// The host stopped accepting remote links.
     NotAccepting = 8,
+    /// The host took its song back (「ここで操作する」): the operating device does not
+    /// connect again until it is asked to.
+    TakenBack = 9,
 }
 
 impl CloseCode {
@@ -66,6 +69,7 @@ impl CloseCode {
             6 => CloseCode::Replaced,
             7 => CloseCode::Protocol,
             8 => CloseCode::NotAccepting,
+            9 => CloseCode::TakenBack,
             _ => return None,
         })
     }
@@ -345,6 +349,7 @@ mod tests {
             CloseCode::Replaced,
             CloseCode::Protocol,
             CloseCode::NotAccepting,
+            CloseCode::TakenBack,
         ] {
             assert_eq!(CloseCode::from_code(code.var()), Some(code));
         }

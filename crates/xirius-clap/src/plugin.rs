@@ -414,6 +414,20 @@ impl Plugin {
         .flatten()
     }
 
+    /// The normalized value the plugin reads in `text` (PLG-080); `None` when it cannot.
+    pub fn param_from_text(&self, id: u32, text: &str) -> Option<f64> {
+        let info = self.param_info(id)?.clone();
+        let text = std::ffi::CString::new(text).ok()?;
+        let plain = self
+            .call(move |m| {
+                let params = m.params?;
+                params.text_to_value(&m.instance.plugin_handle(), ClapId::new(id), &text)
+            })
+            .ok()
+            .flatten()?;
+        plain.is_finite().then(|| info.normalize(plain))
+    }
+
     /// Sets a parameter (normalized). While active it reaches the processor at its next
     /// block, else the plugin gets it through `flush` now.
     pub fn set_param(&self, id: u32, normalized: f64) -> bool {

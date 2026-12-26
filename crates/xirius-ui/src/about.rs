@@ -891,7 +891,7 @@ fn notice_lines(
 }
 
 /// A size in the units a person reads (`12.3 MB`).
-fn size_text(bytes: u64) -> String {
+pub(crate) fn size_text(bytes: u64) -> String {
     const K: f64 = 1024.0;
     let b = bytes as f64;
     if b >= K * K {
@@ -2027,6 +2027,7 @@ impl Studio {
         if let Err(e) = self.finish_window_io() {
             crate::ancillary_io::log!("注意: {e}");
         }
+        self.remote_window_closed();
         AfterClose {
             recent_since,
             launched: self.update.launched.clone(),

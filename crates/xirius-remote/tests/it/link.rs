@@ -188,12 +188,13 @@ async fn a_device_pairs_and_uses_every_kind_of_flow() {
             .unwrap();
     }
 
-    // A large item on a stream of its own; `accept` returns before it is read.
+    // A large item on a stream of its own, its tag ahead of it; `accept` returns before it is
+    // read, and the reader is told how much of it has arrived as it does.
     let state = vec![7u8; 3 * 1024 * 1024];
     let sender = on_host.link().clone();
     let sent = {
         let state = state.clone();
-        tokio::spawn(async move { sender.send_bulk(&state).await })
+        tokio::spawn(async move { sender.send_bulk(42, &state).await })
     };
     match timeout(WAIT, on_guest.link().accept())
         .await
@@ -201,8 +202,18 @@ async fn a_device_pairs_and_uses_every_kind_of_flow() {
         .unwrap()
     {
         Inbound::Bulk(item) => {
-            let body = tokio::spawn(item.read()).await.unwrap().unwrap();
-            assert_eq!(body, state);
+            assert_eq!(item.tag(), 42);
+            let (body, seen) = tokio::spawn(async move {
+                let mut seen: Vec<(usize, usize)> = Vec::new();
+                let body = item.read(|got, of| seen.push((got, of))).await;
+                (body, seen)
+            })
+            .await
+            .unwrap();
+            assert_eq!(body.unwrap(), state);
+            let (got, of) = *seen.last().expect("told as it arrived");
+            assert_eq!(got, of);
+            assert!(seen.windows(2).all(|w| w[0].0 < w[1].0 && w[0].1 == of));
         }
         Inbound::Latest(_) => panic!("expected a large item"),
     }
@@ -338,7 +349,7 @@ async fn a_pairing_that_could_not_be_saved_registers_nothing() {
     let code = host.host().open_pairing().unwrap();
     assert!(matches!(
         guest.guest().pair(&code).await,
-        Err(PairError::Refused)
+        Err(PairError::NotSaved)
     ));
     assert!(host.host().allowed().peers().is_empty());
     assert!(guest.guest().hosts().peers().is_empty());
@@ -367,7 +378,7 @@ async fn an_unknown_key_is_closed_before_any_stream() {
     let made_up = PairCode::parse(&made_up_code(&host)).unwrap();
     assert!(matches!(
         stranger.guest().pair(&made_up).await,
-        Err(PairError::Refused)
+        Err(PairError::Used)
     ));
 
     let counts = host.host().counts();
@@ -396,7 +407,7 @@ async fn an_expired_code_and_a_used_code_are_closed_before_any_stream() {
     tokio::time::sleep(Duration::from_millis(600)).await;
     assert!(matches!(
         guest.guest().pair(&expired).await,
-        Err(PairError::Refused)
+        Err(PairError::Expired)
     ));
     assert_eq!(host.host().counts().streams, 0);
 
@@ -411,11 +422,11 @@ async fn an_expired_code_and_a_used_code_are_closed_before_any_stream() {
     assert_eq!(streams, 1);
     assert!(matches!(
         other.guest().pair(&code).await,
-        Err(PairError::Refused)
+        Err(PairError::Used)
     ));
     assert!(matches!(
         guest.guest().pair(&code).await,
-        Err(PairError::Refused)
+        Err(PairError::Used)
     ));
     assert_eq!(host.host().counts().streams, streams);
     assert!(host.host().allowed().get(&other.id()).is_none());
@@ -425,7 +436,7 @@ async fn an_expired_code_and_a_used_code_are_closed_before_any_stream() {
     host.host().close_pairing();
     assert!(matches!(
         other.guest().pair(&closed).await,
-        Err(PairError::Refused)
+        Err(PairError::Used)
     ));
     assert_eq!(host.host().counts().streams, streams);
     host.close().await;
@@ -444,12 +455,12 @@ async fn five_wrong_secrets_close_the_code() {
     for _ in 0..5 {
         assert!(matches!(
             guest.guest().pair(&wrong).await,
-            Err(PairError::Refused)
+            Err(PairError::Wrong)
         ));
     }
     assert!(matches!(
         guest.guest().pair(&code).await,
-        Err(PairError::Refused)
+        Err(PairError::Used)
     ));
     assert_eq!(host.host().counts().streams, 5);
     assert!(host.host().allowed().peers().is_empty());
@@ -614,7 +625,7 @@ async fn nothing_is_accepted_while_accepting_is_off() {
     let made_up = PairCode::parse(&made_up_code(&host)).unwrap();
     assert!(matches!(
         stranger.guest().pair(&made_up).await,
-        Err(PairError::Refused)
+        Err(PairError::Used)
     ));
     assert!(
         timeout(Duration::from_millis(300), host.host().next_event())
@@ -773,6 +784,13 @@ async fn oversized_and_broken_hellos_close_the_link_without_panicking() {
 fn made_up_code(host: &Device) -> String {
     let mut bytes = host.id().as_bytes().to_vec();
     bytes.extend_from_slice(&[9u8; 16]);
+    // Good for ten minutes from now.
+    let until = std::time::SystemTime::now() + xirius_remote::code::CODE_LIFETIME;
+    let until = until
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    bytes.extend_from_slice(&until.to_be_bytes());
     format!(
         "{}{}",
         xirius_remote::code::CODE_PREFIX,

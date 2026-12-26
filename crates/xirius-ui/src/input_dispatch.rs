@@ -245,6 +245,7 @@ impl Studio {
             self.cancel_browser_menu();
         }
         if self.unsaved_key(key)
+            || self.remote_bar_key(key)
             || self.prepare_key(key)
             || self.opening_key(key)
             || self.saving_key(key)
@@ -534,6 +535,10 @@ impl Studio {
                 return true;
             }
             "project.save" | "project.save-as" => {
+                // A host's song is saved there, or refused there with why.
+                if self.far_command(&name, args.clone()) {
+                    return true;
+                }
                 if name == "project.save-as" || self.song.dir().is_none() {
                     self.file_request = Some(FileRequest::SaveAs);
                     return true;

@@ -91,6 +91,9 @@ pub(crate) enum PairReply {
     Accepted { name: String },
     /// Wrong, expired or used up.
     Refused,
+    /// The code was right, and the host could not write its list: nothing was registered,
+    /// and the code is used up.
+    NotSaved,
 }
 
 #[derive(Debug, Default)]
@@ -296,6 +299,15 @@ impl Host {
         self.ctx.shared.lock().allowed.clone()
     }
 
+    /// The device operating this one now, while one is connected.
+    pub fn operator(&self) -> Option<Peer> {
+        let st = self.ctx.shared.lock();
+        match &st.active {
+            Some((key, w)) if alive(w) => st.allowed.get(key).cloned(),
+            _ => None,
+        }
+    }
+
     pub fn counts(&self) -> GateCounts {
         let s = &self.ctx.shared;
         GateCounts {
@@ -340,6 +352,7 @@ impl Host {
         Ok(PairCode::new(
             self.ctx.endpoint.id(),
             secret,
+            std::time::SystemTime::now() + lifetime,
             self.relay.clone(),
         ))
     }
@@ -384,6 +397,11 @@ impl Host {
     /// The next pairing or session. `None` once the device is closed. Cancel-safe.
     pub async fn next_event(&self) -> Option<HostEvent> {
         self.events.lock().await.recv().await
+    }
+
+    /// The next event if one is waiting, without waiting (for a screen's timer).
+    pub fn try_event(&self) -> Option<HostEvent> {
+        self.events.try_lock().ok()?.try_recv().ok()
     }
 
     /// Stops accepting for good, before the endpoint is closed. Open links are left to the
@@ -563,27 +581,27 @@ impl Ctx {
                         st.allowed = before;
                     }
                     self.endpoint.set_alpns(st.alpns());
-                    saved.ok().map(|()| peer)
+                    saved.map(|()| peer).map_err(|_| PairReply::NotSaved)
                 }
-                Redeem::Wrong => None,
+                Redeem::Wrong => Err(PairReply::Refused),
                 Redeem::Closed => {
                     st.pairing = None;
                     self.endpoint.set_alpns(st.alpns());
-                    None
+                    Err(PairReply::Refused)
                 }
             }
         };
         secret.zeroize();
         let reply = match &paired {
-            Some(_) => PairReply::Accepted {
+            Ok(_) => PairReply::Accepted {
                 name: self.name.clone(),
             },
-            None => PairReply::Refused,
+            Err(refused) => refused.clone(),
         };
         let _ = tx.write_json(&reply).await;
         let _ = tx.get_mut().finish();
         close_after_answer(&conn, CloseCode::Normal, wait).await;
-        if let Some(peer) = paired {
+        if let Ok(peer) = paired {
             let _ = self.events.send(HostEvent::Paired(peer)).await;
         }
     }

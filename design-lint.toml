@@ -24,6 +24,16 @@ count = 2
 reason = "ARA の編集画面を開くことと、ARA の解析の結果を受け取ること"
 
 [[host_only]]
+file = "crates/xirius-ui/src/remote/knobs/host.rs"
+count = 7
+reason = "遠隔でほかの PC が開いた他社のプラグインのつまみを、ホストの再生機から読む（ホストの側だけで動く）"
+
+[[host_only]]
+file = "crates/xirius-ui/src/remote/mod.rs"
+count = 9
+reason = "遠隔操作でこの PC がホストになる側（接続コード、登録した端末、いま操作している端末）。再生機ではない"
+
+[[host_only]]
 file = "crates/xirius-ui/src/cpu_list.rs"
 count = 1
 reason = "処理の重さの一覧が、プラグインを動かしているプロセスの負荷と時間を読む"

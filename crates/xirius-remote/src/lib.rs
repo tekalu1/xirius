@@ -4,7 +4,7 @@
 //!   of registered devices (allowed to operate this one; hosts this one operates).
 //! - [`device::Device`]: the one endpoint per computer, holding the key and the folder; its
 //!   host and guest sides share it.
-//! - [`code`]: the one-time pairing code, `xirius-pair:1:…`.
+//! - [`code`]: the one-time pairing code, `xirius-pair:2:…`.
 //! - [`host::Host`]: accepting is off until turned on, and turning it off closes every incoming
 //!   link. Registered devices only: unknown and revoked keys are closed right after the
 //!   handshake, before any stream; a second device is told the host is busy; revoking closes
@@ -25,7 +25,10 @@ pub mod frame;
 pub mod guest;
 pub mod hello;
 pub mod host;
+pub mod knobs;
+pub mod more;
 pub mod net;
+pub mod proto;
 pub mod session;
 pub mod state;
 pub mod store;

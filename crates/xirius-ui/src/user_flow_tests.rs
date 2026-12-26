@@ -328,7 +328,7 @@ fn space_plays_a_clip_into_the_silent_output_and_space_again_stops_it_to_silence
 
 /// The test CLAP as a `.clap` file. It stays loaded until the process ends, so the copy lives
 /// beside the test's executable and is written only when it differs.
-fn clap_fixture() -> PathBuf {
+pub(crate) fn clap_fixture() -> PathBuf {
     xirius_test_clap::fixture_marker();
     let deps = std::env::current_exe()
         .unwrap()

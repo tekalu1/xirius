@@ -46,6 +46,8 @@ use xirius_vst3::PluginState;
 
 use crate::clap_plugins::{self, is_clap};
 
+mod params;
+
 /// Whether the song's plugin is one this loader opens.
 pub fn is_vst3(x: &Plugin) -> bool {
     x.format.eq_ignore_ascii_case("vst3")

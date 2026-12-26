@@ -64,7 +64,8 @@ impl Studio {
         paths: &[PathBuf],
         shift: bool,
     ) -> bool {
-        if self.input_blocked() {
+        // A host's song takes no file of this PC: nothing shows where it would land.
+        if self.input_blocked() || self.song.shadow().is_some() {
             return self.drop_hover(false);
         }
         let shift = crate::os_shift::held(shift);
@@ -114,6 +115,11 @@ impl Studio {
         paths: &[PathBuf],
         shift: bool,
     ) -> bool {
+        if self.song.shadow().is_some() {
+            self.drop_hover(false);
+            self.warn(crate::remote::more::near::NO_FILES.into(), None);
+            return true;
+        }
         self.instruments.drop_layers = crate::os_shift::held(shift);
         self.drop_files(g, x, y, paths)
     }

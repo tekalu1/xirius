@@ -236,6 +236,11 @@ impl Screen {
         }
         let g = geometry(&studio, window);
         let (x, y) = in_body(ev.position);
+        // A knob of the list of a plugin's knobs held (PLG-080).
+        if ev.pressed_button.is_some() && studio.knobs_moved(&g, x, y, mods(ev.modifiers)) {
+            cx.notify();
+            return;
+        }
         // What covers the body takes the move below, before the press flow: the pointer's
         // place and shape still follow it.
         if (studio.saving.is_some()
@@ -476,6 +481,7 @@ impl Screen {
         let blocked_key = {
             let mut s = self.studio.borrow_mut();
             s.unsaved_key(&k.key)
+                || s.remote_bar_key(&k.key)
                 || s.prepare_key(&k.key)
                 || s.opening_key(&k.key)
                 || s.saving_key(&k.key)
@@ -519,6 +525,11 @@ impl Screen {
         }
         // The start screen's keys (UI-350): Tab, the arrows, Enter, Space, Esc.
         if studio.home_key(&g, &k.key, m) {
+            cx.notify();
+            return;
+        }
+        // The list of a plugin's knobs (PLG-080): its fields and the knob that has the keys.
+        if studio.knobs_key(&k.key, m) {
             cx.notify();
             return;
         }
@@ -616,6 +627,12 @@ impl Screen {
             }
             s.pointer_held = false;
             s.text_drag = false;
+            // A knob of the list of a plugin's knobs let go: its value goes in (PLG-080).
+            if s.knobs_up() {
+                drop(s);
+                cx.notify();
+                return;
+            }
         }
         if consumed {
             return;
@@ -830,13 +847,7 @@ impl Screen {
                 return;
             }
         }
-        let directory = self
-            .studio
-            .borrow()
-            .song()
-            .dir()
-            .and_then(|p| p.parent().map(std::path::Path::to_path_buf))
-            .unwrap_or_else(|| PathBuf::from("."));
+        let directory = self.studio.borrow().save_place();
         let preset_open = matches!(request, FileRequest::PresetOpen(_));
         let preset_save = matches!(request, FileRequest::PresetSave(_));
         let dawproject_open = request == FileRequest::OpenDawproject;
@@ -1294,6 +1305,36 @@ fn watch_editor_bar(window: &Window, cx: &mut Context<Screen>) {
     .detach();
 }
 
+/// While remote control is on (ARC-063, ARC-064): the song, the commands and the sound move on
+/// every [`crate::remote::STEP`] while a session is open, whether the window draws or not (a
+/// minimized or locked window draws nothing); between sessions it looks for one ten times a
+/// second. Never started while remote control is off.
+fn drive_remote(window: &Window, cx: &mut Context<Screen>) {
+    cx.spawn_in(window, async move |this, cx| {
+        loop {
+            let active = this.update(cx, |this, cx| {
+                let Ok(mut studio) = this.studio.try_borrow_mut() else {
+                    return true;
+                };
+                if studio.remote_step(std::time::Instant::now(), false) {
+                    cx.notify();
+                }
+                studio.remote.active()
+            });
+            let Ok(active) = active else {
+                break;
+            };
+            let wait = if active {
+                crate::remote::STEP
+            } else {
+                std::time::Duration::from_millis(100)
+            };
+            cx.background_executor().timer(wait).await;
+        }
+    })
+    .detach();
+}
+
 /// Sample the scan and resume editor placement after native input or window removal,
 /// even when no frame is otherwise needed.
 fn watch_plugin_status(window: &Window, cx: &mut Context<Screen>) {
@@ -1489,6 +1530,7 @@ fn top_bar(studio: Rc<RefCell<Studio>>, window: &Window, c: Rc<Colors>) -> gpui:
                 // The start screen's bar has only the logo (UI-350).
                 if !layout.is_logo_only() {
                     crate::topbar::paint(&mut pen, &layout, &studio.bar_view());
+                    crate::remote::view::bar::paint_tag(&mut pen, &studio, &layout);
                 }
                 if bars_veiled(&studio) {
                     // The veil of the palette covers the bar too (UI-087), as
@@ -2720,6 +2762,9 @@ pub fn run(opts: Options) {
                         watch(window, cx, !scripted);
                         watch_editor_bar(window, cx);
                         watch_plugin_status(window, cx);
+                        if !scripted && studio.borrow_mut().start_remote() {
+                            drive_remote(window, cx);
+                        }
                         let _activation =
                             Some(cx.observe_window_activation(window, |this, window, cx| {
                                 if !window.is_window_active() {

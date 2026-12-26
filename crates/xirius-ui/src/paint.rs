@@ -114,6 +114,9 @@ pub struct Colors {
     pub meter_ramp: [Hsla; METER_RAMP],
     /// A fader's cap.
     pub thumb: Hsla,
+    /// The face a chosen button holds raised on a tray outside the settings (the start
+    /// screen's PC switch): the thumb's face in both themes (UI-391).
+    pub seg_on: Hsla,
     pub key_white: Hsla,
     pub key_black: Hsla,
     /// The note name on a white key, and on a key that is lit.
@@ -219,6 +222,7 @@ impl Colors {
                 paint(meter.color_at(i as f32 / (METER_RAMP - 1) as f32))
             }),
             thumb: paint(fader_cap(theme)),
+            seg_on: paint(Overlay::ScrollThumb.color(theme)),
             key_white: paint(PianoKey::White.color(theme)),
             key_black: paint(PianoKey::Black.color(theme)),
             key_label: paint(PianoKey::label_on(theme, false)),

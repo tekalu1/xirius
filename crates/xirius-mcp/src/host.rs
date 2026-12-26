@@ -84,6 +84,24 @@ pub struct Job {
 }
 
 impl Job {
+    /// A run asked from elsewhere than this server (another device operating the song,
+    /// ARC-063), to go the same way as the AI's: its answer comes on the receiver.
+    pub fn new(
+        command: impl Into<String>,
+        raw: Map<String, Value>,
+        opts: RunOptions,
+    ) -> (Job, mpsc::Receiver<Result<RunResult, CmdError>>) {
+        let (reply, answer) = mpsc::channel();
+        let job = Job {
+            command: command.into(),
+            raw,
+            opts,
+            save: false,
+            reply,
+        };
+        (job, answer)
+    }
+
     pub fn answer(self, result: Result<RunResult, CmdError>) {
         let _ = self.reply.send(result);
     }

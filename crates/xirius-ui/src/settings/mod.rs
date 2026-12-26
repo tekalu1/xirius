@@ -103,6 +103,8 @@ pub enum FieldId {
     MacroPick,
     /// A value typed in a device's knob (UI-324).
     Value,
+    /// The pairing code pasted to add another PC (UI-391).
+    PairCode,
 }
 
 /// What a press on a part of the screen does.
@@ -187,6 +189,8 @@ pub enum Do {
     /// Adds a command as the last step of the open macro.
     MacroAdd(String),
     MacroRun(String),
+    /// A part of 一般 › ほかの PC (UI-391).
+    Remote(crate::remote::view::settings::Act),
     ToastUndo,
     ToastClose,
     Nothing,
@@ -241,6 +245,8 @@ pub enum Undo {
     Preset(String),
     /// The keymap as it was, in the form `keymap.import` reads.
     Keymap(String),
+    /// A PC that was just registered to operate this one: it is taken off again (UI-391).
+    Revoke(crate::remote::DeviceId),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -350,6 +356,11 @@ pub struct SettingsUi {
     pub plugins: panes::PluginList,
     pub bad_only: bool,
     pub ask: Option<Ask>,
+    /// 一般 › ほかの PC, while remote control is on (UI-391); the studio fills it each frame it
+    /// is built.
+    pub remote: Option<crate::remote::view::settings::Section>,
+    /// 「〈名前〉の許可を取り消しますか」, while it is asked.
+    pub remote_ask: Option<crate::remote::view::settings::Ask>,
     /// When the screen opened (the meters move from here).
     pub opened: Instant,
     pub now: Instant,
@@ -390,6 +401,8 @@ impl SettingsUi {
             plugins: panes::PluginList::default(),
             bad_only: false,
             ask: None,
+            remote: None,
+            remote_ask: None,
             opened: now,
             now,
         }
@@ -527,7 +540,7 @@ pub fn build(
     let w = body.w - PAD_X * 2.0;
     let top = body.y - ui.scroll;
     let end = match ui.section {
-        Section::General => panes::general(&mut b, s, &ui.update, x, top, w),
+        Section::General => panes::general(&mut b, s, &ui.update, ui.remote.as_ref(), x, top, w),
         Section::Audio => audio::audio(&mut b, ui, s, x, top, w),
         Section::Midi => audio::midi(&mut b, ui, s, x, top, w),
         Section::Plugins => panes::plugins(&mut b, ui, s, x, top, w),
@@ -543,6 +556,9 @@ pub fn build(
         toast(&mut b, t, f);
     }
     b.pop_mask();
+    if let Some(ask) = &ui.remote_ask {
+        crate::remote::view::settings::ask(&mut b, ask, screen);
+    }
     b.scene.frame = f;
     b.finish()
 }
@@ -890,6 +906,7 @@ impl Studio {
             })
             .collect();
         ui.plugins = self.plugin_page();
+        ui.remote = crate::remote::view::settings::Section::of(self, Instant::now());
         ui.tone = self.rig_tone;
         ui.out = self.rig_out;
         build(&ui, &s, self.song.registry(), c, g.size)
@@ -1089,7 +1106,7 @@ impl Studio {
                     }),
                     FieldId::Search => ui.query.clone(),
                     FieldId::MacroName => ui.macro_open.clone().unwrap_or_default(),
-                    FieldId::MacroPick | FieldId::Value => String::new(),
+                    FieldId::MacroPick | FieldId::Value | FieldId::PairCode => String::new(),
                 };
                 if let Some(ui) = &mut self.settings {
                     if id == FieldId::Search {
@@ -1304,10 +1321,14 @@ impl Studio {
                         self.settings_run("keymap.preset", json!({"name": name}));
                     }
                     Some(Undo::Keymap(toml)) => self.settings_import_text(&toml),
+                    Some(undo @ Undo::Revoke(_)) => {
+                        self.remote_undo(&undo);
+                    }
                     None => {}
                 }
             }
             Do::ToastClose => ui.toast = None,
+            Do::Remote(act) => self.remote_settings_do(act),
             Do::Nothing => {}
         }
     }
@@ -1649,6 +1670,10 @@ impl Studio {
     /// A key while the settings are open (all are theirs), or Ctrl+, to open them.
     pub fn settings_key(&mut self, key: &str, mods: Mods) -> bool {
         let comma = key == "," && mods.ctrl && !mods.alt && !mods.shift;
+        // 「〈名前〉の許可を取り消しますか」 has the keys while it is asked (UI-391).
+        if self.remote_settings_key(key) {
+            return true;
+        }
         let Some(ui) = &mut self.settings else {
             if comma {
                 self.open_settings(Section::General);

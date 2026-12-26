@@ -5,6 +5,7 @@ use std::{
     fmt,
     net::SocketAddr,
     sync::{Arc, Mutex, MutexGuard},
+    time::SystemTime,
 };
 
 use iroh::{
@@ -30,8 +31,15 @@ use crate::{
 /// Why redeeming a pairing code failed. Holds none of the code.
 #[derive(Debug)]
 pub enum PairError {
-    /// The host answered: the code is wrong, expired or used up, or the host is not accepting.
-    Refused,
+    /// The host has a code open, and this is not it.
+    Wrong,
+    /// The code ran out (by when it says it stops).
+    Expired,
+    /// The host has no code open before this one ran out: it was used, closed on the host
+    /// (another made, the screen left) or closed by wrong secrets, or the host is not accepting.
+    Used,
+    /// The code was right, and the host could not register this device.
+    NotSaved,
     /// The host could not be reached.
     Unreachable,
     Link(LinkError),
@@ -40,8 +48,17 @@ pub enum PairError {
 impl fmt::Display for PairError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            PairError::Refused => f.write_str(
-                "接続コードが違うか、切れています。ホストで新しいコードを作ってください",
+            PairError::Wrong => f.write_str(
+                "接続コードが違います。ホストに出ている接続コードを確かめてください",
+            ),
+            PairError::Expired => f.write_str(
+                "接続コードの期限が切れています。ホストで新しいコードを作ってください",
+            ),
+            PairError::Used => f.write_str(
+                "接続コードは使用済みか、ホストで閉じられています。ホストで新しいコードを作ってください",
+            ),
+            PairError::NotSaved => f.write_str(
+                "ホストでこの PC を登録できませんでした。ホストで新しいコードを作ってください",
             ),
             PairError::Unreachable => f.write_str("ホストにつながりません"),
             PairError::Link(e) => e.fmt(f),
@@ -113,6 +130,20 @@ impl Guest {
         lock(&self.inner.hosts).clone()
     }
 
+    /// Takes a host off the list. `false` if it was not on it.
+    pub fn forget(&self, host: &PublicKey) -> Result<bool, LinkError> {
+        let mut hosts = lock(&self.inner.hosts);
+        let before = hosts.clone();
+        if !hosts.remove(host) {
+            return Ok(false);
+        }
+        if let Err(e) = self.inner.store.save_hosts(&hosts) {
+            *hosts = before;
+            return Err(e.into());
+        }
+        Ok(true)
+    }
+
     /// Adds a direct address to try for a host (same network, tests).
     pub fn add_direct_address(&self, host: PublicKey, addr: SocketAddr) {
         let mut direct = lock(&self.inner.direct);
@@ -127,6 +158,14 @@ impl Guest {
         let inner = &self.inner;
         let addr = inner.addr_of(code.host(), code.relay().cloned());
         let wait = inner.options.handshake_timeout;
+        // The host keeps no code that ended: when this one says it stops tells why.
+        let ended = || {
+            if code.ran_out(SystemTime::now()) {
+                PairError::Expired
+            } else {
+                PairError::Used
+            }
+        };
         let conn = match timeout(
             inner.options.connect_timeout,
             inner.endpoint.connect(addr, PAIR_ALPN),
@@ -134,7 +173,7 @@ impl Guest {
         .await
         {
             Ok(Ok(conn)) => conn,
-            Ok(Err(e)) if refused(&e) => return Err(PairError::Refused),
+            Ok(Err(e)) if refused(&e) => return Err(ended()),
             _ => return Err(PairError::Unreachable),
         };
         let request = PairRequest {
@@ -163,9 +202,14 @@ impl Guest {
                 }
                 Ok(peer)
             }
-            Ok(Ok(Some(PairReply::Refused))) => Err(PairError::Refused),
+            // A code was open: this one is not it, unless it ran out on the way.
+            Ok(Ok(Some(PairReply::Refused))) => Err(match ended() {
+                PairError::Expired => PairError::Expired,
+                _ => PairError::Wrong,
+            }),
+            Ok(Ok(Some(PairReply::NotSaved))) => Err(PairError::NotSaved),
             _ => match closed_by_host {
-                Some(CloseCode::PairingClosed | CloseCode::Revoked) => Err(PairError::Refused),
+                Some(CloseCode::PairingClosed | CloseCode::Revoked) => Err(ended()),
                 _ => Err(PairError::Unreachable),
             },
         }
@@ -177,9 +221,18 @@ impl Guest {
         let (state_tx, state_rx) = watch::channel(LinkState::Connecting);
         let (session_tx, session_rx) = mpsc::channel(1);
         let (stop_tx, stop_rx) = watch::channel(false);
-        tokio::spawn(run(self.inner.clone(), host, state_tx, session_tx, stop_rx));
+        let (retry_tx, retry_rx) = watch::channel(None);
+        tokio::spawn(run(
+            self.inner.clone(),
+            host,
+            state_tx,
+            retry_tx,
+            session_tx,
+            stop_rx,
+        ));
         LinkHandle {
             state: state_rx,
+            retry: retry_rx,
             sessions: session_rx,
             stop: stop_tx,
         }
@@ -287,6 +340,7 @@ impl Attempt {
 #[derive(Debug)]
 pub struct LinkHandle {
     state: watch::Receiver<LinkState>,
+    retry: watch::Receiver<Option<std::time::Instant>>,
     sessions: mpsc::Receiver<Session>,
     stop: watch::Sender<bool>,
 }
@@ -295,6 +349,11 @@ impl LinkHandle {
     /// The state now.
     pub fn state(&self) -> LinkState {
         self.state.borrow().clone()
+    }
+
+    /// When the next attempt starts, while [`LinkState::Reconnecting`] waits for it.
+    pub fn retry_at(&self) -> Option<std::time::Instant> {
+        *self.retry.borrow()
     }
 
     /// The state, to wait on changes.
@@ -306,6 +365,11 @@ impl LinkHandle {
     /// stopped trying.
     pub async fn next_session(&mut self) -> Option<Session> {
         self.sessions.recv().await
+    }
+
+    /// The next session if one is waiting, without waiting (for a screen's timer).
+    pub fn try_session(&mut self) -> Option<Session> {
+        self.sessions.try_recv().ok()
     }
 
     /// Stops trying and closes the link.
@@ -328,6 +392,7 @@ async fn run(
     inner: Arc<Inner>,
     host: PublicKey,
     state: watch::Sender<LinkState>,
+    retry: watch::Sender<Option<std::time::Instant>>,
     sessions: mpsc::Sender<Session>,
     mut stop: watch::Receiver<bool>,
 ) {
@@ -370,6 +435,11 @@ async fn run(
                     Closed::By(CloseCode::NotAccepting) => {
                         break LinkState::Offline(OfflineReason::NotAccepting);
                     }
+                    Closed::By(CloseCode::TakenBack) => {
+                        break LinkState::Offline(OfflineReason::TakenBack);
+                    }
+                    // The host operates another device now.
+                    Closed::By(CloseCode::Busy) => break LinkState::Offline(OfflineReason::Busy),
                     Closed::Locally => break LinkState::Offline(OfflineReason::Stopped),
                     _ => {}
                 }
@@ -392,10 +462,12 @@ async fn run(
         }
         attempt += 1;
         state.send_replace(LinkState::Reconnecting { attempt });
+        retry.send_replace(Some(std::time::Instant::now() + delay));
         tokio::select! {
             _ = tokio::time::sleep(delay) => {}
             _ = stopped(&mut stop) => break LinkState::Offline(OfflineReason::Stopped),
         }
+        retry.send_replace(None);
         delay = (delay * 2).min(inner.options.retry_max);
     };
     state.send_replace(end);

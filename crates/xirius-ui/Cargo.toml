@@ -38,6 +38,11 @@ xirius-vst3 = { path = "../xirius-vst3" }
 xirius-mcp = { path = "../xirius-mcp" }
 # The settings (SET-001): the screen changes them through the same commands as the CLI.
 xirius-prefs = { path = "../xirius-prefs" }
+# Operating this device from another, and another from this one (ARC-063, ARC-064).
+xirius-remote = { path = "../xirius-remote" }
+# The link's own threads, started only while remote control is on (ARC-063).
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
+bytes = "1"
 rfd = "0.17.2"
 serde_json = "1"
 unicode-segmentation = "1"
@@ -53,6 +58,9 @@ windows-sys = { version = "0.61", features = [
     "Win32_UI_HiDpi",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_System_Console",
+    "Win32_System_Power",
+    # 「PC の起動時に Xirius を起動」: the current user's Run key (UI-391).
+    "Win32_System_Registry",
     "Win32_System_Threading",
     "Win32_System_Time",
     "Win32_UI_Shell",

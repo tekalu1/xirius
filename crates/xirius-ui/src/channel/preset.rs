@@ -192,8 +192,14 @@ impl Studio {
     pub(crate) fn read_chain_presets(&mut self, kind: ChainKind) -> bool {
         self.chain_presets.read_at = Some(Instant::now());
         let args = json!({ "kind": kind.name(), "values": true });
-        // design-lint: allow(ui-blocking-io) MIX-042: on the window thread the session answers the list from its cache and reads the files on a background job.
-        let Ok(data) = self.song.run("preset.list", args) else {
+        // A song of the host: its presets, once they came (UI-391).
+        let far = self.far_query("preset.list", &args);
+        let data = match far {
+            Some(answer) => answer.ready(),
+            // design-lint: allow(ui-blocking-io) MIX-042: on the window thread the session answers the list from its cache and reads the files on a background job.
+            None => self.song.run("preset.list", args).ok(),
+        };
+        let Some(data) = data else {
             return false;
         };
         let list: Vec<Listed> = data["presets"]

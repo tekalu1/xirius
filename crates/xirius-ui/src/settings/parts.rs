@@ -127,6 +127,24 @@ pub fn seg_with(
     min_w: f32,
     side: f32,
 ) -> Rect {
+    let face = b.c.paper;
+    seg_faced(b, x, y, items, h, pad, min_w, side, face)
+}
+
+/// [`seg_with`] with the face the chosen button holds raised: the settings' is the paper, the
+/// start screen's PC switch the thumb's face (UI-391).
+#[allow(clippy::too_many_arguments)]
+pub fn seg_faced(
+    b: &mut B,
+    x: f32,
+    y: f32,
+    items: &[Seg],
+    h: f32,
+    pad: f32,
+    min_w: f32,
+    side: f32,
+    on_face: gpui::Hsla,
+) -> Rect {
     let c = b.c;
     let widths: Vec<f32> = items
         .iter()
@@ -149,7 +167,7 @@ pub fn seg_with(
         let r = Rect::new(bx, y + pad, bw, h);
         let hot = b.hot(r);
         if s.on {
-            b.round(r, c.paper, Radius::S);
+            b.round(r, on_face, Radius::S);
         } else if hot {
             b.round(r, c.hover, Radius::S);
         }

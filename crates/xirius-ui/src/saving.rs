@@ -213,6 +213,10 @@ impl Studio {
         if self.input_blocked() {
             return false;
         }
+        // A host's song is saved there.
+        if self.far_command("project.save", serde_json::Map::new()) {
+            return true;
+        }
         // A device's knob still turning is saved with the song (M-par-1).
         self.device_sweep_end();
         if self.song.dir().is_none() {
@@ -242,24 +246,7 @@ impl Studio {
             return;
         }
         if request == FileRequest::SaveAs {
-            if self.transport.take.is_some() {
-                self.error = Some("録音中は名前を付けて保存できません".into());
-                self.save_as_dropped();
-                return;
-            }
-            self.launch_save(Some(path.to_path_buf()), None);
-            // PRJ-033: 「保存…」 of a new song goes on to what waited once it is saved.
-            if let Some(after) = self.save_as_after.take()
-                && let Some(save) = self.saving.as_mut()
-            {
-                match after {
-                    crate::unsaved::After::Close => save.close_when_done = true,
-                    crate::unsaved::After::Open(mut open) => {
-                        open.asked = true;
-                        save.after_open = Some(*open);
-                    }
-                }
-            }
+            self.save_as_to(path);
         } else if matches!(
             request,
             FileRequest::Open | FileRequest::OpenVersion(_) | FileRequest::OpenDawproject
@@ -267,6 +254,65 @@ impl Studio {
             self.start_leaving(Leave::File(request, path.to_path_buf()));
         } else {
             self.finish_file_request(request, path);
+        }
+    }
+
+    /// Where 「名前を付けて保存」 starts: beside the song, or beside the song saved last, or
+    /// in the person's documents. A song saved from another PC goes there with no window.
+    pub(crate) fn save_place(&self) -> std::path::PathBuf {
+        self.song
+            .dir()
+            .and_then(|d| d.parent().map(std::path::Path::to_path_buf))
+            .or_else(|| {
+                self.keep
+                    .listed()
+                    .iter()
+                    .find(|r| !r.draft)
+                    .and_then(|r| r.dir.parent().map(std::path::Path::to_path_buf))
+            })
+            .or_else(|| {
+                std::env::var_os("USERPROFILE")
+                    .or_else(|| std::env::var_os("HOME"))
+                    .map(|home| std::path::PathBuf::from(home).join("Documents"))
+            })
+            .unwrap_or_else(|| std::path::PathBuf::from("."))
+    }
+
+    /// A song never saved, saved as another PC asked (UI-391): in [`Studio::save_place`] under
+    /// its name, numbered when that is taken (nothing is written over), and no window opens.
+    pub(crate) fn save_asked_remotely(&mut self) {
+        let path = self.remote_save_path();
+        self.save_as_to(&path);
+    }
+
+    /// Where a song never saved goes when another PC saves it: [`Studio::save_place`], under
+    /// its name, numbered when that is taken.
+    pub(crate) fn remote_save_path(&self) -> std::path::PathBuf {
+        let name = xirius_session::export::sanitize(&self.project().name);
+        xirius_session::export::free_path(&self.save_place().join(name), &[])
+    }
+
+    /// 「名前を付けて保存」 to `path`, then what waited for it.
+    fn save_as_to(&mut self, path: &std::path::Path) {
+        if self.transport.take.is_some() {
+            self.error = Some("録音中は名前を付けて保存できません".into());
+            self.save_as_dropped();
+            return;
+        }
+        self.launch_save(Some(path.to_path_buf()), None);
+        // PRJ-033: 「保存…」 of a new song goes on to what waited once it is saved.
+        if let Some(after) = self.save_as_after.take()
+            && let Some(save) = self.saving.as_mut()
+        {
+            match after {
+                crate::unsaved::After::Close => save.close_when_done = true,
+                crate::unsaved::After::Open(mut open) => {
+                    open.asked = true;
+                    save.after_open = Some(*open);
+                }
+                // The host's question is answered there, never kept here (UI-391).
+                crate::unsaved::After::Remote { .. } => {}
+            }
         }
     }
 
@@ -382,7 +428,7 @@ impl Studio {
                 self.drop_update_install("更新を取りやめました".into())
             }
             Some(crate::unsaved::After::Open(open)) => self.abandon_state_open(*open),
-            None => {}
+            Some(crate::unsaved::After::Remote { .. }) | None => {}
         }
     }
 
@@ -421,6 +467,9 @@ impl Studio {
         name: &str,
         raw: serde_json::Map<String, serde_json::Value>,
     ) {
+        if self.far_command(name, raw.clone()) {
+            return;
+        }
         let target = self.song.session().save_request(name, &raw).flatten();
         self.launch_save_with_capture(
             target,
@@ -482,6 +531,9 @@ impl Studio {
         name: &str,
         raw: serde_json::Map<String, serde_json::Value>,
     ) {
+        if self.far_command(name, raw.clone()) {
+            return;
+        }
         let mut raw = raw;
         if matches!(name, "mix.preview.base" | "mix.preview.draft") {
             if self.transport.recording || self.transport.take.is_some() {
@@ -671,6 +723,13 @@ impl Studio {
         mcp: Option<McpSave>,
         command: Option<SaveCommand>,
     ) {
+        if self.far_refuses("この PC には保存できません") {
+            if let Some(save) = mcp {
+                save.job
+                    .answer(Err(CmdError::conflict("ほかの PC の曲を操作しています")));
+            }
+            return;
+        }
         // A device's knob still turning is saved with the song, Save As too (N-par-1).
         self.device_sweep_end();
         if matches!(leaving, Some(Leave::Close)) {

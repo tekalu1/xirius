@@ -10,7 +10,7 @@
 //!
 //! The display's [`crate::diff::ChangeSet`] is a summary of at most 200 lines, not this.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use serde::de::DeserializeOwned;
@@ -212,13 +212,34 @@ impl SongDelta {
         let blobs = Blobs {
             sent: &self.blobs,
             known: &known,
+            waiting: false,
         };
+        self.apply_blobs(&blobs, base)
+    }
+
+    /// As [`SongDelta::apply_with`], with a long text neither sent nor known standing as
+    /// [`waiting_text`] until [`fill_waiting`] puts it in: the song shows before its long
+    /// texts (a plugin's state) arrive.
+    pub fn apply_waiting(
+        &self,
+        base: &Project,
+        known: impl Fn(&str) -> Option<String>,
+    ) -> CmdResult<Project> {
+        let blobs = Blobs {
+            sent: &self.blobs,
+            known: &known,
+            waiting: true,
+        };
+        self.apply_blobs(&blobs, base)
+    }
+
+    fn apply_blobs(&self, blobs: &Blobs<'_>, base: &Project) -> CmdResult<Project> {
         let mut p = base.clone();
         for (name, patch) in &self.fields {
             macro_rules! patch_field {
                 ($($f:ident),*) => {
                     match name.as_str() {
-                        $(stringify!($f) => p.$f = patched(&p.$f, patch, &blobs)?,)*
+                        $(stringify!($f) => p.$f = patched(&p.$f, patch, blobs)?,)*
                         _ => return Err(corrupt(format!("曲に欄 `{name}` はありません"))),
                     }
                 };
@@ -237,7 +258,7 @@ impl SongDelta {
                 (None, Patch::Set(_)) => Value::Null,
                 (None, _) => return Err(corrupt(format!("トラック {id} がありません"))),
             };
-            let track: Track = patched_value(before, patch, &blobs)?;
+            let track: Track = patched_value(before, patch, blobs)?;
             p.tracks.insert(*id, Arc::new(track));
         }
         Ok(p)
@@ -248,6 +269,67 @@ impl SongDelta {
 struct Blobs<'a> {
     sent: &'a BTreeMap<String, String>,
     known: &'a dyn Fn(&str) -> Option<String>,
+    /// A text not had stands as [`waiting_text`] instead of failing.
+    waiting: bool,
+}
+
+/// Starts what stands for a long text not had yet: no text of a song starts so.
+const WAITING: &str = "\u{1}xirius-waiting-text:";
+
+/// What stands for the long text `hash` until it arrives ([`SongDelta::apply_waiting`]).
+pub fn waiting_text(hash: &str) -> String {
+    format!("{WAITING}{hash}")
+}
+
+/// The long texts `song` still waits for, by hash.
+pub fn waiting_in(song: &Project) -> CmdResult<BTreeSet<String>> {
+    fn walk(v: &Value, found: &mut BTreeSet<String>) {
+        match v {
+            Value::String(s) => {
+                if let Some(hash) = s.strip_prefix(WAITING) {
+                    found.insert(hash.to_string());
+                }
+            }
+            Value::Array(a) => a.iter().for_each(|v| walk(v, found)),
+            Value::Object(o) => o.values().for_each(|v| walk(v, found)),
+            _ => {}
+        }
+    }
+    let mut found = BTreeSet::new();
+    walk(&to_value(song)?, &mut found);
+    Ok(found)
+}
+
+/// `song` with the long texts it waited for that `known` has put in, each checked against its
+/// hash; the others still wait.
+pub fn fill_waiting(song: &Project, known: impl Fn(&str) -> Option<String>) -> CmdResult<Project> {
+    fn walk(v: &mut Value, known: &dyn Fn(&str) -> Option<String>) -> bool {
+        match v {
+            Value::String(s) => {
+                let text = s
+                    .strip_prefix(WAITING)
+                    .and_then(|hash| known(hash).filter(|t| sha256_hex(t.as_bytes()) == hash));
+                text.map(|t| *s = t).is_some()
+            }
+            Value::Array(a) => a.iter_mut().fold(false, |f, v| walk(v, known) | f),
+            Value::Object(o) => o.values_mut().fold(false, |f, v| walk(v, known) | f),
+            _ => false,
+        }
+    }
+    let mut whole = to_value(song)?;
+    if !walk(&mut whole, &known) {
+        return Ok(song.clone());
+    }
+    let mut filled: Project = serde_json::from_value(whole).map_err(|e| corrupt(e.to_string()))?;
+    // The tracks the texts were not in stay the same `Arc`.
+    for (id, t) in filled.tracks.iter_mut() {
+        if let Some(old) = song.tracks.get(id)
+            && **old == **t
+        {
+            *t = old.clone();
+        }
+    }
+    Ok(filled)
 }
 
 impl Blobs<'_> {
@@ -276,12 +358,11 @@ impl Blobs<'_> {
         if !is_valid_blob_hash(hash) {
             return Err(corrupt("不正な blob ハッシュ"));
         }
-        let text = self
-            .sent
-            .get(hash)
-            .cloned()
-            .or_else(|| (self.known)(hash))
-            .ok_or_else(|| corrupt(format!("blob {hash} がありません")))?;
+        let text = match self.sent.get(hash).cloned().or_else(|| (self.known)(hash)) {
+            Some(t) => t,
+            None if self.waiting => return Ok(waiting_text(hash)),
+            None => return Err(corrupt(format!("blob {hash} がありません"))),
+        };
         if sha256_hex(text.as_bytes()) != hash {
             return Err(corrupt(format!("blob {hash} のハッシュが一致しません")));
         }

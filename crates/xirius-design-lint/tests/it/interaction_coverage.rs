@@ -166,6 +166,31 @@ fn a_new_text_owner_requires_an_interaction_review() {
         ("palette.rs:Palette.form", "self.palette.is_some()"),
         ("palette_args.rs:Form.fields", "self.palette.is_some()"),
         ("pick_list.rs:PickList.field", "self.ime_target().is_some()"),
+        // Remote control (UI-391, PLG-080): the search and a value typed in the list of a far
+        // plugin's knobs, and the code typed in the card that adds a PC, are the IME's field
+        // while the keys are on them (`remote_field`).
+        (
+            "remote/knobs/mod.rs:Panel.field",
+            "self.remote_field().is_some()",
+        ),
+        (
+            "remote/knobs/mod.rs:Panel.search",
+            "self.remote_field().is_some()",
+        ),
+        (
+            "remote/view/home.rs:AddCard.field",
+            "self.remote_field().is_some()",
+        ),
+        // These are requests to the host (the protocol's `Ask`), not text: what is typed on the
+        // remote screens is in the fields above.
+        (
+            "remote/more/near.rs:Far.knobs_asks",
+            "self.remote_field().is_some()",
+        ),
+        (
+            "remote/more/near.rs:Far.out",
+            "self.remote_field().is_some()",
+        ),
         ("popup.rs:Cell.field", "self.popup.is_some()"),
         ("popup.rs:Cell.query", "self.popup.is_some()"),
         ("popup.rs:Popup.ctx_field", "self.popup.is_some()"),
@@ -183,6 +208,11 @@ fn a_new_text_owner_requires_an_interaction_review() {
         ),
         ("settings/mod.rs:OpenMenu.pick", "self.settings.is_some()"),
         ("settings/mod.rs:SettingsUi.ask", "self.settings.is_some()"),
+        // The question before a PC's permission is revoked (UI-391): buttons, no text.
+        (
+            "settings/mod.rs:SettingsUi.remote_ask",
+            "self.settings.is_some()",
+        ),
         (
             "settings/mod.rs:SettingsUi.field",
             "self.settings.is_some()",

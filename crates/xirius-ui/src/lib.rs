@@ -281,6 +281,7 @@ pub mod record_loss;
 pub mod record_loss_shots;
 pub mod recovery_card;
 pub mod recux_shots;
+pub mod remote;
 pub mod rename_undo_shots;
 pub mod repaint_shots;
 #[cfg(test)]
@@ -514,6 +515,8 @@ pub const SCRIPTS: &[(&str, &[shot::Shot])] = &[
     ("rec", rec_shots::REC),
     ("record-loss", record_loss_shots::SHOTS),
     ("recux", recux_shots::RECUX),
+    ("remote", remote::view::shots::SHOTS),
+    ("remote-narrow", remote::view::shots::NARROW),
     ("rename-undo", rename_undo_shots::SHOTS),
     ("repaint", repaint_shots::REPAINT),
     ("ripple", ripple_shots::SHOTS),
