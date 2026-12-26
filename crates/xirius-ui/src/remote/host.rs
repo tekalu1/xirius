@@ -441,6 +441,7 @@ impl Studio {
         let head = self.tell_head(op);
         let body = proto::encode(&Bulk::Song {
             serial,
+            song_mark: self.remote.song_mark.0,
             seen: op.foreign,
             song,
             later,
@@ -478,11 +479,17 @@ impl Studio {
         match ask {
             ToHost::Run {
                 copy,
+                song_mark,
                 seq,
                 seen,
                 name,
                 args,
             } => {
+                // Made on a song no longer open here: its ids are not this song's. The other
+                // side gets this song whole, and lets go of what it waited for then.
+                if op.using() && song_mark != self.remote.song_mark.0 {
+                    return;
+                }
                 if op.using() && seen != op.foreign {
                     op.out.push(Outgoing::Op(ToNear::Retry { seq }));
                     op.retried = true;

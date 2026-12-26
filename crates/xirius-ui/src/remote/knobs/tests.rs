@@ -498,8 +498,10 @@ fn the_host_takes_an_edit_of_a_value_only_as_a_number_of_a_knob_it_knows() {
     // Over the link: a value past the end is kept at the end; one that is not a number, or of a
     // knob the plugin has not, changes nothing.
     let seen = p.host.remote.host.as_ref().unwrap().op.foreign();
+    let song_mark = p.host.remote.song_mark.0;
     let run = |seq: u64, value: serde_json::Value, param: &str| ToHost::Run {
         copy: 1,
+        song_mark,
         seq,
         seen,
         name: "plugin.param.set".into(),

@@ -273,6 +273,174 @@ fn an_edit_the_host_s_song_no_longer_has_a_place_for_is_counted_and_said() {
     );
 }
 
+/// The first clip of `s`'s song.
+fn first_clip(s: &Studio) -> String {
+    s.project()
+        .tracks
+        .values()
+        .find_map(|t| t.clips.first().map(|c| c.id.to_string()))
+        .expect("the sample has clips")
+}
+
+fn has_clip(s: &Studio, id: &str) -> bool {
+    s.project()
+        .tracks
+        .values()
+        .any(|t| t.clips.iter().any(|c| c.id.to_string() == id))
+}
+
+/// The host's song is replaced by the one in `dir`, as when it is opened there.
+fn open_on_host(p: &mut Pair, dir: &std::path::Path) {
+    p.host.song.open(dir).unwrap();
+    p.host.song_replaced(Ok(None));
+}
+
+/// Edits on their way as the link is cut (before they came, after they ran with their answers
+/// cut, and as the history move after them goes), and the host's person opens another song
+/// meanwhile, whose ids are the same: none of them goes to it. How many were not sent again
+/// is said here, and both sides have the other song as it is.
+#[test]
+fn edits_kept_while_the_link_was_down_do_not_go_to_another_song_opened_on_the_host() {
+    // Steps of the test's clock: the round trip is 20 of them.
+    for at in [0, 15, 25] {
+        let folder = tempfile::tempdir().unwrap();
+        let other = folder.path().join("Other");
+        Studio::sample().song.save_as(&other).unwrap();
+        let (mut p, way) = cuttable();
+        let clip = first_clip(&p.near);
+        p.near
+            .song
+            .run("clip.delete", json!({"ids": [clip]}))
+            .unwrap();
+        p.near
+            .song
+            .run("track.add.audio", json!({"name": "Kept"}))
+            .unwrap();
+        p.near.song.run("history.undo", json!({})).unwrap();
+        for _ in 0..at {
+            p.step();
+        }
+        cut(&mut p, &way);
+        let waiting = p.near.song.shadow().unwrap().waiting();
+        assert!(waiting > 0, "{at}: something waits");
+        open_on_host(&mut p, &other);
+        let opened = p.host.project().content_hash();
+        assert!(has_clip(&p.host, &clip), "{at}: the same ids");
+        resume(&mut p);
+        assert_eq!(
+            p.host.project().content_hash(),
+            opened,
+            "{at}: none went to it"
+        );
+        assert_eq!(dropped(&p), waiting, "{at}");
+        assert_eq!(
+            p.near.error,
+            Some(crate::remote::link::reopened_text(waiting)),
+            "{at}"
+        );
+        assert_eq!(
+            p.host.project().content_hash(),
+            p.near.project().content_hash(),
+            "{at}"
+        );
+        // Edits go on as before, on this song.
+        p.near.error = None;
+        p.near
+            .song
+            .run("track.add.audio", json!({"name": "After"}))
+            .unwrap();
+        p.settle();
+        assert_eq!(named(&p.host, "After"), 1, "{at}");
+    }
+}
+
+/// An edit that ran on the host, its answer cut on its way back, and Xirius on the host
+/// started again with the song as it kept it: the host no longer knows what it took, so
+/// nothing is sent again, it is said, and the edit is in the song once.
+#[test]
+fn an_edit_whose_answer_was_cut_is_not_sent_again_to_a_host_started_again() {
+    let folder = tempfile::tempdir().unwrap();
+    let (mut p, way) = cuttable_saved(folder.path());
+    p.near
+        .song
+        .run("track.add.audio", json!({"name": "Once"}))
+        .unwrap();
+    // Run there; its answer is on its way back.
+    p.until(|p| named(&p.host, "Once") == 1);
+    cut(&mut p, &way);
+    assert_eq!(p.near.song.shadow().unwrap().waiting(), 1);
+    // The host's Xirius ends and starts again, the song as it was kept with the edit.
+    let kept = folder.path().join("Kept");
+    p.host.song.save_as(&kept).unwrap();
+    let mut again = Studio::sample();
+    again.song.open(&kept).unwrap();
+    again.song_replaced(Ok(None));
+    p.host = again;
+    resume(&mut p);
+    assert_eq!(named(&p.host, "Once"), 1, "not run twice");
+    assert_eq!(dropped(&p), 1);
+    assert_eq!(p.near.error, Some(crate::remote::link::reopened_text(1)));
+    assert_eq!(
+        p.host.project().content_hash(),
+        p.near.project().content_hash()
+    );
+}
+
+/// Edits made here while another song asked for opens on the host, the link up: they were
+/// made on the song that goes, and none of them lands on the one that opens.
+#[test]
+fn edits_made_while_another_song_opens_on_the_host_do_not_land_on_it() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut host = Studio::sample();
+    host.keep = crate::keep::Keep::at(folder.path().join("keep"));
+    let other = folder.path().join("Other");
+    Studio::sample().song.save_as(&other).unwrap();
+    host.keep
+        .remember(&other, "Other", false, xirius_core::store::now_ms());
+    host.keep.settle_recent();
+    let mut p = Pair::link_to(host, wire::pair(ROUND_TRIP / 2));
+    p.near.remote.ask(ToHost::Resend).unwrap();
+    p.until(|p| resumed(p));
+    p.until(|p| p.near.remote.songs().iter().any(|s| s.name == "Other"));
+    let number = p
+        .near
+        .remote
+        .songs()
+        .iter()
+        .find(|s| s.name == "Other")
+        .unwrap()
+        .number;
+    p.near.remote.open_song(number).unwrap();
+    // The ask is on its way first; these follow it.
+    p.step();
+    let clip = first_clip(&p.near);
+    p.near
+        .song
+        .run("clip.delete", json!({"ids": [clip]}))
+        .unwrap();
+    p.near
+        .song
+        .run("track.add.audio", json!({"name": "Late"}))
+        .unwrap();
+    p.until_heard(|p| {
+        if p.near.remote.question().is_some() {
+            p.near.remote.answer(crate::unsaved::Choice::Discard);
+        }
+        p.host.song.dir().as_deref() == Some(other.as_path())
+            && p.near.remote.opening().is_none()
+            && resumed(p)
+    });
+    p.settle();
+    assert_eq!(named(&p.host, "Late"), 0);
+    assert!(has_clip(&p.host, &clip));
+    assert_eq!(dropped(&p), 2);
+    assert_eq!(p.near.error, Some(crate::remote::link::reopened_text(2)));
+    assert_eq!(
+        p.host.project().content_hash(),
+        p.near.project().content_hash()
+    );
+}
+
 /// Cut while the host plays: the host's player stops with the device gone, and once the link
 /// is back this side shows it as it is there, the songs the same; played again, its sound
 /// comes again.

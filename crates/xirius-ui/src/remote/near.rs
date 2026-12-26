@@ -8,6 +8,8 @@
 //! every edit before it is answered. When the host's song changed by itself first, the host
 //! does not run the edit and says so; the edits on the way are made again on the host's song
 //! and sent again, in their order, and one that no longer makes sense is dropped and counted.
+//! When the host's song arrives whole as another song (opened there, or opened again as
+//! Xirius started there again), what waits is not sent again, and is counted.
 
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::sync::Arc;
@@ -38,6 +40,10 @@ struct Pending {
 pub(crate) struct Shadow {
     /// This copy's mark: the host says by it which of its edits it took, over any link.
     copy: u64,
+    /// The host's song this is a copy of, once it arrived whole ([`Bulk::Song`]'s mark).
+    ///
+    /// [`Bulk::Song`]: xirius_remote::proto::Bulk::Song
+    song_mark: Option<u64>,
     /// The host's song as last confirmed.
     base: Arc<Project>,
     /// The host's own changes taken.
@@ -53,6 +59,9 @@ pub(crate) struct Shadow {
     outbox: Vec<ToHost>,
     /// Edits made here and dropped: the host's change came first and they no longer apply.
     dropped: usize,
+    /// Edits made here and not sent again: the host's song came whole as another song (opened
+    /// there, or opened again as Xirius started again), which may or may not have them.
+    reopened: usize,
     /// The link is down: edits are refused and the song stays as it is.
     offline: bool,
     /// The host does not answer for now: new edits are refused, and what waits stays.
@@ -71,7 +80,8 @@ pub(crate) struct Shadow {
 impl Shadow {
     pub(crate) fn new(now: Instant) -> Shadow {
         Shadow {
-            copy: xirius_remote::proto::new_copy(),
+            copy: xirius_remote::proto::new_mark(),
+            song_mark: None,
             base: Arc::new(Project::new("")),
             seen: 0,
             pending: VecDeque::new(),
@@ -81,6 +91,7 @@ impl Shadow {
             head: Head::default(),
             outbox: Vec::new(),
             dropped: 0,
+            reopened: 0,
             offline: true,
             silent: false,
             active_at: now,
@@ -124,6 +135,12 @@ impl Shadow {
     /// Takes the count of edits dropped since the last call.
     pub(crate) fn take_dropped(&mut self) -> usize {
         std::mem::take(&mut self.dropped)
+    }
+
+    /// Takes the count of edits not sent again since the last call: the host's song came as
+    /// another song.
+    pub(crate) fn take_reopened(&mut self) -> usize {
+        std::mem::take(&mut self.reopened)
     }
 
     pub(crate) fn take_outbox(&mut self) -> Vec<ToHost> {
@@ -225,6 +242,7 @@ impl Shadow {
         if sent {
             self.outbox.push(ToHost::Run {
                 copy: self.copy,
+                song_mark: self.song_mark(),
                 seq,
                 seen: self.seen,
                 name: name.clone(),
@@ -241,6 +259,11 @@ impl Shadow {
         self.touch(now);
     }
 
+    /// The host's song this is a copy of: an edit is made only once it arrived.
+    fn song_mark(&self) -> u64 {
+        self.song_mark.unwrap_or_default()
+    }
+
     fn touch(&mut self, now: Instant) {
         self.active_at = now;
         self.checked = false;
@@ -248,11 +271,15 @@ impl Shadow {
 
     /// The whole song arrived (on opening, after a fingerprint differed, after reconnecting):
     /// it replaces the copy. What waited and the host took (`ran`) is in it already; the rest
-    /// is made again on it, and what was not sent (the link was lost) goes now.
+    /// is made again on it, and what was not sent (the link was lost) goes now. Another song
+    /// than the copy's (`song_mark`: the host opened another, or started again and does not
+    /// know what it took) gets none of what waited: it is let go, and counted.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn take_song(
         &mut self,
         session: &mut Session,
         song: Project,
+        song_mark: u64,
         seen: u64,
         head: Head,
         ran: Option<Ran>,
@@ -262,6 +289,17 @@ impl Shadow {
         self.seen = seen;
         self.head = head;
         self.offline = false;
+        if self
+            .song_mark
+            .replace(song_mark)
+            .is_some_and(|m| m != song_mark)
+        {
+            self.reopened += self.pending.len() + self.held.len();
+            self.pending.clear();
+            self.held.clear();
+            self.awaiting.clear();
+            self.outbox.clear();
+        }
         if let Some(ran) = ran.filter(|r| r.copy == self.copy) {
             self.pending.retain(|p| p.seq > ran.seq);
         }
@@ -370,10 +408,12 @@ impl Shadow {
     }
 
     fn send_unsent(&mut self) {
+        let song_mark = self.song_mark();
         for p in self.pending.iter_mut().filter(|p| !p.sent) {
             p.sent = true;
             self.outbox.push(ToHost::Run {
                 copy: self.copy,
+                song_mark,
                 seq: p.seq,
                 seen: self.seen,
                 name: p.name.clone(),

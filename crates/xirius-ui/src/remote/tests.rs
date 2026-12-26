@@ -225,9 +225,11 @@ fn a_refused_command_and_a_path_the_song_does_not_name_change_nothing() {
         ),
         ("app.quit", json!({})),
     ];
+    let song_mark = p.host.remote.song_mark.0;
     for (seq, (name, args)) in asks.into_iter().enumerate() {
         let ask = ToHost::Run {
             copy: 1,
+            song_mark,
             seq: 1_000 + seq as u64,
             seen: 0,
             name: name.into(),
@@ -328,8 +330,10 @@ fn only_linked_neither_song_nor_the_host_s_sound_changes_until_a_song_is_used() 
     assert!(p.host.remote.awake.is_none());
     // An edit asked before a song is used is refused, and nothing changes on the host.
     let before = p.host.project().content_hash();
+    let song_mark = p.host.remote.song_mark.0;
     let ask = ToHost::Run {
         copy: 1,
+        song_mark,
         seq: 1,
         seen: 0,
         name: "track.add.audio".into(),

@@ -106,6 +106,13 @@ pub(crate) fn dropped_text(dropped: usize) -> String {
     format!("ホストの曲が先に変わったため、この画面での変更 {dropped} 件は入りませんでした")
 }
 
+/// Said when edits made here were not sent again: the host's song came as another song
+/// (opened there, or opened again as Xirius started again). Some may have reached it before
+/// their answer was lost, so it is not said they are not in it.
+pub(crate) fn reopened_text(count: usize) -> String {
+    format!("ホストで曲が開き直されたため、この画面での変更 {count} 件は送り直しませんでした")
+}
+
 /// The copy changed without being sent: a test fails here; in use, the screen goes on.
 fn stray_found() {
     #[cfg(test)]
@@ -476,6 +483,7 @@ impl Studio {
         };
         let taken = match bulk {
             Bulk::Song {
+                song_mark,
                 seen,
                 song,
                 head,
@@ -483,7 +491,7 @@ impl Studio {
                 ..
             } => shadow
                 .whole(&song)
-                .and_then(|p| shadow.take_song(session, p, seen, head, ran, now)),
+                .and_then(|p| shadow.take_song(session, p, song_mark, seen, head, ran, now)),
             Bulk::Texts { texts } => shadow.add_texts(session, texts),
             Bulk::Peaks { .. } => Ok(()),
         };
@@ -498,7 +506,8 @@ impl Studio {
     }
 
     /// Edits of this side the host's song had changed under (by itself, or while the link was
-    /// down) and that no longer apply: counted, and said.
+    /// down) and that no longer apply, or not sent again as the host's song is another:
+    /// counted, and said.
     fn near_dropped(&mut self, link: &mut NearLink) {
         let Some((shadow, _)) = self.song.shadow_mut() else {
             return;
@@ -507,6 +516,11 @@ impl Studio {
         if dropped > 0 {
             link.dropped += dropped;
             self.error = Some(dropped_text(dropped));
+        }
+        let reopened = shadow.take_reopened();
+        if reopened > 0 {
+            link.dropped += reopened;
+            self.error = Some(reopened_text(reopened));
         }
     }
 

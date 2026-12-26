@@ -171,6 +171,19 @@ pub enum Question {
     Unsaved { name: String, new_song: bool },
 }
 
+/// Which song is open on a host, as another device's copy of it knows it (ARC-065): new for
+/// each song opened or made there ([`crate::studio::Studio::song_replaced_with`]), and each
+/// time Xirius starts. A copy of another song, or of one the host may have forgotten edits
+/// of, sends none of its edits again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct SongMark(pub(crate) u64);
+
+impl Default for SongMark {
+    fn default() -> SongMark {
+        SongMark(xirius_remote::proto::new_mark())
+    }
+}
+
 /// Remote control on this device: the host side and the near side. See the module.
 #[derive(Default)]
 pub struct Remote {
@@ -185,6 +198,8 @@ pub struct Remote {
     /// The last edit another device's copy had run here: kept across its links, so an edit it
     /// sends again after the link came back runs only if it did not before (ARC-065).
     pub(crate) ran: Option<xirius_remote::proto::Ran>,
+    /// The song open on this device, as another device's copy of it knows it.
+    pub(crate) song_mark: SongMark,
     /// This device operates another.
     pub(crate) near: Option<link::NearLink>,
     /// The host that took its song back while this device operated it: the song stays shown

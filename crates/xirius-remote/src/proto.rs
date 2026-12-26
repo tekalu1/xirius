@@ -14,7 +14,11 @@
 //!
 //! The link may be lost and made again (ARC-065). The near side keeps what was not answered,
 //! and the host keeps, across links, the last edit it took ([`Ran`]): the whole song it sends
-//! says so, and the near side sends again only the edits after it. None runs twice.
+//! says so, and the near side sends again only the edits after it. None runs twice. The whole
+//! song also says which song it is ([`Bulk::Song`]'s `song_mark`): when the host opened
+//! another song meanwhile, or started again and forgot what it took, the near side sends
+//! nothing again, and says how many it did not send; the host runs no edit made on another
+//! song.
 //!
 //! A message that does not parse, is too large or is not one of these closes the session:
 //! [`decode`] returns an error and never panics.
@@ -31,9 +35,10 @@ use xirius_core::{
 /// The near side's edit number.
 pub type Seq = u64;
 
-/// A mark for a new copy of a host's song on a near side: no other copy, even one the same
-/// device made before, has it. Each edit carries it ([`ToHost::Run`]).
-pub fn new_copy() -> u64 {
+/// A mark no other has, even one the same device made before: of a new copy of a host's song
+/// on a near side (each edit carries it, [`ToHost::Run`]), or of a song opened on a host
+/// ([`Bulk::Song`]).
+pub fn new_mark() -> u64 {
     let mut bytes = [0u8; 8];
     if getrandom::fill(&mut bytes).is_err() {
         // No randomness: the moment, which another copy shares only by chance.
@@ -70,9 +75,12 @@ pub const SILENT_AFTER: std::time::Duration = std::time::Duration::from_secs(5);
 pub enum ToHost {
     /// Runs a command: its arguments as the near side filled them, so the host fills nothing.
     /// `seen` counts the host's own changes the near side had taken when it sent this;
-    /// `copy` marks the near side's copy the edit was made on ([`new_copy`]).
+    /// `copy` marks the near side's copy the edit was made on ([`new_mark`]), and `song_mark`
+    /// the host's song it is a copy of ([`Bulk::Song`]): an edit of a song no longer open
+    /// there is not run.
     Run {
         copy: u64,
+        song_mark: u64,
         seq: Seq,
         seen: u64,
         name: String,
@@ -243,10 +251,13 @@ pub enum Stage {
 #[serde(tag = "t", rename_all = "snake_case")]
 pub enum Bulk {
     /// The whole song: the change from an empty song, its long texts left out and named in
-    /// `later`. `seen` is the count of the host's own changes it includes; `ran`, the last
-    /// edit of a near side's copy the host took, whatever link it came by.
+    /// `later`. `song_mark` marks the song: new each time the host opens or makes a song, and
+    /// each time Xirius starts there ([`new_mark`]). `seen` is the count of the host's own
+    /// changes it includes; `ran`, the last edit of a near side's copy the host took, whatever
+    /// link it came by.
     Song {
         serial: u64,
+        song_mark: u64,
         seen: u64,
         song: SongDelta,
         later: Vec<String>,
@@ -328,6 +339,7 @@ mod tests {
         let asks = [
             ToHost::Run {
                 copy: 7,
+                song_mark: 9,
                 seq: 3,
                 seen: 1,
                 name: "track.add.audio".into(),
