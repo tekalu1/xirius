@@ -9,8 +9,8 @@ use iroh::{
     Endpoint, RelayMode, RelayUrl, SecretKey,
     address_lookup::{AddrFilter, DnsAddressLookup, PkarrPublisher, PkarrResolver},
     endpoint::{
-        ConnectError, ConnectingError, ConnectionError, EndpointHooks, NetReportConfig,
-        PortmapperConfig, VarInt, presets,
+        ConnectError, ConnectingError, ConnectionError, EndpointHooks, IdleTimeout,
+        NetReportConfig, PortmapperConfig, QuicTransportConfig, VarInt, presets,
     },
 };
 
@@ -192,12 +192,23 @@ pub struct Options {
     pub code_lifetime: Duration,
     /// How long one side waits for the other's `Hello`, answer or pairing message.
     pub handshake_timeout: Duration,
-    /// How long one connection attempt may take.
+    /// How long connecting once may take, for a pairing code or an update asked: tried once,
+    /// it waits for a slow first lookup of the host.
     pub connect_timeout: Duration,
+    /// How long one attempt of a link that keeps trying may take to connect. Short: a host that
+    /// is back is reached by the next attempt, not after a long one to a host that was gone.
+    pub attempt_timeout: Duration,
     /// The first wait before reconnecting; doubled each failure.
     pub retry_first: Duration,
     /// The longest wait between reconnection attempts.
     pub retry_max: Duration,
+    /// How long a link hears nothing at all from the other side before it is taken as lost (the
+    /// other PC gone, asleep, or off the network). Counted again from the first keep-alive
+    /// sent after the last word, so a link is found lost about [`Options::keep_alive`] later.
+    pub idle_timeout: Duration,
+    /// How often a link that has nothing to send says it is there, below the network's own
+    /// level: what keeps [`Options::idle_timeout`] from running out while both are there.
+    pub keep_alive: Duration,
 }
 
 impl Default for Options {
@@ -207,8 +218,13 @@ impl Default for Options {
             code_lifetime: CODE_LIFETIME,
             handshake_timeout: Duration::from_secs(10),
             connect_timeout: Duration::from_secs(15),
+            attempt_timeout: Duration::from_secs(5),
             retry_first: Duration::from_secs(1),
-            retry_max: Duration::from_secs(30),
+            retry_max: Duration::from_secs(3),
+            // Found lost about ten seconds after the last word; a few seconds without the
+            // network (Wi-Fi coming back, a slow relay) do not end the link.
+            idle_timeout: Duration::from_secs(8),
+            keep_alive: Duration::from_secs(2),
         }
     }
 }
@@ -277,15 +293,30 @@ pub(crate) struct NoHooks;
 #[cfg(test)]
 impl EndpointHooks for NoHooks {}
 
+/// The links' timing: lost after `idle_timeout` without a word, kept up meanwhile by a word
+/// every `keep_alive`.
+fn transport(options: &Options) -> Result<QuicTransportConfig, LinkError> {
+    let idle = IdleTimeout::try_from(options.idle_timeout)
+        .map_err(|_| LinkError::Bind("idle timeout out of range".into()))?;
+    Ok(QuicTransportConfig::builder()
+        .max_idle_timeout(Some(idle))
+        .keep_alive_interval(options.keep_alive)
+        // iroh keeps each path up by itself, no less often than this.
+        .default_path_keep_alive_interval(options.keep_alive)
+        .build())
+}
+
 /// Makes the endpoint for `settings`. The caller has checked `settings.enabled`.
 pub(crate) async fn bind(
     settings: &Settings,
+    options: &Options,
     key: SecretKey,
     alpns: Vec<Vec<u8>>,
     hooks: Option<impl EndpointHooks + 'static>,
 ) -> Result<Endpoint, LinkError> {
     let mut builder = Endpoint::builder(presets::Minimal)
         .secret_key(key)
+        .transport_config(transport(options)?)
         .alpns(alpns);
     builder = match &settings.network {
         Network::Loopback => builder
@@ -405,9 +436,15 @@ mod tests {
 
         let key = SecretKey::generate();
         let id = key.public();
-        let ep = bind(&Settings::loopback(), key, Vec::new(), None::<NoHooks>)
-            .await
-            .unwrap();
+        let ep = bind(
+            &Settings::loopback(),
+            &Options::default(),
+            key,
+            Vec::new(),
+            None::<NoHooks>,
+        )
+        .await
+        .unwrap();
         let publisher = dns_publisher(format!("http://127.0.0.1:{port}/pkarr").parse().unwrap())
             .into_address_lookup(&ep)
             .unwrap();

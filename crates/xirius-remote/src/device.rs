@@ -55,7 +55,14 @@ impl Device {
         let allowed = store.allowed()?;
         let hosts = store.hosts()?;
         let shared = Arc::new(Shared::new(allowed));
-        let endpoint = net::bind(settings, key, Vec::new(), Some(Gate(shared.clone()))).await?;
+        let endpoint = net::bind(
+            settings,
+            &options,
+            key,
+            Vec::new(),
+            Some(Gate(shared.clone())),
+        )
+        .await?;
         let name = clean_name(name);
         let host = Host::new(
             endpoint.clone(),
