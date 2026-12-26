@@ -1447,6 +1447,7 @@ pub(crate) fn loopback_with(
         h.remote.available() && n.remote.available()
     });
     host.remote.set_accepting(true).unwrap();
+    accepting_saved(&mut host, &mut near).unwrap();
     host.remote.open_code().unwrap();
     let code = host.remote.code().unwrap().text().to_string();
     assert!(!format!("{:?}", host.remote.code().unwrap()).contains(&code));
@@ -1647,6 +1648,121 @@ fn a_revocation_and_a_host_taken_off_are_saved_on_the_link_s_threads() {
     assert!(near.remote.hosts().is_empty());
     let hosts = Store::new(folder.path().join("near")).hosts().unwrap();
     assert!(hosts.peers().is_empty());
+}
+
+/// Closes `s`'s device as the window closing does, and starts it again in the same folder.
+fn start_again(s: &mut Studio, other: &mut Studio, folder: &std::path::Path, name: &str) {
+    use xirius_remote::{Settings, Store};
+    s.remote_window_closed();
+    let end = Instant::now() + Duration::from_secs(60);
+    while crate::ancillary_io::pending() {
+        assert!(Instant::now() < end, "the device closed in a minute");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let store = Store::new(folder.join(name));
+    s.remote.net = Some(Box::new(
+        super::net::Net::start(Settings::loopback(), store, name.into()).unwrap(),
+    ));
+    until_net(s, other, |s, _| s.remote.available());
+    // Same machine: the other side is told where this one listens now.
+    let here = s.remote.device().unwrap();
+    for addr in here.local_addrs() {
+        other
+            .remote
+            .device()
+            .unwrap()
+            .guest()
+            .add_direct_address(here.id(), addr);
+    }
+}
+
+/// Waits for the save of 「ほかの PC からの操作を許可」 to end, and returns how.
+fn accepting_saved(host: &mut Studio, near: &mut Studio) -> Result<(), super::RemoteError> {
+    let mut saved = None;
+    until_net(host, near, |h, _| {
+        saved = h.remote.take_saved();
+        saved.is_some()
+    });
+    saved.unwrap().map_err(|(list, e)| {
+        assert_eq!(list, super::net::List::Accepting);
+        e
+    })
+}
+
+/// 「ほかの PC からの操作を許可」 is kept on the disk: Xirius started again takes the PC it
+/// registered without a code when it was on, and no PC when it was off.
+#[test]
+fn the_permission_to_be_operated_stays_as_it_was_when_xirius_starts_again() {
+    let folder = tempfile::tempdir().unwrap();
+    let (mut host, mut near, hosted) = loopback(folder.path());
+    start_again(&mut host, &mut near, folder.path(), "host");
+    assert!(host.remote.accepting(), "on as it was");
+    near.remote.connect(hosted).unwrap();
+    until_net(&mut host, &mut near, |h, n| {
+        h.remote.host.is_some()
+            && n.remote
+                .link()
+                .is_some_and(|l| l.state == super::LinkState::Ready)
+    });
+    host.remote.set_accepting(false).unwrap();
+    accepting_saved(&mut host, &mut near).unwrap();
+    start_again(&mut host, &mut near, folder.path(), "host");
+    assert!(!host.remote.accepting(), "off as it was");
+    near.remote.connect(hosted).unwrap();
+    // Turned away at the handshake: the near side tries again later.
+    until_net(&mut host, &mut near, |_, n| {
+        n.remote
+            .link()
+            .is_some_and(|l| matches!(l.state, super::LinkState::Reconnecting { .. }))
+    });
+    assert!(host.remote.host.is_none(), "no PC was taken");
+    near.remote.disconnect();
+    // Started again after an update another PC asked for, turned off meanwhile: it stays off.
+    let store = xirius_remote::Store::new(folder.path().join("host"));
+    store
+        .save_resume(&xirius_remote::Resume {
+            from: "0.0.1".into(),
+            at: xirius_remote::store::now_secs(),
+        })
+        .unwrap();
+    start_again(&mut host, &mut near, folder.path(), "host");
+    assert!(
+        !store.dir().join("resume.json").exists(),
+        "the note was read"
+    );
+    assert!(!host.remote.accepting(), "off as it was before the update");
+}
+
+/// A broken file of 「ほかの PC からの操作を許可」 starts it off, and turning it on again mends
+/// it. One that cannot be written is said on the screen, and the setting stays as it was set.
+#[test]
+fn a_broken_permission_file_starts_off_and_one_not_written_is_said() {
+    let folder = tempfile::tempdir().unwrap();
+    let (mut host, mut near, _) = loopback(folder.path());
+    let store = xirius_remote::Store::new(folder.path().join("host"));
+    let file = store.dir().join("accepting.json");
+    std::fs::write(&file, b"{\"on\":").unwrap();
+    start_again(&mut host, &mut near, folder.path(), "host");
+    assert!(!host.remote.accepting(), "broken: off");
+    host.remote.set_accepting(true).unwrap();
+    accepting_saved(&mut host, &mut near).unwrap();
+    assert!(store.accepting(), "mended");
+    // A folder where the file goes: it cannot be written.
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    host.remote.set_accepting(false).unwrap();
+    until_net(&mut host, &mut near, |h, _| {
+        h.remote_tick();
+        h.toast.is_some()
+    });
+    let toast = host.toast.take().unwrap();
+    assert!(toast.alert);
+    assert!(
+        toast.text.starts_with("遠隔の設定を読み書きできません"),
+        "{}",
+        toast.text
+    );
+    assert!(!host.remote.accepting(), "off as it was set");
 }
 
 #[test]

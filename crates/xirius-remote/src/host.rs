@@ -222,13 +222,16 @@ struct Ctx {
     _lock: Arc<DirLock>,
 }
 
-/// The host side of a [`crate::Device`]. Accepting is off until [`Host::set_accepting`].
+/// The host side of a [`crate::Device`]. Accepting is off until [`Host::set_accepting`], or
+/// on from the start when it was on as last saved ([`Host::save_accepting`]).
 pub struct Host {
     ctx: Arc<Ctx>,
     events: tokio::sync::Mutex<mpsc::Receiver<HostEvent>>,
     accept_task: JoinHandle<()>,
     timer: Mutex<Option<AbortHandle>>,
     relay: Option<RelayUrl>,
+    /// Held while whether devices may connect is saved: one save at a time.
+    saving: Mutex<()>,
 }
 
 impl fmt::Debug for Host {
@@ -267,6 +270,7 @@ impl Host {
             accept_task,
             timer: Mutex::new(None),
             relay,
+            saving: Mutex::new(()),
         }
     }
 
@@ -300,6 +304,15 @@ impl Host {
                 c.close(CloseCode::NotAccepting.var(), b"");
             }
         }
+    }
+
+    /// Saves whether devices may connect, for the next start ([`crate::Device::start`]). It
+    /// saves the state as it is once the save before it ended, so the last save written has
+    /// the last change. It waits for the disk: not for the screen's thread.
+    pub fn save_accepting(&self) -> Result<bool, LinkError> {
+        let _one = self.saving.lock().unwrap_or_else(|e| e.into_inner());
+        self.ctx.store.save_accepting(self.is_accepting())?;
+        Ok(true)
     }
 
     /// Offers the update from a device whose version differs, telling how it stands; `None`

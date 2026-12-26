@@ -48,17 +48,19 @@ pub(crate) struct Net {
     saved: (mpsc::Sender<Saved>, mpsc::Receiver<Saved>),
 }
 
-/// The end of a change of a list of PCs saved on the link's threads: `Err` when it was not
-/// saved, with which list it was.
+/// The end of a change saved on the link's threads: `Err` when it was not saved, with what
+/// it was.
 pub(crate) type Saved = Result<(), (List, LinkError)>;
 
-/// A list of PCs this device keeps on its disk.
+/// What this device keeps on its disk of the PCs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum List {
     /// The PCs that may operate this one.
     Allowed,
     /// The PCs this one may operate.
     Hosts,
+    /// Whether the PCs allowed may operate this one now (「ほかの PC からの操作を許可」).
+    Accepting,
 }
 
 impl Net {
@@ -172,9 +174,9 @@ impl Net {
         f()
     }
 
-    /// Changes a list of PCs on the link's threads, where it waits for the disk: the device
-    /// saves it while it holds the list, so the last save has every change. `f` says whether
-    /// it was saved; [`Net::take_saved`] tells how it ended.
+    /// Changes a list of PCs (or saves whether they may connect) on the link's threads, where
+    /// it waits for the disk: the device saves it while it holds it, so the last save has
+    /// every change. `f` says whether it was saved; [`Net::take_saved`] tells how it ended.
     pub(crate) fn save(
         &self,
         list: List,

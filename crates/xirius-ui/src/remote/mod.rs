@@ -269,9 +269,14 @@ impl Remote {
         self.device().is_ok_and(|d| d.host().is_accepting())
     }
 
-    /// Lets registered devices connect, or turns them away (closing the one connected).
+    /// Lets registered devices connect, or turns them away (closing the one connected). It is
+    /// kept for the next start, saved on the link's threads; [`Remote::take_saved`] says if it
+    /// could not be.
     pub fn set_accepting(&mut self, on: bool) -> Result<(), RemoteError> {
         self.within(|d| d.host().set_accepting(on))?;
+        if let Some(net) = &self.net {
+            net.save(net::List::Accepting, |d| d.host().save_accepting());
+        }
         if !on {
             // Turning devices away closes the code too: it is not shown again when they may
             // connect once more.
@@ -339,8 +344,8 @@ impl Remote {
         Ok(())
     }
 
-    /// How a change of a list of PCs ended, once each: `Err` with the list and why when it
-    /// could not be saved.
+    /// How a change of a list of PCs (or of 「ほかの PC からの操作を許可」) ended, once each:
+    /// `Err` with which and why when it could not be saved.
     pub(crate) fn take_saved(&mut self) -> Option<Result<(), (net::List, RemoteError)>> {
         let done = self.net.as_ref()?.take_saved()?;
         Some(done.map_err(|(list, e)| (list, RemoteError::Link(e))))

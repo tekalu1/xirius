@@ -66,6 +66,11 @@ impl Device {
             settings.code_relay(),
             lock.clone(),
         );
+        // Registered devices may connect again if the person let them last time
+        // ([`Host::save_accepting`]); the code is never kept.
+        if store.accepting() {
+            host.set_accepting(true);
+        }
         let guest = Guest::new(endpoint.clone(), store, hosts, options, name, lock.clone());
         Ok(Device {
             endpoint,

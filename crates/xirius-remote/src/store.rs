@@ -1,4 +1,4 @@
-//! The device key and the registered devices.
+//! The device key, the registered devices, and whether they may connect.
 //!
 //! Nothing here touches the disk until it is asked to: [`Store::new`] only remembers the folder,
 //! and the key is made by the first [`Store::device_key_or_create`]. The files are readable by
@@ -22,6 +22,9 @@ const ALLOWED_FILE: &str = "allowed.json";
 const HOSTS_FILE: &str = "hosts.json";
 const LOCK_FILE: &str = "lock";
 const RESUME_FILE: &str = "resume.json";
+const ACCEPTING_FILE: &str = "accepting.json";
+/// Whether devices may connect is a few bytes; anything larger is not ours.
+const ACCEPTING_LIMIT: u64 = 1024;
 /// A list is a few hundred bytes per device; anything this large is not one of ours.
 const LIST_LIMIT: u64 = 1 << 20;
 /// A note older than this is not an update's: it is thrown away unread.
@@ -141,6 +144,29 @@ impl Store {
 
     pub fn save_hosts(&self, list: &PeerList) -> io::Result<()> {
         write_list(&self.dir, &self.dir.join(HOSTS_FILE), list)
+    }
+
+    /// Whether registered devices may connect, as the person last set it. Off when it was
+    /// never saved, or the file cannot be read, is broken or is too large.
+    pub fn accepting(&self) -> bool {
+        let Ok(file) = private_file(&self.dir.join(ACCEPTING_FILE), false) else {
+            return false;
+        };
+        let mut text = Vec::new();
+        if file
+            .take(ACCEPTING_LIMIT + 1)
+            .read_to_end(&mut text)
+            .is_err()
+            || text.len() as u64 > ACCEPTING_LIMIT
+        {
+            return false;
+        }
+        serde_json::from_slice::<Accepting>(&text).is_ok_and(|a| a.on)
+    }
+
+    /// Keeps whether registered devices may connect, for [`Store::accepting`].
+    pub fn save_accepting(&self, on: bool) -> io::Result<()> {
+        write_list(&self.dir, &self.dir.join(ACCEPTING_FILE), &Accepting { on })
     }
 
     /// Leaves the note an update asked from another device reads as Xirius starts again
@@ -347,6 +373,12 @@ fn read_list(path: &Path) -> io::Result<PeerList> {
     }
     serde_json::from_slice(&text)
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "登録した端末の一覧を読めません"))
+}
+
+/// The file of [`Store::accepting`].
+#[derive(Serialize, Deserialize)]
+struct Accepting {
+    on: bool,
 }
 
 /// What Xirius, closed to put in an update another device asked for, picks up as it starts
@@ -615,6 +647,30 @@ mod tests {
         store.drop_resume().unwrap();
         store.drop_resume().unwrap();
         assert_eq!(store.take_resume(now), None);
+    }
+
+    #[test]
+    fn accepting_is_kept_and_off_when_missing_broken_or_too_large() {
+        let (_d, store) = store();
+        assert!(!store.accepting());
+        assert!(!store.dir().exists(), "reading makes nothing");
+        store.save_accepting(true).unwrap();
+        assert!(store.accepting());
+        store.save_accepting(false).unwrap();
+        assert!(!store.accepting());
+        let path = store.dir().join(ACCEPTING_FILE);
+        for broken in [
+            &b"{\"on\":"[..],
+            b"true",
+            b"{\"on\":1}",
+            format!("{{\"on\":true{}}}", " ".repeat(2048)).as_bytes(),
+        ] {
+            fs::write(&path, broken).unwrap();
+            assert!(!store.accepting());
+        }
+        // Saved again, it is read again.
+        store.save_accepting(true).unwrap();
+        assert!(store.accepting());
     }
 
     #[test]

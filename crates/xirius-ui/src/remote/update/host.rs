@@ -414,10 +414,10 @@ impl Studio {
         }
     }
 
-    /// Xirius started again after an update another device asked for: it takes devices
-    /// again, and says whether the update took.
+    /// Xirius started again after an update another device asked for: says whether the
+    /// update took. It takes devices again as it did before the update, by what was saved
+    /// ([`xirius_remote::Device::start`]): one turned away meanwhile stays so.
     pub(crate) fn update_resumed(&mut self, note: xirius_remote::Resume) {
-        let _ = self.remote.set_accepting(true);
         if note.from == update::CURRENT {
             self.remote.serving.failed = Some(NOT_TAKEN.into());
         }
