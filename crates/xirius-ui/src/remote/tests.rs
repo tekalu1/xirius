@@ -1864,6 +1864,51 @@ fn taken_back_over_the_loopback_the_song_stays_under_a_card_that_takes_it_again(
     assert!(!host.remote.operated());
 }
 
+/// 「閉じる」 on another PC's song (its menu: `project.close`) ends the link as 「切断」 does: this
+/// PC's own start screen comes back, and the song stays open on its PC. A notice said on that
+/// song is not left on the start screen, and one on the start screen not on the song opened.
+#[test]
+fn closing_another_pcs_song_cuts_the_link_and_leaves_no_notice_behind() {
+    let folder = tempfile::tempdir().unwrap();
+    let (mut host, mut near, hosted) = loopback(folder.path());
+    use_open(&mut host, &mut near);
+    near.home = None;
+    let song = host.project().name.clone();
+    let hash = host.project().content_hash();
+    assert!(near.toggle_record());
+    assert!(near.toast.is_some(), "the refusal is said");
+    let g = near.geometry(1440.0, 860.0);
+    near.run_parsed(&g, "project.close".into(), serde_json::Map::new(), false);
+    until_net(&mut host, &mut near, |h, n| {
+        n.remote_tick();
+        n.song.shadow().is_none() && !h.remote.operated()
+    });
+    assert!(near.home.is_some(), "the start screen");
+    assert!(near.opening.is_none(), "nothing of this PC's opens");
+    assert!(near.remote.near.is_none());
+    assert!(near.transport.far.is_none());
+    assert!(
+        near.toast.is_none(),
+        "the refusal is not left on the start screen"
+    );
+    assert_eq!(host.project().name, song, "the song stays open there");
+    assert_eq!(host.project().content_hash(), hash);
+    // Opened again from the start screen: what the start screen said does not follow.
+    near.warn("この画面での案内".into(), None);
+    near.remote_choose(Some(hosted));
+    until_net(&mut host, &mut near, |h, n| {
+        h.remote.host.is_some()
+            && n.remote
+                .link()
+                .is_some_and(|l| l.state == super::LinkState::Ready)
+    });
+    use_open(&mut host, &mut near);
+    assert!(
+        near.toast.is_none(),
+        "the start screen's notice is gone with it"
+    );
+}
+
 /// Taken back while only linked (the start screen, no song of the host's open): the start
 /// screen says the host's screen took it, not that the host cannot be reached.
 #[test]

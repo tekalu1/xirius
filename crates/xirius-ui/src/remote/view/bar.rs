@@ -485,7 +485,7 @@ impl Studio {
     }
 
     /// 「切断」: the link ends here.
-    fn remote_cut(&mut self) {
+    pub(crate) fn remote_cut(&mut self) {
         self.remote_view.menu = false;
         self.remote_view.lost_since = None;
         self.remote_view.was_ready = false;

@@ -864,6 +864,8 @@ impl crate::studio::Studio {
         self.song = crate::song::Song::empty_after(&self.song);
         self.transport.far = None;
         self.transport.playing = false;
+        // What was said on that song is not left on the start screen.
+        self.toast = None;
         let mut home = crate::home::Home::default();
         home.choose(self.remote.view.is_some().then_some(host));
         self.home = Some(home);
