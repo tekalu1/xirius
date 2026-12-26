@@ -1069,6 +1069,17 @@ fn the_ais_looks_are_answered_on_a_host_another_pc_operates() {
     assert!(track_named(&p.host, "After").is_some());
 }
 
+/// A look the AI asks on a host another PC operates is answered on the worker and goes no
+/// further: a refused `transport.status` said 「保存できません」 on the host's screen.
+#[test]
+fn the_ais_look_on_a_host_another_pc_operates_leaves_the_saved_mark_alone() {
+    let mut p = Pair::new();
+    p.host.bind_window_io();
+    assert!(p.host.remote.operated());
+    crate::review_io_tests::looks_leave_the_saved_mark_alone(&mut p.host, "operated");
+    assert!(p.host.remote.operated(), "the other PC still operates it");
+}
+
 #[test]
 fn a_plug_in_state_of_megabytes_holds_back_neither_the_edits_nor_the_sound_on_a_slow_link() {
     use xirius_session::output::OutputMode;

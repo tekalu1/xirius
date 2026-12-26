@@ -446,6 +446,68 @@ fn external_reads_preserve_note_move_and_resize_until_mouse_up_and_undo() {
     }
 }
 
+/// A look from outside in the middle of a drag (MCP-009) leaves the saved mark as it was.
+#[test]
+fn a_look_in_the_middle_of_a_drag_leaves_the_saved_mark_alone() {
+    use crate::tools::Mods;
+    let root = crate::shot::TestFolder::new("xirius-ui-review-");
+    let mut s = Studio::sample();
+    s.song.save_as(&root.path().join("song")).unwrap();
+    let g = s.geometry(1440.0, 820.0);
+    s.roll.center(&s.roll_ctx(&g).unwrap());
+    let ctx = s.roll_ctx(&g).unwrap();
+    let n = ctx.notes()[0];
+    let v = s.roll.view(&ctx);
+    let from = (
+        v.x(n.start) + v.px(n.length) / 2.0,
+        v.y(n.pitch) + v.row_h / 2.0,
+    );
+    let to = (from.0 + v.px(i64::from(ctx.project.ppq)), from.1);
+    s.bind_window_io();
+    let out = s.roll.down(&ctx, from.0, from.1, Mods::NONE, 1);
+    s.apply_roll(&g, out);
+    let out = s.roll.moved(&ctx, to.0, to.1, Mods::NONE);
+    s.apply_roll(&g, out);
+    assert!(s.roll.drag.is_some());
+    looks_leave_the_saved_mark_alone(&mut s, "a drag");
+    assert!(s.roll.drag.is_some(), "the drag goes on");
+}
+
+/// A look from outside answered on the worker while something else holds the song goes no
+/// further than the AI: answered or refused, it says neither that the song could not be saved
+/// nor that it was. Only a write says either (a refused look said 「保存できません」).
+pub(crate) fn looks_leave_the_saved_mark_alone(s: &mut Studio, during: &str) {
+    let mark = |s: &Studio| {
+        (
+            s.keep.failed.clone(),
+            s.toast.as_ref().map(|t| (t.text.clone(), t.alert)),
+            s.error.clone(),
+        )
+    };
+    let ask = |s: &mut Studio, name: &str, raw: Value| {
+        let call = request(s, name, raw, RunOptions::human());
+        if let Some(save) = &mut s.saving {
+            save.since = Instant::now() + Duration::from_secs(3600);
+        }
+        s.wait_for_save();
+        call.join().unwrap()
+    };
+    // A save that failed before is still said to have failed after a look is answered.
+    s.save_failed(&CmdError::io("ディスクがいっぱいです"));
+    let before = mark(s);
+    assert!(before.0.is_some() && before.1.is_some());
+    let answered = ask(s, "track.list", json!({}));
+    assert!(answered.is_ok(), "{during}: {:?}", answered.err());
+    assert_eq!(mark(s), before, "{during}: an answered look");
+    // Nothing failed: a refused look does not say the song could not be saved.
+    s.keep.failed = None;
+    s.toast = None;
+    let before = mark(s);
+    let refused = ask(s, "plugin.param.list", json!({"id": "plg_999999"}));
+    assert!(refused.is_err(), "{during}: a look at no plugin is refused");
+    assert_eq!(mark(s), before, "{during}: a refused look");
+}
+
 #[test]
 fn external_reads_and_automatic_adoption_preserve_held_pc_keys() {
     let (_root, mut s) = setup();

@@ -1091,6 +1091,12 @@ impl Studio {
         };
         // design-lint: allow(ui-blocking-io) PRJ-031: worker.is_finished was observed above; this only claims a finished result.
         let (session, result) = worker.join().expect("save worker catches panics");
+        // A look from outside beside the person or another PC (MCP-009, ARC-063): its answer is
+        // the AI's alone. Neither the saved mark, nor a notice, nor an update waiting is touched
+        // by it, answered or refused; only what failed to be written is said, as for any work.
+        let look = save.operation.is_none()
+            && save.command.is_none()
+            && save.mcp.as_ref().is_some_and(|m| !m.told);
         let operation_command = save.operation.and_then(|_| {
             save.command
                 .clone()
@@ -1129,7 +1135,9 @@ impl Studio {
                 self.save_succeeded();
             }
         }
-        if let Err(error) = &result {
+        if let Err(error) = &result
+            && !look
+        {
             self.fail_macro(error.to_string());
         }
         if let Some(error) = failures.first() {
@@ -1150,6 +1158,12 @@ impl Studio {
                 self.ai_complete(&mcp.job.command, &reply, mcp.before);
             }
             mcp.job.answer(reply);
+        }
+        if look {
+            if let Some(error) = save.record_error {
+                self.error = Some(error);
+            }
+            return true;
         }
         if let Some((name, raw, _, _)) = operation_command {
             if let Some(command) = save.palette_query {
