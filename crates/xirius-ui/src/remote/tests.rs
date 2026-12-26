@@ -529,6 +529,78 @@ fn the_save_mark_here_is_the_host_s() {
     assert!(saved.contains(&same(&mut p)));
 }
 
+/// An edit and a save from here, answered at once: the mark goes one way only. Unsaved from
+/// the edit until the save is asked, then saving and saved, never back to unsaved or saved
+/// between; a copy (nothing changed) leaves it as it is.
+#[test]
+fn the_save_mark_here_does_not_flicker_as_edits_and_saves_are_answered() {
+    use crate::keep::SaveMark;
+    let folder = tempfile::tempdir().unwrap();
+    let mut host = Studio::new(crate::song::Song::empty());
+    host.song
+        .run("track.add.audio", json!({"name": "Saved"}))
+        .unwrap();
+    host.song.save_as(&folder.path().join("Saved")).unwrap();
+    host.after_edit();
+    let mut p = Pair::link_to(host, wire::pair(ROUND_TRIP / 2));
+    p.near.remote.ask(ToHost::Resend).unwrap();
+    p.until(|p| p.near.song.shadow().is_some_and(|s| !s.is_offline()));
+    p.settle();
+    let saved = [SaveMark::Saved, SaveMark::Saving];
+    p.until(|p| p.host.save_mark() == SaveMark::Saved && p.near.save_mark() == SaveMark::Saved);
+    let track = track_named(&p.near, "Saved").unwrap();
+    // A copy: nothing to save.
+    p.near
+        .song
+        .run("edit.copy", json!({"ids": [track]}))
+        .unwrap();
+    assert_eq!(p.near.song.shadow().map(|s| s.waiting()), Some(1));
+    for _ in 0..20 {
+        assert_eq!(
+            p.near.save_mark(),
+            SaveMark::Saved,
+            "a copy changes nothing"
+        );
+        p.step();
+    }
+    p.settle();
+    // An edit.
+    p.near
+        .song
+        .run("track.volume.set", json!({"ids": [track], "db": -3.0}))
+        .unwrap();
+    for _ in 0..50 {
+        assert_eq!(
+            p.near.save_mark(),
+            SaveMark::Unsaved,
+            "the edit is not saved"
+        );
+        p.step();
+    }
+    p.settle();
+    assert_eq!(p.near.save_mark(), SaveMark::Unsaved);
+    // A save.
+    assert!(p.near.start_save());
+    let mut seen = vec![p.near.save_mark()];
+    p.until(|p| {
+        // The mark says saving a moment after a save, on the clock.
+        std::thread::sleep(Duration::from_millis(1));
+        let m = p.near.save_mark();
+        if seen.last() != Some(&m) {
+            seen.push(m);
+        }
+        p.near.song.shadow().is_some_and(|s| s.waiting() == 0)
+            && p.host.save_mark() == SaveMark::Saved
+            && m == SaveMark::Saved
+    });
+    assert_eq!(
+        seen,
+        [SaveMark::Saving, SaveMark::Saved],
+        "saving, then saved: {seen:?}"
+    );
+    assert!(saved.contains(&p.host.save_mark()));
+}
+
 /// A host whose new song has a change not saved, and that saved a song in `folder/Songs`
 /// before.
 fn host_with_a_new_song(folder: &std::path::Path) -> Studio {

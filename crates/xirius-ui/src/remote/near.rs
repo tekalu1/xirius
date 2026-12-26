@@ -21,7 +21,7 @@ use xirius_core::delta::SongDelta;
 use xirius_core::model::Project;
 use xirius_core::session::RunOptions;
 use xirius_core::{CmdError, Session};
-use xirius_remote::proto::{Head, Ran, Seq, ToHost, ToNear};
+use xirius_remote::proto::{Head, Ran, SaveState, Seq, ToHost, ToNear};
 
 /// A quiet second (nothing waiting, nothing arriving) before the fingerprints are compared.
 pub(crate) const QUIET: Duration = Duration::from_secs(1);
@@ -34,6 +34,33 @@ struct Pending {
     here: bool,
     /// Sent with the count of host changes it was made on.
     sent: bool,
+    /// What it does to the song's save mark while it waits.
+    kind: Kind,
+}
+
+/// What a command waiting for the host's answer does to the save mark here.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Kind {
+    /// Changes nothing in the song (a copy, a version kept): the mark stays the host's.
+    Look,
+    /// Changes the song: not saved, whatever the host said before.
+    Edit,
+    /// Saves the song: saving, as this PC's own save is while it writes.
+    Save,
+}
+
+impl Kind {
+    fn of(session: &Session, name: &str) -> Kind {
+        use xirius_core::command::Handler;
+        match name {
+            "project.save" => Kind::Save,
+            "version.save" => Kind::Look,
+            _ => match session.registry().get(name).map(|d| &d.handler) {
+                Some(Handler::Read(_)) => Kind::Look,
+                _ => Kind::Edit,
+            },
+        }
+    }
 }
 
 /// The near side's song: what [`crate::song::Song`] keeps while it shows a host's song.
@@ -52,7 +79,7 @@ pub(crate) struct Shadow {
     /// Edits sent on a song the host has since changed: their [`ToNear::Retry`] is awaited
     /// before anything is sent again, so the host runs them in their order.
     awaiting: BTreeSet<Seq>,
-    /// History moves waiting for every edit to be answered.
+    /// History moves waiting for every edit to be answered (each changes the song).
     held: VecDeque<(String, Map<String, Value>)>,
     next_seq: Seq,
     head: Head,
@@ -148,6 +175,7 @@ impl Shadow {
     }
 
     /// The link is cut: nothing of the host's (its song, its save mark) is fresh.
+    #[cfg(test)]
     pub(crate) fn is_offline(&self) -> bool {
         self.offline
     }
@@ -168,6 +196,30 @@ impl Shadow {
     /// refused, saying so, and what was sent waits for its answer as it is.
     pub(crate) fn set_silent(&mut self, silent: bool) {
         self.silent = silent;
+    }
+
+    /// The save mark here: the host's, as it last said, unless something waits for its
+    /// answer. The newest waiting that changes the song says: an edit is not saved, a save is
+    /// saving. While the link is cut or the host does not answer, there is none: the host
+    /// may save, or close the song, meanwhile.
+    pub(crate) fn save_state(&self) -> SaveState {
+        if self.offline || self.silent {
+            return SaveState::Hidden;
+        }
+        let newest = if self.held.is_empty() {
+            self.pending
+                .iter()
+                .rev()
+                .map(|p| p.kind)
+                .find(|k| *k != Kind::Look)
+        } else {
+            Some(Kind::Edit)
+        };
+        match newest {
+            Some(Kind::Edit) => SaveState::Unsaved,
+            Some(Kind::Save) => SaveState::Saving,
+            _ => self.head.mark,
+        }
     }
 
     /// Runs `name` for the person. `None` when it is the near side's own (a look, a setting):
@@ -214,11 +266,12 @@ impl Shadow {
             Value::Null => Map::new(),
             _ => return Err("引数が正しくありません".into()),
         };
+        let kind = Kind::of(session, name);
         if mark == Some(Mark::Far) {
             if name.starts_with("history.") && !self.pending.is_empty() {
                 self.held.push_back((name.to_string(), raw));
             } else {
-                self.push(name.to_string(), raw, false, now);
+                self.push(name.to_string(), raw, false, kind, now);
             }
             return Ok(Value::Null);
         }
@@ -231,11 +284,18 @@ impl Shadow {
                 &RunOptions::human().filled(),
             )
             .map_err(|e| e.to_string())?;
-        self.push(name.to_string(), filled, true, now);
+        self.push(name.to_string(), filled, true, kind, now);
         Ok(result.data)
     }
 
-    fn push(&mut self, name: String, args: Map<String, Value>, here: bool, now: Instant) {
+    fn push(
+        &mut self,
+        name: String,
+        args: Map<String, Value>,
+        here: bool,
+        kind: Kind,
+        now: Instant,
+    ) {
         let seq = self.next_seq;
         self.next_seq += 1;
         let sent = self.awaiting.is_empty();
@@ -255,6 +315,7 @@ impl Shadow {
             args,
             here,
             sent,
+            kind,
         });
         self.touch(now);
     }
@@ -424,7 +485,7 @@ impl Shadow {
 
     fn release_held(&mut self, now: Instant) {
         if let Some((name, args)) = self.held.pop_front() {
-            self.push(name, args, false, now);
+            self.push(name, args, false, Kind::Edit, now);
         }
     }
 
