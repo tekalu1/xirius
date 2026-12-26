@@ -1950,10 +1950,7 @@ fn the_lost_card_counts_the_edits_not_answered_when_the_link_was_cut() {
         assert!(Instant::now() < end, "not lost in a minute");
         std::thread::sleep(Duration::from_millis(5));
     };
-    assert_eq!(
-        card.body(),
-        "最後の変更 1 件は、相手の PC に届いていないかもしれません"
-    );
+    assert_eq!(card.body(), "最後の変更 1 件は届いていないかもしれません");
     assert_ne!(card.body(), KEPT);
 }
 

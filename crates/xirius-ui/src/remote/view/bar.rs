@@ -153,7 +153,7 @@ impl Card {
             Card::Silent { .. } => NO_EDIT_SILENT.into(),
             Card::Lost { unsent: 0, .. } => KEPT.into(),
             Card::Lost { unsent, .. } => {
-                format!("最後の変更 {unsent} 件は、相手の PC に届いていないかもしれません")
+                format!("最後の変更 {unsent} 件は届いていないかもしれません")
             }
             Card::Using { song, .. } => song.clone(),
         }

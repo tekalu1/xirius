@@ -820,9 +820,10 @@ fn a_press_on_take_covers_the_song_at_once_and_counts_from_the_press() {
 
 /// 「つながりません」 with edits not answered when the link was cut (the history's moves too):
 /// how many may not have reached the host, in place of where the changes are; none, as before.
+/// Two figures and three still fit the card's width, as it is.
 #[test]
 fn a_lost_card_says_how_many_edits_may_not_have_reached_the_host() {
-    let (mut s, _g) = editing();
+    let (mut s, g) = editing();
     let id = stage::sample_id(0);
     stage(&mut s).linked(id, LinkState::Reconnecting { attempt: 1 });
     let _ = s.remote_tick();
@@ -830,19 +831,18 @@ fn a_lost_card_says_how_many_edits_may_not_have_reached_the_host() {
     let card = s.remote_card().expect("the card");
     assert_eq!(card.body(), "変更は、相手の PC に残っています");
     for (n, said) in [
-        (
-            1,
-            "最後の変更 1 件は、相手の PC に届いていないかもしれません",
-        ),
-        (
-            12,
-            "最後の変更 12 件は、相手の PC に届いていないかもしれません",
-        ),
+        (1, "最後の変更 1 件は届いていないかもしれません"),
+        (12, "最後の変更 12 件は届いていないかもしれません"),
+        (999, "最後の変更 999 件は届いていないかもしれません"),
     ] {
         stage(&mut s).unsent = n;
         let card = s.remote_card().expect("the card");
         assert!(matches!(card, Card::Lost { retry: true, .. }));
         assert_eq!(card.body(), said);
+        // The body's room on the card: its width less the padding each side.
+        let room = super::bar::card_rects(&g, &card).0.w - 32.0;
+        let w = crate::browser::text_width(&card.body(), xirius_design::FontSize::Body);
+        assert!(w <= room, "{said}: {w} of {room}");
     }
 }
 
