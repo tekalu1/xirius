@@ -385,6 +385,46 @@ impl Studio {
         self.remote_view.menu.then_some(Hit::Remote(Spot::Away))
     }
 
+    /// A card covers the screen and nothing is drawn over it: a question before the song is
+    /// replaced, this PC's opening and a save's veil are drawn over the card, and take their
+    /// own presses first.
+    pub(crate) fn remote_card_holds(&self) -> bool {
+        self.unsaved.is_none()
+            && self.saving.is_none()
+            && (self.opening.is_none() || self.sound_preparing())
+            && self.remote_card().is_some()
+    }
+
+    /// What the card that covers the screen has at a point: one of its buttons, or the rest of
+    /// it. The near side's cards leave the top bar to the near side. Every input asks this
+    /// before the settings, the palette, the menus, the floating windows and the song.
+    pub(crate) fn remote_card_at(&self, g: &Geometry, x: f32, y: f32) -> Option<Spot> {
+        if !self.remote_card_holds() {
+            return None;
+        }
+        match self.remote_hit(g, x, y)? {
+            Hit::Remote(spot @ (Spot::Button(_) | Spot::Away)) => Some(spot),
+            _ => None,
+        }
+    }
+
+    /// A press where a card covers the screen: its button is pressed, anywhere else on it
+    /// nothing is. True when the card took the press. It goes past [`Studio::press`], which
+    /// takes nothing while another PC operates this one.
+    pub(crate) fn remote_card_press(&mut self, g: &Geometry, x: f32, y: f32) -> bool {
+        let Some(spot) = self.remote_card_at(g, x, y) else {
+            return false;
+        };
+        self.remote_bar_press(g, spot);
+        true
+    }
+
+    /// Remote control holds the windows of this one besides the main one (the device windows,
+    /// the channel, the macros): another PC operates the song here, or a card covers the screen.
+    pub(crate) fn remote_holds_windows(&self) -> bool {
+        self.remote.operated() || self.remote_card().is_some()
+    }
+
     /// Where a part is (body coordinates), for what presses it without the pointer.
     pub(crate) fn remote_rect(&self, g: &Geometry, spot: Spot) -> Option<Rect> {
         match spot {

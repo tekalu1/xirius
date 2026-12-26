@@ -12,20 +12,84 @@ pub(crate) struct PressOut {
     pub notify: bool,
     /// Files may have been asked for (a file dialog, a drop target): the screen looks.
     pub files: bool,
+    /// The settings took the press: the screen looks at what they ask of files.
+    pub settings: bool,
 }
 
 impl PressOut {
     const NOTIFY: Self = Self {
         notify: true,
         files: false,
+        settings: false,
     };
     const BOTH: Self = Self {
         notify: true,
         files: true,
+        settings: false,
     };
 }
 
 impl Studio {
+    /// A press of the main window's body at (`x`, `y`), in the order the screen hands it on:
+    /// what is drawn over the rest takes it first. `coarse` is what the system said of the
+    /// pointer (a touch, a pen or a touch), where it says it.
+    pub(crate) fn screen_press(
+        &mut self,
+        g: &Geometry,
+        x: f32,
+        y: f32,
+        clicks: u32,
+        mods: Mods,
+        coarse: Option<(bool, bool)>,
+    ) -> PressOut {
+        if self.unsaved_press(g, x, y) {
+            return PressOut::NOTIFY;
+        }
+        // A card of remote control covers the screen (UI-391): it is drawn over everything but
+        // a question, an opening and a save, and takes the press before the rest. 「ここで操作
+        // する」 is pressed here while the card after a crash, the settings or the song is
+        // under it.
+        if self.remote_card_press(g, x, y) {
+            return PressOut::NOTIFY;
+        }
+        if self.prepare_press(g, x, y) || self.opening_press(g, x, y) || self.saving_press(g, x, y)
+        {
+            return PressOut::NOTIFY;
+        }
+        if self.text_press(g, x, y, clicks, mods.shift) {
+            return PressOut::NOTIFY;
+        }
+        self.input_map.browser_focus = self.browser.open && g.panel.contains(x, y);
+        // The rows grow for a touch when it is let go: this press lands where the rows were
+        // drawn.
+        if let Some((touch, pen_or_touch)) = coarse {
+            self.mixer.coarse_next = Some(touch);
+            self.coarse_press = pen_or_touch;
+        }
+        if self.prepare_press(g, x, y)
+            || self.recovery_press(g, x, y)
+            || self.toast_press(g, x, y)
+            || self.job_stop_press(g, x, y)
+        {
+            return PressOut::BOTH;
+        }
+        if self.settings.is_none() && self.notice_press(g, x, y) {
+            return PressOut::NOTIFY;
+        }
+        if self.settings.is_some() {
+            return PressOut {
+                notify: self.settings_press(g, x, y),
+                files: false,
+                settings: true,
+            };
+        }
+        if self.palette.is_some() {
+            self.palette_press(g, x, y);
+            return PressOut::BOTH;
+        }
+        self.window_press(g, x, y, clicks, mods)
+    }
+
     /// A press at (`x`, `y`) in the body that no dialog, setting or palette took.
     pub(crate) fn window_press(
         &mut self,
@@ -226,6 +290,7 @@ impl Studio {
         PressOut {
             notify: level || self.drag_begin(g, hit, y) || pressed || grabbed,
             files: true,
+            settings: false,
         }
     }
 
