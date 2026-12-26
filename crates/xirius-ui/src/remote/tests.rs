@@ -1909,6 +1909,42 @@ fn take_pressed_after_the_host_closed_covers_at_once_and_gives_up_with_the_attem
     assert_eq!(seen.first(), Some(&"veil"));
 }
 
+/// The host's save mark is not shown while the link is cut (taken back, trying again, lost):
+/// the host may save or close its song meanwhile. With the link, it shows again.
+#[test]
+fn the_host_s_save_mark_is_not_shown_while_the_link_is_cut() {
+    use super::view::bar::{Button, Card, Spot};
+    use crate::keep::SaveMark;
+    let folder = tempfile::tempdir().unwrap();
+    let (mut host, mut near, _) = loopback(folder.path());
+    use_open(&mut host, &mut near);
+    near.home = None;
+    near.song
+        .run("track.add.audio", json!({"name": "Not saved"}))
+        .unwrap();
+    until_net(&mut host, &mut near, |h, n| {
+        track_named(h, "Not saved").is_some() && n.save_mark() == SaveMark::Unsaved
+    });
+    host.remote.take_back();
+    until_net(&mut host, &mut near, |_, n| {
+        n.remote_tick();
+        matches!(n.remote_card(), Some(Card::Using { host: false, .. }))
+    });
+    assert_eq!(near.save_mark(), SaveMark::Hidden, "cut: not said");
+    let g = near.geometry(1440.0, 860.0);
+    let r = near.remote_rect(&g, Spot::Button(Button::Take)).unwrap();
+    assert!(near.remote_card_press(&g, r.x + r.w / 2.0, r.y + r.h / 2.0));
+    near.remote_tick();
+    assert_eq!(near.save_mark(), SaveMark::Hidden, "connecting: not said");
+    until_net(&mut host, &mut near, |h, n| {
+        n.remote_tick();
+        h.remote.operated() && n.remote_card().is_none()
+    });
+    until_net(&mut host, &mut near, |_, n| {
+        n.save_mark() == SaveMark::Unsaved
+    });
+}
+
 /// Taken back while only linked (the start screen, no song of the host's open): the start
 /// screen says the host's screen took it, not that the host cannot be reached.
 #[test]

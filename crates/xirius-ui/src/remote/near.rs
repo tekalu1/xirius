@@ -147,7 +147,7 @@ impl Shadow {
         std::mem::take(&mut self.outbox)
     }
 
-    #[cfg(test)]
+    /// The link is cut: nothing of the host's (its song, its save mark) is fresh.
     pub(crate) fn is_offline(&self) -> bool {
         self.offline
     }

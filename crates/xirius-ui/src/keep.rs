@@ -443,6 +443,10 @@ impl Studio {
         if self.unsaved.is_none() && self.work_holds_input() {
             return SaveMark::Saving;
         }
+        // A host's song while the link is cut: the host may save or close it meanwhile.
+        if self.song.shadow().is_some_and(|s| s.is_offline()) {
+            return SaveMark::Hidden;
+        }
         self.keep.mark(&self.song, xirius_core::store::now_ms())
     }
 
