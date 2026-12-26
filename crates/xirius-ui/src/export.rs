@@ -37,6 +37,8 @@ pub const CARDS: usize = 4;
 pub const KIDS: usize = 8;
 /// The files listed of a stems export with more than [`KIDS`], until asked for the rest.
 pub const FOLDED: usize = 4;
+/// Why another PC's song is not written here (UI-391), as the refused recording says it.
+pub const FAR: &str = "ほかの PC の曲を操作している間は、書き出しはできません";
 const PAD: f32 = 16.0;
 const LABEL_W: f32 = 64.0;
 /// Where the rows' contents start, and how wide they are.
@@ -463,6 +465,8 @@ pub struct View {
     pub mp3_error: Option<String>,
     pub group: Group,
     pub has_dir: bool,
+    /// The song is another PC's (UI-391): nothing of it is here to write.
+    pub far: bool,
     pub song: String,
     pub name: String,
     pub sections: Vec<SectionBar>,
@@ -514,6 +518,7 @@ impl View {
 
     pub fn can_go(&self) -> bool {
         self.has_dir
+            && !self.far
             && !self.bad_name()
             && (!self.stems || self.count > 0)
             && (!self.midi || self.midi_count() > 0)
@@ -1104,6 +1109,7 @@ impl Export {
             mp3_error: self.mp3_error.clone(),
             group: self.group,
             has_dir,
+            far: false,
             song: p.name.clone(),
             name: self.name().to_string(),
             sections,
@@ -1507,7 +1513,15 @@ pub fn cells(v: &View, naming: Option<&crate::settings::field::Field>) -> Vec<Ce
         go = go.off();
     }
     cells.push(go);
-    if !v.has_dir {
+    if v.far {
+        cells.push(
+            Cell::new(
+                Rect::new(PAD - Space::X2.px(), y, W - PAD * 2.0 - gw, 36.0),
+                Look::Note,
+            )
+            .text(FAR),
+        );
+    } else if !v.has_dir {
         cells.push(
             Cell::new(
                 Rect::new(PAD - Space::X2.px(), y, W - PAD * 2.0 - gw, 36.0),
@@ -2442,6 +2456,7 @@ impl Studio {
     pub(crate) fn export_view(&self) -> View {
         let project = self.project();
         let mut view = self.export.view(&project, self.song.dir().is_some());
+        view.far = self.song.shadow().is_some();
         view.selected_span = self
             .export
             .fixed_span
@@ -2999,6 +3014,23 @@ mod tests {
                 .iter()
                 .any(|c| c.text == "書き出すには、先に曲の保存が必要です")
         );
+        assert!(!live(&s, &g).contains(&Act::Go));
+    }
+
+    /// Another PC's song is not here to write (UI-391): the panel says so, not that the song
+    /// must be saved first, and the button cannot be pressed.
+    #[test]
+    fn another_pcs_song_says_it_is_not_exported_here() {
+        let mut s = Studio::sample();
+        s.song.show_remote(std::time::Instant::now());
+        let g = s.geometry(1600.0, 900.0);
+        s.open_export(Rect::new(1500.0, -40.0, 28.0, 28.0));
+        let v = view(&s);
+        assert!(!v.can_go());
+        let cells = s.popup.as_ref().unwrap().layout(g.size).cells;
+        let said: Vec<_> = cells.iter().map(|c| c.text.as_str()).collect();
+        assert!(said.contains(&super::FAR), "{said:?}");
+        assert!(!said.contains(&"書き出すには、先に曲の保存が必要です"));
         assert!(!live(&s, &g).contains(&Act::Go));
     }
 
