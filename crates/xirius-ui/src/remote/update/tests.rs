@@ -977,3 +977,71 @@ fn over_the_loopback_the_host_updates_comes_back_taking_devices_and_this_pc_link
         "the same song is asked for once the host's list comes"
     );
 }
+
+/// 「もう一度」 to a host of another version: its answer comes in a moment, and is drawn then.
+/// The window draws only when something asks for it: here as its two timers do, with no pointer
+/// moved and nothing else changing on the screen.
+#[test]
+fn over_the_loopback_a_second_answer_of_another_version_is_drawn_when_it_comes() {
+    use crate::remote::net::Net;
+    use crate::remote::tests::{loopback_with, until_closed, until_net};
+    use xirius_remote::{Hello, Options, Settings, Store};
+    let folder = tempfile::tempdir().unwrap();
+    let (paired, mut near, id) = loopback_with(folder.path(), Studio::sample());
+    drop(paired);
+    until_closed();
+    let options = Options {
+        hello: Hello {
+            app: "0.0.1".into(),
+            ..Hello::current()
+        },
+        ..Options::default()
+    };
+    let mut host = Studio::sample();
+    let store = Store::new(folder.path().join("host"));
+    host.remote.net = Some(Box::new(
+        Net::start_with(Settings::loopback(), store, "host".into(), options).unwrap(),
+    ));
+    until_net(&mut host, &mut near, |h, _| h.remote.available());
+    host.remote.set_accepting(true).unwrap();
+    told_where(&host, &near);
+    let phase = |s: &Studio| s.remote.link().map(|l| Phase::of(&l.state));
+    // Runs the window's timers until the versions are drawn, for at most `limit`: when the
+    // answer came, and when it was drawn.
+    let drawn = |host: &mut Studio, near: &mut Studio, limit: Duration| {
+        let start = Instant::now();
+        let mut polled = start;
+        let mut came = None;
+        while start.elapsed() < limit {
+            host.remote_step(Instant::now(), false);
+            let mut draw = near.remote_step(Instant::now(), false);
+            if polled.elapsed() >= crate::health::POLL {
+                polled = Instant::now();
+                draw |= near.idle().changed;
+            }
+            if phase(near) == Some(Phase::OlderThere) {
+                came.get_or_insert(start.elapsed());
+                if draw {
+                    return (came, Some(start.elapsed()));
+                }
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        (came, None)
+    };
+    near.remote_choose(None);
+    let _ = near.idle();
+    near.remote_choose(Some(id));
+    let limit = Duration::from_secs(10);
+    let (_, first) = drawn(&mut host, &mut near, limit);
+    assert!(first.is_some(), "chosen: the versions are drawn");
+    for _ in 0..2 {
+        near.remote_home_press(Part::Retry);
+        assert_eq!(phase(&near), Some(Phase::Connecting));
+        let (came, again) = drawn(&mut host, &mut near, limit);
+        assert!(
+            again.is_some(),
+            "the answer came after {came:?} and was not drawn in {limit:?}"
+        );
+    }
+}

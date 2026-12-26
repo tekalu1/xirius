@@ -213,6 +213,9 @@ pub struct View {
     /// When the link to the host was lost, or the host last said anything when it stopped
     /// answering (it shows how long, and the card waits a second).
     pub lost_since: Option<Instant>,
+    /// The link as last drawn: a change of it is drawn when it comes, though nothing else
+    /// on the screen moves.
+    pub phase_drawn: Option<(DeviceId, Phase)>,
     /// The link was ready once since it was made: a lost link then is a lost song, not a host
     /// that cannot be reached.
     pub was_ready: bool,
@@ -463,10 +466,24 @@ impl Studio {
             let name = self.remote_host_name(id).unwrap_or_default();
             self.warn(format!("{name}{CANNOT_CONNECT}{e}"), None);
         }
+        // The press draws the link as it is now: an answer that is back before the next look
+        // is a change of it, even when it is the one drawn before the press.
+        self.remote_view.phase_drawn = self.remote_phase();
     }
 
     /// The link's state moved: how long it has been lost, and 「つながりました」 when it is back.
     fn remote_link_tick(&mut self, now: Instant) -> bool {
+        let phase = self.remote_phase();
+        let moved = std::mem::replace(&mut self.remote_view.phase_drawn, phase) != phase;
+        moved | self.remote_link_time(now)
+    }
+
+    fn remote_phase(&self) -> Option<(DeviceId, Phase)> {
+        let link = self.remote_src().link()?;
+        Some((link.host, Phase::of(&link.state)))
+    }
+
+    fn remote_link_time(&mut self, now: Instant) -> bool {
         let Some((link, name)) = self.remote_link() else {
             let was = self.remote_view.lost_since.take().is_some() || self.remote_view.was_ready;
             self.remote_view.was_ready = false;
@@ -503,8 +520,8 @@ impl Studio {
                 }
                 false
             }
-            // Asked for on the card: the veil turns into the card, the seconds count.
-            Phase::Connecting => v.asked,
+            // The mark turns; asked for on the card, the veil turns into the card.
+            Phase::Connecting => true,
             _ => {
                 if v.lost_since.is_none() {
                     v.lost_since = Some(now);
