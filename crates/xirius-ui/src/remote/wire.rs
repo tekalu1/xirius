@@ -197,6 +197,17 @@ impl TestWire {
     pub(crate) fn closed_by_them(&self) -> Option<CloseCode> {
         self.inn.borrow().why
     }
+
+    /// The network goes at `now`, as a cable pulled: what has not arrived by then, either
+    /// way, is lost (a whole song half there included), and each end hears the link closed
+    /// once it has taken what had arrived.
+    pub(crate) fn cut(&self, now: Instant) {
+        for lane in [&self.out, &self.inn] {
+            let mut lane = lane.borrow_mut();
+            lane.frames.retain(|s| s.at <= now);
+            lane.closed.get_or_insert(now);
+        }
+    }
 }
 
 #[cfg(test)]

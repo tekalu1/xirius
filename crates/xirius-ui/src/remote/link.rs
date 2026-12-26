@@ -85,6 +85,11 @@ const OPERATING: &str = "ほかの PC の曲を操作している間は、";
 /// Said when the copy changed without being sent, and the host's song replaces it.
 const STRAYED: &str = "この画面での変更がホストに送られなかったため、ホストの曲を受け取り直します";
 
+/// Said when edits made here no longer apply to the host's song, which changed first.
+pub(crate) fn dropped_text(dropped: usize) -> String {
+    format!("ホストの曲が先に変わったため、この画面での変更 {dropped} 件は入りませんでした")
+}
+
 /// The copy changed without being sent: a test fails here; in use, the screen goes on.
 fn stray_found() {
     #[cfg(test)]
@@ -113,8 +118,8 @@ pub(crate) struct NearLink {
     pub(crate) songs: Vec<SongRow>,
     pub(crate) opening: Option<Opening>,
     pub(crate) question: Option<Question>,
-    /// Edits dropped: the link was lost before they were answered, or the host's change came
-    /// first.
+    /// Edits dropped: the host's song changed first (by itself, or while the link was down),
+    /// and they no longer applied.
     pub(crate) dropped: usize,
     pub(crate) closed: bool,
     /// What the screen asked of the host (open a song, an answer), not sent yet.
@@ -315,8 +320,8 @@ impl Studio {
         // What was opening is not coming, and what the host asked is not waited for.
         link.opening = None;
         link.question = None;
-        if let Some((shadow, session)) = self.song.shadow_mut() {
-            link.dropped += shadow.lose_link(session);
+        if let Some((shadow, _)) = self.song.shadow_mut() {
+            shadow.lose_link();
         }
         if let Some(far) = &mut self.transport.far {
             far.hang_up();
@@ -338,7 +343,7 @@ impl Studio {
                     return;
                 };
                 let taken = shadow.take(session, m, now);
-                link.dropped += shadow.take_dropped();
+                self.near_dropped(link);
                 if taken.is_err() {
                     // The copy went its own way: the host sends the song whole.
                     link.wire
@@ -402,10 +407,14 @@ impl Studio {
         };
         let taken = match bulk {
             Bulk::Song {
-                seen, song, head, ..
+                seen,
+                song,
+                head,
+                ran,
+                ..
             } => shadow
                 .whole(&song)
-                .and_then(|p| shadow.take_song(session, p, seen, head, now)),
+                .and_then(|p| shadow.take_song(session, p, seen, head, ran, now)),
             Bulk::Texts { texts } => shadow.add_texts(session, texts),
             Bulk::Peaks { .. } => Ok(()),
         };
@@ -415,7 +424,21 @@ impl Studio {
         if let Err(e) = taken {
             self.error = Some(e.message);
         }
+        self.near_dropped(link);
         self.after_edit();
+    }
+
+    /// Edits of this side the host's song had changed under (by itself, or while the link was
+    /// down) and that no longer apply: counted, and said.
+    fn near_dropped(&mut self, link: &mut NearLink) {
+        let Some((shadow, _)) = self.song.shadow_mut() else {
+            return;
+        };
+        let dropped = shadow.take_dropped();
+        if dropped > 0 {
+            link.dropped += dropped;
+            self.error = Some(dropped_text(dropped));
+        }
     }
 
     fn near_send(&mut self, link: &mut NearLink, now: Instant) {
@@ -427,8 +450,8 @@ impl Studio {
                     .into_iter()
                     .map(|m| Frame::Op(proto::encode(&m))),
             );
-            link.dropped += shadow.take_dropped();
         }
+        self.near_dropped(link);
         let project = self.project();
         let heard = self.song.shadow().map(|s| (s.seen(), s.base().clone()));
         if let Some(far) = &mut self.transport.far {

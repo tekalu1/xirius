@@ -19,7 +19,7 @@ use xirius_core::delta::SongDelta;
 use xirius_core::model::Project;
 use xirius_core::session::RunOptions;
 use xirius_core::{CmdError, Session};
-use xirius_remote::proto::{Head, Seq, ToHost, ToNear};
+use xirius_remote::proto::{Head, Ran, Seq, ToHost, ToNear};
 
 /// A quiet second (nothing waiting, nothing arriving) before the fingerprints are compared.
 pub(crate) const QUIET: Duration = Duration::from_secs(1);
@@ -36,6 +36,8 @@ struct Pending {
 
 /// The near side's song: what [`crate::song::Song`] keeps while it shows a host's song.
 pub(crate) struct Shadow {
+    /// This copy's mark: the host says by it which of its edits it took, over any link.
+    copy: u64,
     /// The host's song as last confirmed.
     base: Arc<Project>,
     /// The host's own changes taken.
@@ -67,6 +69,7 @@ pub(crate) struct Shadow {
 impl Shadow {
     pub(crate) fn new(now: Instant) -> Shadow {
         Shadow {
+            copy: xirius_remote::proto::new_copy(),
             base: Arc::new(Project::new("")),
             seen: 0,
             pending: VecDeque::new(),
@@ -129,19 +132,16 @@ impl Shadow {
         self.offline
     }
 
-    /// The link was lost: what waits for an answer is dropped (and returned, for the screen),
-    /// and edits are refused until the song arrives whole again.
-    pub(crate) fn lose_link(&mut self, session: &mut Session) -> usize {
-        let lost = self.waiting();
-        self.pending.clear();
-        self.held.clear();
+    /// The link was lost: edits are refused until the song arrives whole again. What waits
+    /// for an answer is kept, and shown as it is: the whole song says which of it the host
+    /// took ([`Shadow::take_song`]), and the rest goes again.
+    pub(crate) fn lose_link(&mut self) {
+        for p in &mut self.pending {
+            p.sent = false;
+        }
         self.awaiting.clear();
         self.outbox.clear();
         self.offline = true;
-        // The screen keeps the last confirmed song.
-        let _ = follow_to(session, &self.base);
-        self.saw(session);
-        lost
     }
 
     /// Runs `name` for the person. `None` when it is the near side's own (a look, a setting):
@@ -212,6 +212,7 @@ impl Shadow {
         let sent = self.awaiting.is_empty();
         if sent {
             self.outbox.push(ToHost::Run {
+                copy: self.copy,
                 seq,
                 seen: self.seen,
                 name: name.clone(),
@@ -234,22 +235,33 @@ impl Shadow {
     }
 
     /// The whole song arrived (on opening, after a fingerprint differed, after reconnecting):
-    /// it replaces the copy, and what waited is made again on it.
+    /// it replaces the copy. What waited and the host took (`ran`) is in it already; the rest
+    /// is made again on it, and what was not sent (the link was lost) goes now.
     pub(crate) fn take_song(
         &mut self,
         session: &mut Session,
         song: Project,
         seen: u64,
         head: Head,
+        ran: Option<Ran>,
         now: Instant,
     ) -> Result<(), CmdError> {
         self.base = Arc::new(song);
         self.seen = seen;
         self.head = head;
         self.offline = false;
+        if let Some(ran) = ran.filter(|r| r.copy == self.copy) {
+            self.pending.retain(|p| p.seq > ran.seq);
+        }
         let rebased = self.rebase(session);
         self.saw(session);
         rebased?;
+        if self.awaiting.is_empty() {
+            self.send_unsent();
+        }
+        if self.pending.is_empty() {
+            self.release_held(now);
+        }
         self.touch(now);
         Ok(())
     }
@@ -349,6 +361,7 @@ impl Shadow {
         for p in self.pending.iter_mut().filter(|p| !p.sent) {
             p.sent = true;
             self.outbox.push(ToHost::Run {
+                copy: self.copy,
                 seq: p.seq,
                 seen: self.seen,
                 name: p.name.clone(),

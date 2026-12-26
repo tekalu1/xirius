@@ -28,7 +28,7 @@ use xirius_core::{CmdError, ErrorCode};
 use xirius_engine::tap::HeardTap;
 use xirius_remote::more::Ask as More;
 use xirius_remote::proto::{
-    self, Bulk, Head, Heard, Play, Playing, SaveState, Seq, SongEntry, Stage, ToHost, ToNear,
+    self, Bulk, Head, Heard, Play, Playing, Ran, SaveState, Seq, SongEntry, Stage, ToHost, ToNear,
 };
 use xirius_session::output::OutputMode;
 
@@ -416,6 +416,7 @@ impl Studio {
             song,
             later,
             head,
+            ran: self.remote.ran,
         });
         if told {
             op.out.push(Outgoing::Op(ToNear::Opening {
@@ -447,13 +448,24 @@ impl Studio {
     fn take_ask(&mut self, op: &mut Operated, ask: ToHost) {
         match ask {
             ToHost::Run {
+                copy,
                 seq,
                 seen,
                 name,
                 args,
-            } if op.using() => self.run_remote(op, seq, seen, &name, args),
-            ToHost::Run { seq, .. } => {
-                self.answer(op, seq, Err(CmdError::conflict("曲を開いていません")));
+            } => {
+                if op.using() && seen != op.foreign {
+                    op.out.push(Outgoing::Op(ToNear::Retry { seq }));
+                    op.retried = true;
+                    return;
+                }
+                // Taken: run or refused, it is never run again, whatever link it comes by.
+                self.remote.ran = Some(Ran { copy, seq });
+                if op.using() {
+                    self.run_remote(op, seq, &name, args);
+                } else {
+                    self.answer(op, seq, Err(CmdError::conflict("曲を開いていません")));
+                }
             }
             ToHost::Play(play) => {
                 if op.using() {
@@ -545,7 +557,6 @@ impl Studio {
         &mut self,
         op: &mut Operated,
         seq: Seq,
-        seen: u64,
         name: &str,
         args: Map<String, Value>,
     ) {
@@ -558,11 +569,6 @@ impl Studio {
         );
         if let Err(e) = checked.and_then(|()| self.served_plugin_check(name, &args)) {
             self.answer(op, seq, Err(e));
-            return;
-        }
-        if seen != op.foreign {
-            op.out.push(Outgoing::Op(ToNear::Retry { seq }));
-            op.retried = true;
             return;
         }
         // What was sent again came: this side's changes are told again from now on.

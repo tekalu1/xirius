@@ -12,6 +12,10 @@
 //! seen; the host runs it only when that is still the count, and otherwise answers
 //! [`ToNear::Retry`], the near side having its own changes on the way to it.
 //!
+//! The link may be lost and made again (ARC-065). The near side keeps what was not answered,
+//! and the host keeps, across links, the last edit it took ([`Ran`]): the whole song it sends
+//! says so, and the near side sends again only the edits after it. None runs twice.
+//!
 //! A message that does not parse, is too large or is not one of these closes the session:
 //! [`decode`] returns an error and never panics.
 
@@ -27,6 +31,28 @@ use xirius_core::{
 /// The near side's edit number.
 pub type Seq = u64;
 
+/// A mark for a new copy of a host's song on a near side: no other copy, even one the same
+/// device made before, has it. Each edit carries it ([`ToHost::Run`]).
+pub fn new_copy() -> u64 {
+    let mut bytes = [0u8; 8];
+    if getrandom::fill(&mut bytes).is_err() {
+        // No randomness: the moment, which another copy shares only by chance.
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        bytes = (nanos as u64).to_le_bytes();
+    }
+    u64::from_le_bytes(bytes)
+}
+
+/// The last edit the host took (ran, or answered with an error), of the copy marked `copy`:
+/// it and every edit of that copy before it are in the host's song, or were refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Ran {
+    pub copy: u64,
+    pub seq: Seq,
+}
+
 /// How often the near side says it is there when it says nothing else.
 pub const HERE_EVERY: std::time::Duration = std::time::Duration::from_secs(2);
 
@@ -38,8 +64,10 @@ pub const GONE_AFTER: std::time::Duration = std::time::Duration::from_secs(10);
 #[serde(tag = "t", rename_all = "snake_case")]
 pub enum ToHost {
     /// Runs a command: its arguments as the near side filled them, so the host fills nothing.
-    /// `seen` counts the host's own changes the near side had taken when it sent this.
+    /// `seen` counts the host's own changes the near side had taken when it sent this;
+    /// `copy` marks the near side's copy the edit was made on ([`new_copy`]).
     Run {
+        copy: u64,
         seq: Seq,
         seen: u64,
         name: String,
@@ -206,13 +234,15 @@ pub enum Stage {
 #[serde(tag = "t", rename_all = "snake_case")]
 pub enum Bulk {
     /// The whole song: the change from an empty song, its long texts left out and named in
-    /// `later`. `seen` is the count of the host's own changes it includes.
+    /// `later`. `seen` is the count of the host's own changes it includes; `ran`, the last
+    /// edit of a near side's copy the host took, whatever link it came by.
     Song {
         serial: u64,
         seen: u64,
         song: SongDelta,
         later: Vec<String>,
         head: Head,
+        ran: Option<Ran>,
     },
     /// Long texts the song named and left out, by their hash.
     Texts { texts: Vec<(String, String)> },
@@ -288,6 +318,7 @@ mod tests {
     fn every_message_comes_back_as_it_went() {
         let asks = [
             ToHost::Run {
+                copy: 7,
                 seq: 3,
                 seen: 1,
                 name: "track.add.audio".into(),

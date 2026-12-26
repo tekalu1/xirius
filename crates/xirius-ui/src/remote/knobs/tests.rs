@@ -498,6 +498,7 @@ fn the_host_takes_an_edit_of_a_value_only_as_a_number_of_a_knob_it_knows() {
     // knob the plugin has not, changes nothing.
     let seen = p.host.remote.host.as_ref().unwrap().op.foreign();
     let run = |seq: u64, value: serde_json::Value, param: &str| ToHost::Run {
+        copy: 1,
         seq,
         seen,
         name: "plugin.param.set".into(),

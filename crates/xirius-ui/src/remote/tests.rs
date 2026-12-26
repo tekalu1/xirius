@@ -226,6 +226,7 @@ fn a_refused_command_and_a_path_the_song_does_not_name_change_nothing() {
     ];
     for (seq, (name, args)) in asks.into_iter().enumerate() {
         let ask = ToHost::Run {
+            copy: 1,
             seq: 1_000 + seq as u64,
             seen: 0,
             name: name.into(),
@@ -327,6 +328,7 @@ fn only_linked_neither_song_nor_the_host_s_sound_changes_until_a_song_is_used() 
     // An edit asked before a song is used is refused, and nothing changes on the host.
     let before = p.host.project().content_hash();
     let ask = ToHost::Run {
+        copy: 1,
         seq: 1,
         seen: 0,
         name: "track.add.audio".into(),
@@ -1584,3 +1586,5 @@ fn with_remote_control_off_nothing_is_made() {
     s.toggle_play();
     assert_eq!(super::sound::started(), started);
 }
+
+mod resume;

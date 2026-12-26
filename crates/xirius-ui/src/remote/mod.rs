@@ -178,6 +178,9 @@ pub struct Remote {
     pub(crate) host: Option<link::HostLink>,
     /// It uses a song: kept here too, as the link is out of [`Remote::host`] while it steps.
     in_use: bool,
+    /// The last edit another device's copy had run here: kept across its links, so an edit it
+    /// sends again after the link came back runs only if it did not before (ARC-065).
+    pub(crate) ran: Option<xirius_remote::proto::Ran>,
     /// This device operates another.
     pub(crate) near: Option<link::NearLink>,
     /// 「ここで操作する」 was pressed: the next step ends the session.

@@ -654,6 +654,7 @@ fn the_host_adds_only_a_plugin_it_has() {
     // Over the link: the host's song does not take a plugin it has not.
     let before = p.host.project().content_hash();
     p.near_sends(&ToHost::Run {
+        copy: 1,
         seq: 1_000,
         seen: 0,
         name: "plugin.add".into(),
