@@ -1297,9 +1297,20 @@ fn the_host_s_sound_reaches_the_near_side_where_the_host_plays_and_is_not_silent
     let hold = Duration::from_millis(1_500);
     measured(&mut p, |p| {
         let (before, starved) = near_sound(p);
+        let map = xirius_core::tempo::TempoMap::from_project(&p.host.project());
+        let at = |p: &Pair| {
+            (
+                map.seconds_at(p.host.playhead),
+                map.seconds_at(p.near.playhead),
+            )
+        };
+        let (host_was, near_was) = at(p);
+        let began = Instant::now();
         std::thread::sleep(hold);
         p.now += hold;
         p.step();
+        let wall = began.elapsed().as_secs_f64();
+        let (host_is, near_is) = at(p);
         let (after, still) = near_sound(p);
         none_of(
             &[
@@ -1312,8 +1323,12 @@ fn the_host_s_sound_reaches_the_near_side_where_the_host_plays_and_is_not_silent
         )?;
         let held = behind(p);
         if (held - first).abs() >= 0.1 {
+            // Which side moved otherwise than the clock did, for the one reading this.
             return Err(format!(
-                "after the hold the near side plays {held:.3} s behind the host, {first:.3} s before"
+                "after the hold the near side plays {held:.3} s behind the host, {first:.3} s \
+                 before; in {wall:.3} s the host moved {:.3} s, the near side {:.3} s",
+                host_is - host_was,
+                near_is - near_was,
             ));
         }
         Ok(())
