@@ -661,10 +661,11 @@ fn a_lost_link_waits_a_second_then_says_so_and_then_asks() {
     s.remote_bar_press(&g, Spot::Tag);
     assert!(!s.remote_view.menu);
     s.remote_view.lost_since = Some(std::time::Instant::now() - super::GIVE_UP);
-    assert!(matches!(
-        s.remote_card(),
-        Some(Card::Lost { retry: true, .. })
-    ));
+    let card = s.remote_card().expect("the card");
+    assert!(matches!(card, Card::Lost { retry: true, .. }));
+    assert_eq!(card.title_text(), format!("{STUDIO} につながりません"));
+    // The host's song has the changes, saved or in its draft: where they are is not said.
+    assert_eq!(card.body(), "変更は、相手の PC に残っています");
     // Enter presses 「もう一度」, which has the keys.
     assert!(s.remote_bar_key("enter"));
     assert_eq!(
