@@ -24,6 +24,7 @@ use xirius_core::command::Remote as Mark;
 use xirius_core::delta::SongDelta;
 use xirius_core::model::Project;
 use xirius_core::session::{RunOptions, RunResult};
+use xirius_core::time::Tick;
 use xirius_core::{CmdError, ErrorCode};
 use xirius_engine::tap::HeardTap;
 use xirius_remote::more::Ask as More;
@@ -123,6 +124,9 @@ pub(crate) struct Operated {
     /// The sound's thread, while the other device uses the song.
     sound: Option<HostSound>,
     relayed: bool,
+    /// A play asked while the player is prepared: where from. It plays once the player is
+    /// ready, and is told as playing until then.
+    held: Option<Tick>,
 }
 
 impl Operated {
@@ -212,6 +216,7 @@ impl Studio {
             sound_out: None,
             sound: None,
             relayed: false,
+            held: None,
         }
     }
 
@@ -284,6 +289,9 @@ impl Studio {
         if op.quiet_until.is_some_and(|until| now >= until) {
             op.quiet_until = None;
         }
+        if op.using() {
+            self.play_held(op);
+        }
         if op.job.is_none() && !self.busy() {
             // A song being opened goes whole once it is open ([`Studio::follow_open`]), not
             // first as a change.
@@ -296,6 +304,18 @@ impl Studio {
                 && let Some(ask) = op.asks.pop_front()
             {
                 self.take_ask(op, ask);
+            }
+        }
+        // While the player is prepared, playing, stopping and moving are taken as they come,
+        // from among what waits: the last of them is what it does once it is ready.
+        if op.using() && self.sound_preparing() {
+            for ask in std::mem::take(&mut op.asks) {
+                match ask {
+                    ToHost::Play(play @ (Play::Play { .. } | Play::Pause | Play::Seek { .. })) => {
+                        self.play_asked(op, play);
+                    }
+                    ask => op.asks.push_back(ask),
+                }
             }
         }
         self.follow_open(op);
@@ -469,7 +489,7 @@ impl Studio {
             }
             ToHost::Play(play) => {
                 if op.using() {
-                    self.play_asked(play);
+                    self.play_asked(op, play);
                 }
             }
             ToHost::Songs => {
@@ -531,6 +551,7 @@ impl Studio {
             ToHost::Resend => {
                 // A device linked again goes on with the song open here.
                 self.begin_use(op);
+                self.prepare_used();
                 self.send_whole(op, false);
             }
         }
@@ -626,21 +647,72 @@ impl Studio {
         }));
     }
 
-    fn play_asked(&mut self, play: Play) {
+    /// The song open here is used as it is: its player, let go as the sound turned to the
+    /// other device, is prepared again behind the scenes as after an open, so that the first
+    /// play does not wait for it.
+    fn prepare_used(&mut self) {
+        if self.transport.is_windowed() {
+            self.prepare_song();
+        }
+    }
+
+    /// While the player is prepared: plug-ins that could not be are left out, as 「続ける」
+    /// does (nobody may be here to choose; the other side sees them unavailable), and a play
+    /// held plays once it is ready. One that cannot start is said there.
+    fn play_held(&mut self, op: &mut Operated) {
+        self.prepare_continue();
+        let Some(at) = op.held else {
+            return;
+        };
+        let failed = self
+            .preparing
+            .as_ref()
+            .filter(|c| c.background && !c.cancelling)
+            .and_then(|c| c.failure.clone());
+        if let Some(why) = failed {
+            op.held = None;
+            refuse(op, &scrub_paths(&why));
+            op.told = None;
+        } else if !self.sound_preparing() {
+            op.held = None;
+            self.play_asked(op, Play::Play { at });
+        }
+    }
+
+    fn play_asked(&mut self, op: &mut Operated, play: Play) {
         match play {
             Play::Play { at } => {
                 if !self.transport.playing {
                     self.playhead = at.max(0);
-                    self.toggle_play();
+                    if !self.sound_preparing() {
+                        self.toggle_play();
+                    }
+                    if self.sound_preparing() {
+                        // The player is being prepared, or began to be: it plays from here
+                        // once it is ready ([`Studio::play_held`]).
+                        op.held = Some(self.playhead);
+                    } else if !self.transport.playing {
+                        let why = self.error.clone();
+                        refuse(
+                            op,
+                            &scrub_paths(why.as_deref().unwrap_or("再生を始められませんでした")),
+                        );
+                    }
                 }
             }
             Play::Pause => {
+                op.held = None;
                 if self.transport.playing {
                     self.toggle_play();
                 }
             }
-            // design-lint: allow(ui-blocking-io) PRJ-031: transport playhead seek updates memory and submits an engine command.
-            Play::Seek { at } => self.seek(at),
+            Play::Seek { at } => {
+                // design-lint: allow(ui-blocking-io) PRJ-031: transport playhead seek updates memory and submits an engine command.
+                self.seek(at);
+                if op.held.is_some() {
+                    op.held = Some(self.playhead);
+                }
+            }
             Play::Loop { on } => {
                 if self.transport.looping != on {
                     self.toggle_loop();
@@ -652,6 +724,9 @@ impl Studio {
                 }
             }
         }
+        // What came of it is told, changed or not: the guess made there as it was pressed
+        // goes.
+        op.told = None;
     }
 
     /// The other device uses a song from now on: `request` opens it, `None` is the song open
@@ -665,6 +740,9 @@ impl Studio {
         }));
         let opened = Rc::new(Cell::new(request.is_none()));
         op.opened = Some(opened.clone());
+        if request.is_none() {
+            self.prepare_used();
+        }
         // Refused at once (busy, recording), it did not open: [`Studio::follow_open`] says so.
         if let Some(request) = request
             && self.request_open(request)
@@ -759,7 +837,7 @@ impl Studio {
 
     fn tell_playing(&mut self, op: &mut Operated, now: Instant) {
         let playing = Playing {
-            playing: self.transport.playing,
+            playing: self.transport.playing || op.held.is_some(),
             looping: self.transport.looping,
             metronome: self.transport.metronome,
             at: self.playhead,

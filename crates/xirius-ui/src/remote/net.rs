@@ -48,17 +48,19 @@ pub(crate) struct Net {
     saved: (mpsc::Sender<Saved>, mpsc::Receiver<Saved>),
 }
 
-/// The end of a change of a list of PCs saved on the link's threads: `Err` when it was not
-/// saved, with which list it was.
+/// The end of a change saved on the link's threads: `Err` when it was not saved, with what
+/// it was.
 pub(crate) type Saved = Result<(), (List, LinkError)>;
 
-/// A list of PCs this device keeps on its disk.
+/// What this device keeps on its disk of the PCs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum List {
     /// The PCs that may operate this one.
     Allowed,
     /// The PCs this one may operate.
     Hosts,
+    /// Whether the PCs allowed may operate this one now (「ほかの PC からの操作を許可」).
+    Accepting,
 }
 
 impl Net {
@@ -100,10 +102,11 @@ impl Net {
         })
     }
 
-    /// Takes the device once it started. `Err` when it could not.
-    pub(crate) fn poll_start(&mut self) -> Result<(), LinkError> {
+    /// Takes the device once it started: true on the call that took it. `Err` when it could
+    /// not start.
+    pub(crate) fn poll_start(&mut self) -> Result<bool, LinkError> {
         let Some(rx) = &self.starting else {
-            return Ok(());
+            return Ok(false);
         };
         match rx.try_recv() {
             Ok(started) => {
@@ -111,9 +114,9 @@ impl Net {
                 let (device, resumed) = started?;
                 self.device = Some(Arc::new(device));
                 self.resumed = resumed;
-                Ok(())
+                Ok(true)
             }
-            Err(mpsc::TryRecvError::Empty) => Ok(()),
+            Err(mpsc::TryRecvError::Empty) => Ok(false),
             Err(mpsc::TryRecvError::Disconnected) => {
                 self.starting = None;
                 Err(LinkError::Closed)
@@ -172,9 +175,9 @@ impl Net {
         f()
     }
 
-    /// Changes a list of PCs on the link's threads, where it waits for the disk: the device
-    /// saves it while it holds the list, so the last save has every change. `f` says whether
-    /// it was saved; [`Net::take_saved`] tells how it ended.
+    /// Changes a list of PCs (or saves whether they may connect) on the link's threads, where
+    /// it waits for the disk: the device saves it while it holds it, so the last save has
+    /// every change. `f` says whether it was saved; [`Net::take_saved`] tells how it ended.
     pub(crate) fn save(
         &self,
         list: List,

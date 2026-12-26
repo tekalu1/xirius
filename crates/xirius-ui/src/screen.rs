@@ -162,7 +162,8 @@ impl Screen {
             }
         }
         let mut studio = self.studio.borrow_mut();
-        if studio.input_blocked() {
+        // A card of remote control covers the field (UI-391).
+        if studio.input_blocked() || studio.remote_card_holds() {
             return;
         }
         studio.ime_replace(range, text, false);
@@ -182,6 +183,10 @@ impl Screen {
         }
         let g = geometry(&s, window);
         let (x, y) = in_body(ev.position);
+        // A card of remote control covers the screen: no menu opens under it (UI-391).
+        if s.remote_card_at(&g, x, y).is_some() {
+            return;
+        }
         if s.sound_preparing() || s.recovery.is_some() || s.settings.is_some() {
             return;
         }
@@ -236,6 +241,16 @@ impl Screen {
         }
         let g = geometry(&studio, window);
         let (x, y) = in_body(ev.position);
+        // A card of remote control covers the screen (UI-391): its buttons light, and nothing
+        // under it follows the pointer.
+        if let Some(spot) = studio.remote_card_at(&g, x, y) {
+            let hover = Hit::Remote(spot);
+            if studio.hover != hover {
+                studio.hover = hover;
+                cx.notify();
+            }
+            return;
+        }
         // A knob of the list of a plugin's knobs held (PLG-080).
         if ev.pressed_button.is_some() && studio.knobs_moved(&g, x, y, mods(ev.modifiers)) {
             cx.notify();
@@ -326,6 +341,8 @@ impl Screen {
                 && studio.palette.is_none()
                 && studio.recovery.is_none()
                 && !studio.sound_preparing()
+                // A touch on a card of remote control presses it at once (UI-391).
+                && studio.remote_card().is_none()
             {
                 drop(studio);
                 self.context_touch.press(
@@ -351,61 +368,22 @@ impl Screen {
         let mut studio = self.studio.borrow_mut();
         let g = geometry(&studio, window);
         let (x, y) = in_body(ev.position);
-        if studio.unsaved_press(&g, x, y)
-            || studio.prepare_press(&g, x, y)
-            || studio.opening_press(&g, x, y)
-            || studio.saving_press(&g, x, y)
-        {
-            cx.notify();
-            return;
-        }
-        if studio.text_press(&g, x, y, ev.click_count as u32, ev.modifiers.shift) {
-            cx.notify();
-            return;
-        }
-        studio.input_map.browser_focus = studio.browser.open && g.panel.contains(x, y);
-        // The rows grow for a touch when it is let go: this press lands where the rows were
-        // drawn.
         #[cfg(windows)]
-        {
-            studio.mixer.coarse_next = Some(crate::pointer_os::from_touch());
-            studio.coarse_press = crate::pointer_os::from_pen_or_touch();
-        }
-        if studio.prepare_press(&g, x, y)
-            || studio.recovery_press(&g, x, y)
-            || studio.toast_press(&g, x, y)
-            || studio.job_stop_press(&g, x, y)
-        {
-            drop(studio);
-            self.files(cx);
-            cx.notify();
-            return;
-        }
-        if studio.settings.is_none() && studio.notice_press(&g, x, y) {
-            cx.notify();
-            return;
-        }
-        if studio.settings.is_some() {
-            if studio.settings_press(&g, x, y) {
-                cx.notify();
-            }
-            drop(studio);
-            self.settings_files(cx);
-            return;
-        }
-        if studio.palette.is_some() {
-            studio.palette_press(&g, x, y);
-            cx.notify();
-            drop(studio);
-            self.files(cx);
-            return;
-        }
-        let out = studio.window_press(&g, x, y, ev.click_count as u32, mods(ev.modifiers));
+        let coarse = Some((
+            crate::pointer_os::from_touch(),
+            crate::pointer_os::from_pen_or_touch(),
+        ));
+        #[cfg(not(windows))]
+        let coarse = None;
+        // The order is the studio's, the one the tests drive (`screen_press`).
+        let out = studio.screen_press(&g, x, y, ev.click_count as u32, mods(ev.modifiers), coarse);
         drop(studio);
         if out.notify {
             cx.notify();
         }
-        if out.files {
+        if out.settings {
+            self.settings_files(cx);
+        } else if out.files {
             self.files(cx);
         }
     }
@@ -421,6 +399,9 @@ impl Screen {
         }
         let g = geometry(&studio, window);
         let (x, y) = in_body(ev.position);
+        if studio.remote_card_at(&g, x, y).is_some() {
+            return;
+        }
         if studio.settings.is_none() && studio.middle_down(&g, x, y) {
             cx.notify();
         }
@@ -444,6 +425,11 @@ impl Screen {
         }
         let mut studio = self.studio.borrow_mut();
         let g = geometry(&studio, window);
+        // A card of remote control covers the screen: nothing under it scrolls (UI-391).
+        let (x, y) = in_body(ev.position);
+        if studio.remote_card_at(&g, x, y).is_some() {
+            return;
+        }
         let d = ev.delta.pixel_delta(px(LINE_PX));
         if studio.window_wheel(
             &g,
@@ -660,6 +646,11 @@ impl Screen {
         }
         let g = geometry(&studio, window);
         let (x, y) = in_body(ev.position);
+        // A card of remote control took the press: nothing under it is let go on (UI-391).
+        if studio.remote_card_at(&g, x, y).is_some() {
+            studio.let_go_drags();
+            return;
+        }
         // The release lands where the frontmost window under the pointer takes it
         // (UI-353): the drag's window keeps its events, so this asks again.
         if studio.browser.file_drag.is_some() || studio.browser.drag.is_some() {
@@ -681,7 +672,9 @@ impl Screen {
         let caps_pressed = self.last_caps.is_some_and(|was| was != caps);
         self.last_caps = Some(caps);
         let mut studio = self.studio.borrow_mut();
-        if studio.input_blocked() {
+        // A card of remote control covers the screen: Caps Lock's mapped key and the like do
+        // nothing under it (UI-391).
+        if studio.input_blocked() || studio.remote_card_holds() {
             return;
         }
         // Shift pressed or let go over a Drum Kit while files are dragged: what they would
@@ -736,6 +729,14 @@ impl Screen {
     ) {
         self.files_dragged = true;
         let mut studio = self.studio.borrow_mut();
+        // A card of remote control covers the screen: nothing under it lights for the files
+        // (UI-391).
+        if studio.remote_card_holds() {
+            if studio.drop_hover(false) {
+                cx.notify();
+            }
+            return;
+        }
         let paths = ev.drag(cx).paths();
         let g = geometry(&studio, window);
         let (x, y) = in_body(ev.event.position);
@@ -753,7 +754,7 @@ impl Screen {
     ) {
         self.files_dragged = false;
         let mut studio = self.studio.borrow_mut();
-        if studio.input_blocked() {
+        if studio.input_blocked() || studio.remote_card_holds() {
             if studio.drop_hover(false) {
                 cx.notify();
             }
@@ -1206,6 +1207,8 @@ impl Screen {
             return;
         };
         let mut idle = studio.idle();
+        let remote = studio.remote_start_tick();
+        idle.changed |= remote.changed;
         if !studio.live_midi.assign.commands.is_empty() {
             let g = geometry(&studio, window);
             idle.changed |= studio.run_midi_commands(&g);
@@ -1225,6 +1228,9 @@ impl Screen {
             None
         };
         drop(studio);
+        if remote.started {
+            drive_remote(window, cx);
+        }
         self.loading_windows
             .sync_after_poll(&self.studio, window, cx);
         if let Some(job) = restart {
@@ -1674,7 +1680,7 @@ impl EntityInputHandler for Screen {
         cx: &mut Context<Self>,
     ) {
         let mut studio = self.studio.borrow_mut();
-        if studio.input_blocked() {
+        if studio.input_blocked() || studio.remote_card_holds() {
             return;
         }
         studio.ime_replace(range, text, true);
@@ -2771,8 +2777,10 @@ pub fn run(opts: Options) {
                         watch(window, cx, !scripted);
                         watch_editor_bar(window, cx);
                         watch_plugin_status(window, cx);
-                        if !scripted && studio.borrow_mut().start_remote() {
-                            drive_remote(window, cx);
+                        // Remote control starts once the settings are read, from the polls
+                        // ([`Screen::poll_idle`]); a script's window never starts it.
+                        if !scripted {
+                            studio.borrow_mut().start_remote_once_read();
                         }
                         let _activation =
                             Some(cx.observe_window_activation(window, |this, window, cx| {

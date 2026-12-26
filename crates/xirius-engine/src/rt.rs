@@ -105,3 +105,65 @@ impl Drop for ProAudioThread {
         };
     }
 }
+
+/// Keeps the calling thread above the ordinary ones, and below the audio callback's class,
+/// until dropped: for a thread that feeds the audio from outside the callback (a network's
+/// sound) and may lock and allocate. A busy machine then holds it up less.
+///
+/// Windows: MMCSS "Audio" at its normal priority. macOS: the user-interactive QoS class.
+pub struct FeedThread {
+    #[cfg(windows)]
+    handle: windows_sys::Win32::Foundation::HANDLE,
+    _same_thread: std::marker::PhantomData<*const ()>,
+}
+
+impl FeedThread {
+    /// Raises the calling thread. `None` when the system refused, or has no such class.
+    #[cfg(windows)]
+    pub fn join() -> Option<Self> {
+        use windows_sys::Win32::System::Threading::AvSetMmThreadCharacteristicsW;
+        let name: Vec<u16> = "Audio".encode_utf16().chain([0]).collect();
+        let mut index = 0u32;
+        // SAFETY: `name` is a NUL-terminated UTF-16 string and `index` outlives the call.
+        let handle = unsafe { AvSetMmThreadCharacteristicsW(name.as_ptr(), &mut index) };
+        if handle.is_null() {
+            return None;
+        }
+        Some(Self {
+            handle,
+            _same_thread: std::marker::PhantomData,
+        })
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn join() -> Option<Self> {
+        /// `QOS_CLASS_USER_INTERACTIVE` of `<sys/qos.h>`.
+        const USER_INTERACTIVE: u32 = 0x21;
+        unsafe extern "C" {
+            fn pthread_set_qos_class_self_np(qos_class: u32, relative_priority: i32) -> i32;
+        }
+        // SAFETY: it changes the calling thread's class only.
+        if unsafe { pthread_set_qos_class_self_np(USER_INTERACTIVE, 0) } != 0 {
+            return None;
+        }
+        Some(Self {
+            _same_thread: std::marker::PhantomData,
+        })
+    }
+
+    #[cfg(not(any(windows, target_os = "macos")))]
+    pub fn join() -> Option<Self> {
+        None
+    }
+}
+
+#[cfg(windows)]
+impl Drop for FeedThread {
+    fn drop(&mut self) {
+        // SAFETY: the handle came from AvSetMmThreadCharacteristicsW on this thread, where
+        // the guard is dropped (it is not Send).
+        unsafe {
+            windows_sys::Win32::System::Threading::AvRevertMmThreadCharacteristics(self.handle)
+        };
+    }
+}

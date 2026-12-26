@@ -183,6 +183,9 @@ pub struct Remote {
     pub(crate) ran: Option<xirius_remote::proto::Ran>,
     /// This device operates another.
     pub(crate) near: Option<link::NearLink>,
+    /// The host that took its song back while this device operated it: the song stays shown
+    /// under its card, until this device takes it again or lets it go.
+    kept: Option<DeviceId>,
     /// 「ここで操作する」 was pressed: the next step ends the session.
     take_back: bool,
     /// When the song last moved on, from a frame or from the timer: they never both move it
@@ -205,6 +208,22 @@ pub struct Remote {
     /// The song the host had open as it closed for its update, opened again once it is back,
     /// and since when.
     pub(crate) reopen: Option<(String, Instant)>,
+    /// The window asked remote control to start once its settings are read
+    /// ([`crate::studio::Studio::remote_start_tick`]): how it starts. Gone once that is decided.
+    start: Option<Starter>,
+}
+
+/// How remote control starts once the settings turn it on: the window's on the network with
+/// this person's folder for its keys; a test's on this machine, in a folder of its own.
+pub(crate) type Starter = Box<dyn FnOnce(xirius_remote::Settings) -> Result<net::Net, String>>;
+
+/// What one [`crate::studio::Studio::remote_start_tick`] did.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct StartTick {
+    /// The settings read came in: the screen shows them.
+    pub(crate) changed: bool,
+    /// Remote control started: the window drives it from now on.
+    pub(crate) started: bool,
 }
 
 impl fmt::Debug for Remote {
@@ -256,9 +275,14 @@ impl Remote {
         self.device().is_ok_and(|d| d.host().is_accepting())
     }
 
-    /// Lets registered devices connect, or turns them away (closing the one connected).
+    /// Lets registered devices connect, or turns them away (closing the one connected). It is
+    /// kept for the next start, saved on the link's threads; [`Remote::take_saved`] says if it
+    /// could not be.
     pub fn set_accepting(&mut self, on: bool) -> Result<(), RemoteError> {
         self.within(|d| d.host().set_accepting(on))?;
+        if let Some(net) = &self.net {
+            net.save(net::List::Accepting, |d| d.host().save_accepting());
+        }
         if !on {
             // Turning devices away closes the code too: it is not shown again when they may
             // connect once more.
@@ -326,8 +350,8 @@ impl Remote {
         Ok(())
     }
 
-    /// How a change of a list of PCs ended, once each: `Err` with the list and why when it
-    /// could not be saved.
+    /// How a change of a list of PCs (or of 「ほかの PC からの操作を許可」) ended, once each:
+    /// `Err` with which and why when it could not be saved.
     pub(crate) fn take_saved(&mut self) -> Option<Result<(), (net::List, RemoteError)>> {
         let done = self.net.as_ref()?.take_saved()?;
         Some(done.map_err(|(list, e)| (list, RemoteError::Link(e))))
@@ -525,49 +549,96 @@ impl crate::studio::Studio {
         self.remote.net = None;
     }
 
-    /// Starts remote control when the settings file turns it on (`remote.preview`, written by
-    /// hand): off, nothing is made (no key, no socket, no timer). True when on.
-    pub(crate) fn start_remote(&mut self) -> bool {
-        let (on, relay) = {
+    /// The window opens: remote control starts once its settings are read, when they turn it
+    /// on (`remote.preview`, written by hand). See [`Studio::remote_start_tick`].
+    pub(crate) fn start_remote_once_read(&mut self) {
+        self.start_remote_once_read_with(Box::new(|settings| {
+            let dir = xirius_remote::store::default_dir().map_err(|e| e.to_string())?;
+            net::Net::start(settings, xirius_remote::Store::new(dir), device_name())
+                .map_err(|e| e.to_string())
+        }));
+    }
+
+    /// As [`Studio::start_remote_once_read`], started by `starter`.
+    pub(crate) fn start_remote_once_read_with(&mut self, starter: Starter) {
+        self.remote.start = Some(starter);
+    }
+
+    /// Every poll of the window until it is decided: the settings' first read is taken, and
+    /// once it is in, remote control starts when it turns it on. Decided once, as the window
+    /// opened: a change after that waits for the next start. Off (and a missing or broken
+    /// file is off), nothing is made and nothing is left (no key, no socket, no timer). The
+    /// window's thread never waits for the read: it is taken when it has come.
+    pub(crate) fn remote_start_tick(&mut self) -> StartTick {
+        if self.remote.start.is_none() {
+            return StartTick::default();
+        }
+        let changed = self.settings_reload();
+        let (read, on, relay) = {
             let settings = self
                 .song
                 .settings()
-                // design-lint: allow(ui-blocking-io) ARC-063: the settings in memory, read once as the window opens.
+                // design-lint: allow(ui-blocking-io) ARC-063: the settings in memory; the read itself is on its own thread.
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
             (
+                settings.first_read_in(),
                 settings.prefs.bool(xirius_remote::net::PREF_PREVIEW),
                 settings.prefs.text(xirius_remote::net::PREF_RELAY),
             )
         };
+        if !read {
+            return StartTick {
+                changed,
+                started: false,
+            };
+        }
+        let Some(starter) = self.remote.start.take() else {
+            return StartTick::default();
+        };
         if !on {
-            return false;
+            return StartTick {
+                changed,
+                started: false,
+            };
         }
         let started = xirius_remote::Settings::from_values(true, &relay)
             .map_err(|e| e.to_string())
-            .and_then(|settings| {
-                let dir = xirius_remote::store::default_dir().map_err(|e| e.to_string())?;
-                net::Net::start(settings, xirius_remote::Store::new(dir), device_name())
-                    .map_err(|e| e.to_string())
-            });
+            .and_then(starter);
         match started {
             Ok(net) => self.remote.net = Some(Box::new(net)),
             Err(e) => self.remote.failed = Some(e),
         }
-        true
+        StartTick {
+            changed: true,
+            started: true,
+        }
     }
 
     /// What the network side has for the screen: the device started, a device registered, a
-    /// device connecting to operate this one, a code redeemed, the link to a host.
-    fn poll_net(&mut self, now: Instant) {
+    /// device connecting to operate this one, a code redeemed, the link to a host. True when
+    /// the device came up now, or could not: what the screen offers changes with it.
+    fn poll_net(&mut self, now: Instant) -> bool {
+        let Some(net) = self.remote.net.as_mut() else {
+            return false;
+        };
+        let came = match net.poll_start() {
+            Ok(came) => came,
+            Err(e) => {
+                self.remote.failed = Some(e.to_string());
+                self.remote.net = None;
+                return true;
+            }
+        };
+        self.poll_link_events(now);
+        came
+    }
+
+    /// The device's events and the link to a host, once it is up.
+    fn poll_link_events(&mut self, now: Instant) {
         let Some(net) = self.remote.net.as_mut() else {
             return;
         };
-        if let Err(e) = net.poll_start() {
-            self.remote.failed = Some(e.to_string());
-            self.remote.net = None;
-            return;
-        }
         if let Some(note) = net.resumed.take() {
             self.update_resumed(note);
         }
@@ -649,6 +720,8 @@ impl crate::studio::Studio {
     /// dropped stays counted.
     pub(crate) fn near_linked(&mut self, wire: Box<dyn wire::Wire>, host: DeviceId) {
         let mut link = link::NearLink::new(wire, host);
+        // A song kept after it was taken back is the host's again: it comes whole below.
+        self.remote.kept = None;
         if let Some(old) = self.remote.near.take() {
             link.dropped = old.dropped;
         }
@@ -681,9 +754,18 @@ impl crate::studio::Studio {
     /// false), and from each frame drawn. The song moves on once in a step, whichever comes.
     /// True when something changed for the screen.
     pub(crate) fn remote_step(&mut self, now: Instant, drawn: bool) -> bool {
-        self.poll_net(now);
+        let came = self.poll_net(now);
         // An update while the versions differ: no session, drawn or not (ARC-066).
-        let updated = self.update_serve(now) | self.update_follow(now);
+        let updated = came | self.update_serve(now) | self.update_follow(now);
+        // The song a host took back stays until its link goes (「切断」, another PC chosen).
+        if let Some(host) = self.remote.kept
+            && self.remote.near.is_none()
+            && self.remote.view.as_ref().is_none_or(|v| v.host != host)
+        {
+            self.remote.kept = None;
+            self.end_operating(host);
+            return true;
+        }
         if !self.remote.active() {
             return updated;
         }
@@ -736,7 +818,17 @@ impl crate::studio::Studio {
                 .is_none_or(|v| v.host != link.host || v.state.is_final());
             if ended {
                 link.wire.close(xirius_remote::CloseCode::Normal);
-                self.end_operating(link.host);
+                // Taken back by the host's own screen (or by another PC): the song's screen
+                // stays here, under the card that says so and offers to take it again.
+                let taken = self.remote.view.as_ref().is_some_and(|v| {
+                    v.host == link.host && view::Phase::of(&v.state) == view::Phase::Taken
+                });
+                if taken && self.song.shadow().is_some() {
+                    self.near_lost(&mut link);
+                    self.remote.kept = Some(link.host);
+                } else {
+                    self.end_operating(link.host);
+                }
                 return true;
             }
             for ask in std::mem::take(&mut link.asks) {

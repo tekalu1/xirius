@@ -1156,6 +1156,9 @@ impl DeviceWindow {
             f32::from(ev.event.position.y),
         );
         if self.with(window, |s, g| {
+            if s.remote_holds_windows() {
+                return s.drop_hover(false);
+            }
             s.files_moved(g, x, y, paths, ev.event.modifiers.shift)
         }) {
             // What was dropped on or told lives on the main window: every surface redraws.
@@ -1175,7 +1178,7 @@ impl DeviceWindow {
         let (x, y) = (f32::from(position.x), f32::from(position.y));
         let shift = window.modifiers().shift;
         self.with(window, |s, g| {
-            if s.input_blocked() {
+            if s.input_blocked() || s.remote_holds_windows() {
                 s.drop_hover(false);
             } else {
                 s.files_landed(g, x, y, paths.paths(), shift);
@@ -1197,7 +1200,7 @@ impl DeviceWindow {
             return;
         }
         if self.with(window, |s, g| {
-            if s.input_blocked() {
+            if s.input_blocked() || s.remote_holds_windows() {
                 false
             } else {
                 s.drag_shift(g, ev.modifiers.shift)
@@ -1395,6 +1398,11 @@ impl Render for DeviceWindow {
                 cx.listener(|this, e: &gpui::MouseDownEvent, window, cx| {
                     let (x, y) = (f32::from(e.position.x), f32::from(e.position.y));
                     let drag = this.with(window, |s, g| {
+                        // Another PC operates the song, or a card of remote control covers
+                        // the main window: this window takes nothing (UI-391).
+                        if s.remote_holds_windows() {
+                            return false;
+                        }
                         if let Some(p) = &s.popup {
                             let hit = p
                                 .layout(g.size)
@@ -1461,7 +1469,7 @@ impl Render for DeviceWindow {
                 MouseButton::Right,
                 cx.listener(|this, e: &gpui::MouseDownEvent, window, cx| {
                     this.with(window, |s, g| {
-                        if s.input_blocked() || s.popup.is_some() {
+                        if s.input_blocked() || s.remote_holds_windows() || s.popup.is_some() {
                             return;
                         }
                         let (x, y) = (e.position.x.into(), e.position.y.into());
@@ -1478,6 +1486,9 @@ impl Render for DeviceWindow {
             )
             .on_mouse_move(cx.listener(|this, e: &gpui::MouseMoveEvent, window, cx| {
                 this.with(window, |s, g| {
+                    if s.remote_holds_windows() {
+                        return;
+                    }
                     let (x, y) = (e.position.x.into(), e.position.y.into());
                     if let Some(p) = &s.popup {
                         s.hover = p
@@ -1551,6 +1562,9 @@ impl Render for DeviceWindow {
             )
             .on_key_down(cx.listener(|this, e: &gpui::KeyDownEvent, window, cx| {
                 let native = crate::native_key::take();
+                if this.with(window, |s, _| s.remote_holds_windows()) {
+                    return;
+                }
                 let pasted = this.with(window, |s, _| {
                     let k = &e.keystroke;
                     let m = modifiers(k.modifiers);
@@ -1574,6 +1588,9 @@ impl Render for DeviceWindow {
             }))
             .on_scroll_wheel(cx.listener(|this, e: &gpui::ScrollWheelEvent, window, cx| {
                 this.with(window, |s, g| {
+                    if s.remote_holds_windows() {
+                        return;
+                    }
                     let (x, y) = (e.position.x.into(), e.position.y.into());
                     let delta = e.delta.pixel_delta(px(20.0));
                     if s.popup.is_some() {
@@ -1783,7 +1800,7 @@ impl gpui::EntityInputHandler for DeviceWindow {
         cx: &mut Context<Self>,
     ) {
         self.with(window, |s, _| {
-            if !s.input_blocked() {
+            if !s.input_blocked() && !s.remote_holds_windows() {
                 s.ime_replace(range, text, false);
             }
         });
@@ -1798,7 +1815,7 @@ impl gpui::EntityInputHandler for DeviceWindow {
         cx: &mut Context<Self>,
     ) {
         self.with(window, |s, _| {
-            if !s.input_blocked() {
+            if !s.input_blocked() && !s.remote_holds_windows() {
                 s.ime_replace(range, text, true);
             }
         });

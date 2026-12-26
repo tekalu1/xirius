@@ -550,24 +550,44 @@ impl Studio {
         // cancel or change what they hold.
         let beside = self.human_interaction_active();
         if beside && !looks_only(&job.command) {
-            job.answer(Err(CmdError::conflict(
+            job.answer(Err(CmdError::conflict(if self.unsaved.is_some() {
+                ASKING_SAVE
+            } else {
                 // design-lint: allow(guidance) MCP busy response explains retry because an active human gesture must not be cancelled.
-                "操作中です。操作が終わってから再試行してください",
-            )));
+                "操作中です。操作が終わってから再試行してください"
+            })));
             return;
         }
         // A host's song: the AI's edits would change the copy here only.
-        if self.song.shadow().is_some() && !looks_only(&job.command) {
-            job.answer(Err(CmdError::conflict(
-                "ほかの PC の曲を操作している間は、AI からの編集は受けられません",
-            )));
+        // A look at it is answered from the copy here, whatever else holds the screen.
+        if self.song.shadow().is_some() {
+            if looks_only(&job.command) {
+                self.read_far_copy(job);
+            } else {
+                job.answer(Err(CmdError::conflict(FAR_EDIT)));
+            }
+            return;
+        }
+        // Another PC operates this one, and nothing of its own holds the song (ARC-063): a look
+        // is answered as beside a person; an edit is the other PC's to make meanwhile.
+        if self.remote.operated() && !self.work_holds_input() && self.macro_run.is_none() {
+            if looks_only(&job.command) {
+                self.read_beside_person(job);
+            } else {
+                job.answer(Err(CmdError::conflict(OPERATED_EDIT)));
+            }
             return;
         }
         if self.input_blocked() || self.macro_run.is_some() {
             job.answer(Err(CmdError::conflict(if self.opening.is_some() {
                 crate::opening::BUSY
+            } else if self.remote_opening_holds() {
+                // The host's song is on its way here (UI-391).
+                crate::opening::TITLE
             } else if self.sound_preparing() {
                 crate::prepare_card::TITLE
+            } else if self.unsaved.is_some() {
+                ASKING_SAVE
             } else {
                 "保存中です"
             })));
@@ -629,6 +649,28 @@ impl Studio {
             &job.raw,
             &job.opts,
         );
+        job.answer(r);
+    }
+
+    /// Answers a look at another PC's song from the copy here (UI-391). Only a look the song
+    /// itself answers (`Handler::Read`) is: one the session runs asks this PC's player, files,
+    /// settings or history, which have nothing of the song shown, and is refused saying so. Nothing goes
+    /// to the worker: the copy stays where the host's changes land.
+    fn read_far_copy(&mut self, job: xirius_mcp::Job) {
+        let on_song = {
+            let registry = self.song.registry();
+            let name = registry.canonical(&job.command);
+            registry
+                .get(name)
+                .is_some_and(|d| matches!(d.handler, xirius_core::command::Handler::Read(_)))
+        };
+        if !on_song {
+            job.answer(Err(CmdError::conflict(FAR_LOOK)));
+            return;
+        }
+        let session = self.song.session_mut();
+        // design-lint: allow(ui-blocking-io) UI-391: a look at the copy of another PC's song in memory; it neither changes nor reads a file.
+        let r = session.run(&job.command, &job.raw, &job.opts);
         job.answer(r);
     }
 
@@ -733,6 +775,21 @@ impl Studio {
         }
     }
 }
+
+/// Why the AI's edit is refused while this PC shows another PC's song (UI-391): it would change
+/// the copy here only.
+pub(crate) const FAR_EDIT: &str = "ほかの PC の曲を操作している間は、AI からの編集は受けられません";
+/// Why a look is refused then: only one at the song's contents is answered from the copy here;
+/// the rest asks this PC's player, files, settings or history.
+pub(crate) const FAR_LOOK: &str =
+    "ほかの PC の曲を操作している間は、曲の中身を見る問い合わせにだけ答えます";
+
+/// Why the AI's edit is refused on a PC another one operates (ARC-063): the song is the other
+/// PC's to change meanwhile. Its looks are answered.
+pub(crate) const OPERATED_EDIT: &str =
+    "ほかの PC から操作されている間は、AI からの編集は受けられません";
+/// Why the AI waits while 「変更を保存しますか」 is asked.
+pub(crate) const ASKING_SAVE: &str = "保存するかどうかを聞いています";
 
 /// The reads answered while the person works (MCP-009): each only looks. A Read that selects,
 /// moves the view, opens or folds something, plays or scans is not here, though its risk is

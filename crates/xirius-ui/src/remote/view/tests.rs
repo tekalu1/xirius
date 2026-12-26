@@ -258,6 +258,184 @@ fn the_hosts_card_takes_every_press_and_key() {
     assert!(stage(&mut s).asked.contains(&"take back".to_string()));
 }
 
+/// What a press on a card must leave as it was under it: the song, what is chosen in it, the
+/// settings, the palette, a menu and the start screen.
+fn under(s: &mut Studio) -> String {
+    let chosen = s.song.run("select.get", serde_json::json!({}));
+    format!(
+        "{} {chosen:?} {:?} {} {} {} {}",
+        s.project().content_hash(),
+        s.settings.as_ref().map(|v| v.section),
+        s.palette.is_some(),
+        s.popup.is_some(),
+        s.home.is_some(),
+        s.recovery.is_some(),
+    )
+}
+
+/// The middle of a card's button.
+fn button_middle(s: &Studio, g: &Geometry, b: Button) -> (f32, f32) {
+    s.center_of(g, Hit::Remote(Spot::Button(b))).unwrap()
+}
+
+/// This PC operated from another one, as the window has it: the card covers the screen and the
+/// screen takes no edit (`input_blocked`).
+fn operated(s: &mut Studio) {
+    stage(s).operator = Some(stage::operator(1, LAPTOP));
+    s.remote.in_use = true;
+    assert!(s.input_blocked());
+    assert!(matches!(
+        s.remote_card(),
+        Some(Card::Using { host: true, .. })
+    ));
+}
+
+/// A click on 「ここで操作する」, from the window's own entry (the order the screen hands a
+/// press on), takes the song back over the settings, the song and the start screen, and
+/// nothing under the card changes.
+#[test]
+fn a_click_on_the_hosts_card_takes_the_song_back_over_whatever_is_open() {
+    let failed: Vec<_> = ["settings", "song", "start"]
+        .into_iter()
+        .filter(|case| std::panic::catch_unwind(|| click_takes_back(case)).is_err())
+        .collect();
+    assert!(failed.is_empty(), "not taken back over: {failed:?}");
+}
+
+fn click_takes_back(case: &str) {
+    {
+        let (_folder, mut s, g) = if case == "start" {
+            let (folder, s, g) = start(true);
+            (Some(folder), s, g)
+        } else {
+            let (s, g) = editing();
+            (None, s, g)
+        };
+        if case == "settings" {
+            s.open_settings(Section::General);
+        }
+        operated(&mut s);
+        let before = under(&mut s);
+        let (x, y) = button_middle(&s, &g, Button::TakeBack);
+        let out = s.screen_press(&g, x, y, 1, Default::default(), None);
+        assert!(out.notify, "{case}: the window shows the change");
+        assert!(
+            stage(&mut s).asked.contains(&"take back".to_string()),
+            "{case}: the card's button was pressed"
+        );
+        assert!(s.remote_card().is_none(), "{case}");
+        s.remote.in_use = false;
+        assert_eq!(
+            under(&mut s),
+            before,
+            "{case}: nothing under the card changed"
+        );
+    }
+}
+
+/// A click on the card's veil, away from its buttons, does nothing under it.
+#[test]
+fn a_click_beside_the_hosts_card_reaches_nothing_under_it() {
+    let (mut s, g) = editing();
+    operated(&mut s);
+    let before = under(&mut s);
+    for (x, y) in [
+        (40.0, 40.0),
+        (g.size.0 / 2.0, g.size.1 - 40.0),
+        (5.0, -20.0),
+    ] {
+        s.screen_press(&g, x, y, 1, Default::default(), None);
+        s.screen_press(&g, x, y, 2, Default::default(), None);
+    }
+    assert!(stage(&mut s).asked.is_empty());
+    assert!(s.remote_card().is_some());
+    assert_eq!(under(&mut s), before);
+}
+
+/// The card after a crash (下書きから復元しました) is up when another PC takes the song: the
+/// remote card is drawn over it and takes the click; once the song is back here, the card
+/// under it is answered as before.
+#[test]
+fn the_hosts_card_is_over_the_card_after_a_crash_and_both_are_answered() {
+    let (mut s, g) = editing();
+    s.recovery = Some(crate::recovery_card::Card {
+        steps: 3,
+        last: None,
+        at_ms: 0,
+        draft: false,
+        hover: None,
+    });
+    operated(&mut s);
+    let (x, y) = button_middle(&s, &g, Button::TakeBack);
+    s.screen_press(&g, x, y, 1, Default::default(), None);
+    assert!(stage(&mut s).asked.contains(&"take back".to_string()));
+    assert!(
+        s.recovery.is_some(),
+        "the card under it waits for its answer"
+    );
+    s.remote.in_use = false;
+    let cont = s.recovery.as_ref().unwrap().layout(g.size).cells[0].rect;
+    s.screen_press(
+        &g,
+        cont.x + cont.w / 2.0,
+        cont.y + cont.h / 2.0,
+        1,
+        Default::default(),
+        None,
+    );
+    assert!(s.recovery.is_none(), "「続ける」 answered it");
+}
+
+/// The near side's card (the link lost) takes a click over the settings too; the top bar stays
+/// the near side's.
+#[test]
+fn a_click_on_the_near_sides_card_is_taken_over_the_settings() {
+    let (mut s, g) = editing();
+    let id = stage::sample_id(0);
+    stage(&mut s).linked(id, LinkState::Reconnecting { attempt: 1 });
+    let _ = s.remote_tick();
+    s.remote_view.lost_since = Some(std::time::Instant::now() - super::GIVE_UP);
+    s.open_settings(Section::General);
+    assert!(matches!(
+        s.remote_card(),
+        Some(Card::Lost { retry: true, .. })
+    ));
+    let before = under(&mut s);
+    let (x, y) = button_middle(&s, &g, Button::Cut);
+    s.screen_press(&g, x, y, 1, Default::default(), None);
+    assert!(stage(&mut s).asked.contains(&"disconnect".to_string()));
+    assert_eq!(under(&mut s), before);
+}
+
+/// What the AI is told while this PC waits for the host's song, and while it asks whether to
+/// save: why it waits, not 「保存中です」.
+#[test]
+fn the_ai_is_told_why_it_waits_for_the_hosts_song_or_a_question() {
+    let ask = |s: &mut Studio, name: &str| {
+        let (job, answer) = xirius_mcp::Job::new(
+            name,
+            serde_json::Map::new(),
+            xirius_core::session::RunOptions::human(),
+        );
+        s.ai_job(job);
+        answer.try_recv().expect("answered at once")
+    };
+    let (mut s, _g) = editing();
+    stage(&mut s).opening = Some(super::Opening::Asked);
+    assert!(s.remote_opening_holds());
+    for name in ["track.list", "track.add.audio"] {
+        let refused = ask(&mut s, name).expect_err(name);
+        assert_eq!(refused.message, crate::opening::TITLE, "{name}");
+    }
+    let (mut s, _g) = editing();
+    s.ask_save(crate::unsaved::After::Close, false);
+    assert!(s.unsaved.is_some());
+    for name in ["track.list", "track.add.audio"] {
+        let refused = ask(&mut s, name).expect_err(name);
+        assert_eq!(refused.message, crate::ai::ASKING_SAVE, "{name}");
+    }
+}
+
 /// Two PCs of one name: the one operating this PC is told by its id, so only it is 「接続中」. A
 /// side that gives no id falls back to the name.
 #[test]

@@ -741,7 +741,8 @@ fn the_buttons_ask_the_host_once_and_open_this_pc_s_update() {
 #[test]
 fn with_remote_control_off_the_update_adds_nothing() {
     let mut s = Studio::sample();
-    assert!(!s.start_remote());
+    s.start_remote_once_read();
+    assert!(!s.remote_start_tick().started);
     assert!(!s.remote_step(Instant::now(), false));
     assert!(!s.update_follow(Instant::now()));
     assert!(!s.remote.serving.running());

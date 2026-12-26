@@ -418,7 +418,10 @@ impl Studio {
     pub(crate) fn save_before_open(&mut self, mut open: crate::opening::Opening) {
         open.asked = true;
         self.launch_save(None, None);
-        self.saving.as_mut().unwrap().after_open = Some(open);
+        // Refused (another PC's song is shown: UI-391), it said why and nothing is saved.
+        if let Some(save) = &mut self.saving {
+            save.after_open = Some(open);
+        }
     }
 
     /// 「保存…」 of a new song ended without a place to save: what waited is called off.
@@ -434,7 +437,9 @@ impl Studio {
 
     pub(crate) fn save_before_close(&mut self) {
         self.launch_save(None, None);
-        self.saving.as_mut().unwrap().close_when_done = true;
+        if let Some(save) = &mut self.saving {
+            save.close_when_done = true;
+        }
     }
 
     pub(crate) fn save_for_mcp(&mut self, job: xirius_mcp::Job, result: Option<RunResult>) {
@@ -576,7 +581,9 @@ impl Studio {
             None,
             Some((name.into(), raw, RunOptions::human(), false)),
         );
-        self.saving.as_mut().unwrap().operation = Some(crate::io_command::label(name));
+        if let Some(save) = &mut self.saving {
+            save.operation = Some(crate::io_command::label(name));
+        }
         self.popup = popup;
     }
 
@@ -594,7 +601,9 @@ impl Studio {
     ) {
         let command: SaveCommand = (name.into(), raw, RunOptions::human(), false);
         self.quiet_on_worker(command, None);
-        self.saving.as_mut().unwrap().operation = Some(crate::io_command::label(name));
+        if let Some(save) = &mut self.saving {
+            save.operation = Some(crate::io_command::label(name));
+        }
     }
 
     /// A look from outside on the song's owner while the person works (MCP-009): as quiet as
@@ -646,6 +655,17 @@ impl Studio {
     }
 
     pub(crate) fn io_command_for_mcp(&mut self, job: xirius_mcp::Job) {
+        // Another PC's song is shown (UI-391): nothing of it is here to run the command on.
+        // The AI is told why; the screen is told nothing.
+        if self.song.shadow().is_some() {
+            let why = if crate::ai::looks_only(&job.command) {
+                crate::ai::FAR_LOOK
+            } else {
+                crate::ai::FAR_EDIT
+            };
+            job.answer(Err(CmdError::conflict(why)));
+            return;
+        }
         if let Some(error) = self.io_device_change_error(&job.command, &job.raw) {
             job.answer(Err(CmdError::conflict(error)));
             return;
@@ -675,7 +695,9 @@ impl Studio {
             }),
             None,
         );
-        self.saving.as_mut().unwrap().operation = Some(crate::io_command::label(&name));
+        if let Some(save) = &mut self.saving {
+            save.operation = Some(crate::io_command::label(&name));
+        }
     }
 
     pub(crate) fn export_with_plugin_states(&mut self, path: PathBuf) {

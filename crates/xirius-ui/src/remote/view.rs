@@ -384,14 +384,19 @@ impl Studio {
             self.remote_view.code_end = Some(CodeEnd::Used);
             changed = true;
         }
-        // A list of PCs changed on the link's threads: it shows as it is now, and one that
-        // could not be saved says so.
+        // A list of PCs, or whether they may connect, changed on the link's threads: it shows
+        // as it is now, and one that could not be saved says so (on the settings' page, where
+        // it was changed, when open).
         while self.remote_view.stage.is_none()
             && let Some(done) = self.remote.take_saved()
         {
             changed = true;
             if let Err((list, e)) = done {
-                if list == super::net::List::Allowed && self.settings.is_some() {
+                let settings = matches!(
+                    list,
+                    super::net::List::Allowed | super::net::List::Accepting
+                );
+                if settings && self.settings.is_some() {
                     self.remote_settings_tell(e.to_string());
                 } else {
                     self.warn(e.to_string(), None);
