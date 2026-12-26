@@ -100,8 +100,14 @@ pub enum Card {
     Again { name: String, secs: u64 },
     /// The link is up and the host says nothing: how long it has been.
     Silent { name: String, secs: u64 },
-    /// Not trying any more; `retry` when trying again can help.
-    Lost { name: String, retry: bool },
+    /// Not trying any more; `retry` when trying again can help. `unsent`: edits made here
+    /// (the history's moves too) that were not answered when the link was cut, and may not
+    /// have reached the host.
+    Lost {
+        name: String,
+        retry: bool,
+        unsent: usize,
+    },
     /// Another PC operates the host (`who`), or operates this one (on the host).
     Using {
         who: String,
@@ -145,7 +151,10 @@ impl Card {
             Card::Veil => String::new(),
             Card::Again { .. } => NO_EDIT.into(),
             Card::Silent { .. } => NO_EDIT_SILENT.into(),
-            Card::Lost { .. } => KEPT.into(),
+            Card::Lost { unsent: 0, .. } => KEPT.into(),
+            Card::Lost { unsent, .. } => {
+                format!("最後の変更 {unsent} 件は、相手の PC に届いていないかもしれません")
+            }
             Card::Using { song, .. } => song.clone(),
         }
     }
@@ -330,6 +339,15 @@ impl Studio {
         self.remote_link()
     }
 
+    /// Edits made here (the history's moves too) not answered when the link was cut: they may
+    /// not have reached the host. The stand-in of the pictures has no copy, and says its own.
+    fn remote_unsent(&self) -> usize {
+        match &self.remote_view.stage {
+            Some(stage) => stage.unsent,
+            None => self.song.shadow().map_or(0, |s| s.waiting()),
+        }
+    }
+
     /// The card that covers the screen now, if one does.
     pub fn remote_card(&self) -> Option<Card> {
         if !self.remote_shown() {
@@ -361,16 +379,26 @@ impl Studio {
                 name,
                 secs: gone.as_secs(),
             }),
-            Phase::Again if self.remote_view.asked => Some(Card::Lost { name, retry: true }),
+            Phase::Again if self.remote_view.asked => Some(Card::Lost {
+                name,
+                retry: true,
+                unsent: self.remote_unsent(),
+            }),
             Phase::Again if gone < CARD_AFTER => None,
             Phase::Again if gone < GIVE_UP => Some(Card::Again {
                 name,
                 secs: gone.as_secs(),
             }),
-            Phase::Again | Phase::Unreachable => Some(Card::Lost { name, retry: true }),
-            Phase::Refused | Phase::OlderHere | Phase::OlderThere => {
-                Some(Card::Lost { name, retry: false })
-            }
+            Phase::Again | Phase::Unreachable => Some(Card::Lost {
+                name,
+                retry: true,
+                unsent: self.remote_unsent(),
+            }),
+            Phase::Refused | Phase::OlderHere | Phase::OlderThere => Some(Card::Lost {
+                name,
+                retry: false,
+                unsent: self.remote_unsent(),
+            }),
             Phase::Taken => Some(Card::Using {
                 who: name,
                 song: self.project().name.clone(),

@@ -1907,6 +1907,54 @@ fn take_pressed_after_the_host_closed_covers_at_once_and_gives_up_with_the_attem
     let bound = xirius_remote::Options::default().attempt_timeout;
     assert!(took <= bound + Duration::from_secs(2), "{took:?}");
     assert_eq!(seen.first(), Some(&"veil"));
+    // Nothing was waiting for an answer: where the changes are.
+    assert_eq!(near.remote_card().unwrap().body(), super::view::bar::KEPT);
+}
+
+/// An edit made here as the host took its song back is not answered: once the host cannot be
+/// reached, 「つながりません」 says it may not have reached it. With none, where the changes are.
+#[test]
+fn the_lost_card_counts_the_edits_not_answered_when_the_link_was_cut() {
+    use super::view::bar::{Button, Card, KEPT, Spot};
+    let folder = tempfile::tempdir().unwrap();
+    let (mut host, mut near, _) = loopback(folder.path());
+    use_open(&mut host, &mut near);
+    near.home = None;
+    // The host takes it back; this side has not heard yet, and edits.
+    host.remote.take_back();
+    while host.remote.host.is_some() {
+        host.remote_step(Instant::now(), false);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    near.song
+        .run("track.add.audio", json!({"name": "Late"}))
+        .unwrap();
+    until_net(&mut host, &mut near, |_, n| {
+        n.remote_tick();
+        matches!(n.remote_card(), Some(Card::Using { host: false, .. }))
+    });
+    assert!(track_named(&host, "Late").is_none());
+    assert_eq!(near.song.shadow().unwrap().waiting(), 1);
+    // The host's Xirius closes; 「ここで操作する」 cannot reach it.
+    drop(host);
+    let g = near.geometry(1440.0, 860.0);
+    let r = near.remote_rect(&g, Spot::Button(Button::Take)).unwrap();
+    assert!(near.remote_card_press(&g, r.x + r.w / 2.0, r.y + r.h / 2.0));
+    let end = Instant::now() + Duration::from_secs(60);
+    let card = loop {
+        near.remote_step(Instant::now(), false);
+        near.remote_tick();
+        if let Some(card @ Card::Lost { .. }) = near.remote_card() {
+            break card;
+        }
+        assert!(Instant::now() < end, "not lost in a minute");
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    assert_eq!(
+        card.body(),
+        "最後の変更 1 件は、相手の PC に届いていないかもしれません"
+    );
+    assert_ne!(card.body(), KEPT);
 }
 
 /// The host's save mark is not shown while the link is cut (taken back, trying again, lost):

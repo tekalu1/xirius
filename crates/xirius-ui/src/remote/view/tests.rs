@@ -764,6 +764,34 @@ fn a_press_on_take_covers_the_song_at_once_and_counts_from_the_press() {
     assert!(matches!(s.remote_card(), Some(Card::Again { .. })));
 }
 
+/// 「つながりません」 with edits not answered when the link was cut (the history's moves too):
+/// how many may not have reached the host, in place of where the changes are; none, as before.
+#[test]
+fn a_lost_card_says_how_many_edits_may_not_have_reached_the_host() {
+    let (mut s, _g) = editing();
+    let id = stage::sample_id(0);
+    stage(&mut s).linked(id, LinkState::Reconnecting { attempt: 1 });
+    let _ = s.remote_tick();
+    s.remote_view.lost_since = Some(std::time::Instant::now() - super::GIVE_UP);
+    let card = s.remote_card().expect("the card");
+    assert_eq!(card.body(), "変更は、相手の PC に残っています");
+    for (n, said) in [
+        (
+            1,
+            "最後の変更 1 件は、相手の PC に届いていないかもしれません",
+        ),
+        (
+            12,
+            "最後の変更 12 件は、相手の PC に届いていないかもしれません",
+        ),
+    ] {
+        stage(&mut s).unsent = n;
+        let card = s.remote_card().expect("the card");
+        assert!(matches!(card, Card::Lost { retry: true, .. }));
+        assert_eq!(card.body(), said);
+    }
+}
+
 /// The link up and the host saying nothing for some seconds (ARC-065): 「〈名前〉 から応答があり
 /// ません」 at once, counted from its last word, with 「切断」; the link then found lost goes on
 /// counting from there to 「つなぎ直しています」; a host that answers again is said to be there.

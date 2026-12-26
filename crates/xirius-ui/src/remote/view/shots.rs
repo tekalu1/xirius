@@ -43,6 +43,7 @@ pub const SHOTS: &[Shot] = shots![
     "3-16-edit-drop" => 14,
     "3-17-edit-back" => 15,
     "3-18-edit-lost" => 16,
+    "3-18-edit-lost-unsent" => 49,
     "3-19-edit-taken" => 17,
     "4-21-pw-list" => 36,
     "4-22-pw-search" => 37,
@@ -741,6 +742,16 @@ fn play(s: &mut Studio, g: &Geometry, n: u8) {
             LinkState::Reconnecting { attempt: 8 },
             Duration::from_secs(31),
         ),
+        // The choice, with twelve edits not answered when the link was cut.
+        49 => {
+            lost(
+                s,
+                g,
+                LinkState::Reconnecting { attempt: 8 },
+                Duration::from_secs(31),
+            );
+            on(s).unsent = 12;
+        }
         // Another PC took the song.
         17 => lost(
             s,
@@ -970,6 +981,11 @@ mod tests {
         assert!(matches!(
             s.remote_card(),
             Some(super::super::bar::Card::Lost { retry: true, .. })
+        ));
+        play(&mut s, &g, 49);
+        assert!(matches!(
+            s.remote_card(),
+            Some(super::super::bar::Card::Lost { unsent: 12, .. })
         ));
         play(&mut s, &g, 17);
         assert!(matches!(
