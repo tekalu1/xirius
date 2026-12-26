@@ -1273,21 +1273,21 @@ fn near_sound(p: &Pair) -> (xirius_session::remote_audio::Stats, u64) {
 
 /// The most the machine (not the screens) held each side's sound thread up since the last
 /// call: the near side's, the host's.
-fn held_up(p: &Pair) -> (Duration, Duration) {
+fn held_up(p: &Pair) -> (super::sound::Late, super::sound::Late) {
     let near = p
         .near
         .transport
         .far
         .as_ref()
         .and_then(|f| f.sound())
-        .map_or(Duration::ZERO, super::sound::NearSound::take_late);
+        .map_or_else(Default::default, super::sound::NearSound::take_late);
     let host = p
         .host
         .remote
         .host
         .as_ref()
         .and_then(|l| l.op.sound())
-        .map_or(Duration::ZERO, super::sound::HostSound::take_late);
+        .map_or_else(Default::default, super::sound::HostSound::take_late);
     (near, host)
 }
 
@@ -1310,7 +1310,7 @@ fn measured(p: &mut Pair, mut measure: impl FnMut(&mut Pair) -> Result<(), Strin
         held_up(p);
         let found = measure(p);
         let (near, host) = held_up(p);
-        if near <= HELD_UP_AT_MOST && host <= HELD_UP_AT_MOST {
+        if near.total <= HELD_UP_AT_MOST && host.total <= HELD_UP_AT_MOST {
             if let Err(wrong) = found {
                 panic!("{wrong}");
             }
@@ -1319,7 +1319,7 @@ fn measured(p: &mut Pair, mut measure: impl FnMut(&mut Pair) -> Result<(), Strin
         held.push((near, host));
     }
     panic!(
-        "the machine held the sound's threads up past {HELD_UP_AT_MOST:?} in all {TRIES}          measures, so the sound could not be measured (near side, host): {held:?}"
+        "the machine held the sound's threads up past {HELD_UP_AT_MOST:?} in all {TRIES}          measures, so the sound could not be measured (near side, host; each held up, of which the longest wait past its plan and the longest work of a round): {held:?}"
     );
 }
 
