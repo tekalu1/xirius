@@ -1711,6 +1711,9 @@ impl Studio {
     /// The transport keys: Space plays and pauses, Enter stops, Home goes to
     /// the start, R records and C turns the loop on and off.
     pub fn transport_key(&mut self, key: &str) -> bool {
+        if key == "r" && self.far_refuses_record() {
+            return true;
+        }
         if self.sound_preparing() || self.unsaved.is_some() {
             return true;
         }
@@ -1791,10 +1794,12 @@ impl Studio {
     /// A track the session leaves out (an input the device does not have, no
     /// MIDI input) is said in the message line; the others record.
     pub fn toggle_record(&mut self) -> bool {
-        if self.sound_preparing() || self.unsaved.is_some() {
-            return false;
+        // Another PC's song records nowhere from here: this PC says so at once, without
+        // waiting for the host's sound, and the screen is drawn again with it.
+        if self.far_refuses_record() {
+            return true;
         }
-        if self.far_refuses("録音はできません") {
+        if self.sound_preparing() || self.unsaved.is_some() {
             return false;
         }
         self.stop_export_preview();
@@ -2070,6 +2075,9 @@ impl Studio {
         }
         if self.input_blocked() {
             return false;
+        }
+        if command == "track.arm" && self.far_refuses_arm(&args) {
+            return true;
         }
         if self.transport.is_windowed()
             && let Some(raw) = args.as_object()

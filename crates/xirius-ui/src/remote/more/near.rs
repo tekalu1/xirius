@@ -45,7 +45,7 @@ const METERS_LATE: Duration = Duration::from_secs(1);
 /// What the screen says while a list of the host loads.
 pub(crate) const ASKING: &str = "ホストに問い合わせています";
 /// The browser's files while a song of the host is open.
-pub(crate) const NO_FILES: &str = "ホストの曲には、この PC のファイルを使えません";
+pub(crate) const NO_FILES: &str = "ほかの PC の曲には、この PC のファイルを使えません";
 
 enum Got {
     /// Asked for then; the waiting job the screen shows.

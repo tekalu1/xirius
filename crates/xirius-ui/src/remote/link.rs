@@ -80,10 +80,11 @@ impl Studio {
 }
 
 /// Begins what is refused while this PC operates another's song.
-const OPERATING: &str = "ほかの PC の曲を操作している間は、";
+pub(crate) const OPERATING: &str = "ほかの PC の曲を操作している間は、";
 
 /// Said when the copy changed without being sent, and the host's song replaces it.
-const STRAYED: &str = "この画面での変更がホストに送られなかったため、ホストの曲を受け取り直します";
+pub(crate) const STRAYED: &str =
+    "この画面での変更が送られなかったため、ほかの PC の曲を受け取り直します";
 
 /// The copy changed without being sent: a test fails here; in use, the screen goes on.
 fn stray_found() {
@@ -198,6 +199,39 @@ impl Studio {
         }
         self.warn(format!("{OPERATING}{why}"), None);
         true
+    }
+
+    /// On a host's song, a take is refused, saying why: this PC records nowhere there. True
+    /// when it is.
+    pub(crate) fn far_refuses_record(&mut self) -> bool {
+        self.far_refuses("録音はできません")
+    }
+
+    /// On a host's song, a track's arm (`track.arm` with `args`) is not turned on from here, as
+    /// a take is not: refused with the same words. Taking arms off goes through. True when
+    /// refused.
+    pub(crate) fn far_refuses_arm(&mut self, args: &Value) -> bool {
+        if self.song.shadow().is_none() {
+            return false;
+        }
+        let flag = |name: &str| args.get(name).and_then(Value::as_bool) == Some(true);
+        let on = if flag("off") {
+            false
+        } else if flag("on") {
+            true
+        } else {
+            // Turned over as the command does it: by the first track's arm.
+            let first = args
+                .get("ids")
+                .and_then(|ids| ids.get(0))
+                .and_then(Value::as_str)
+                .and_then(|id| id.parse::<xirius_core::id::TrackId>().ok());
+            let p = self.project();
+            !first
+                .and_then(|id| p.tracks.get(&id))
+                .is_some_and(|t| t.armed)
+        };
+        on && self.far_refuses_record()
     }
 
     /// One step of the near side. `Err` as for [`Studio::host_step`].
