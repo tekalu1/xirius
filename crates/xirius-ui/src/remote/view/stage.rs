@@ -82,6 +82,9 @@ pub struct Stage {
     pub offer: Option<xirius_remote::update::Offer>,
     /// The update asked of the host, followed: the versions and where it is.
     pub far_update: Option<((String, String), FarUpdate)>,
+    /// Edits made here and not answered when the link was cut, as the song's copy would count
+    /// them (the stand-in has no copy).
+    pub unsent: usize,
     /// What was asked of it, in order (the tests read it).
     pub asked: Vec<String>,
 }
@@ -112,6 +115,7 @@ impl Stage {
             route: None,
             dropped: 0,
             rtt: None,
+            silent_since: None,
         });
     }
 }

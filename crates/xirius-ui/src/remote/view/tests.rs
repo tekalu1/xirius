@@ -333,6 +333,60 @@ fn click_takes_back(case: &str) {
     }
 }
 
+/// A song opened while another PC operates this one: its audio clips get their waves on this
+/// screen too, and the picture of the song is painted again for them.
+#[test]
+fn an_audio_clip_opened_while_operated_gets_its_wave_on_this_screen_too() {
+    use crate::roll::layer::Key;
+    use crate::wave::{self, Look};
+    let folder = crate::shot::TestFolder::new("xirius-operated-wave-");
+    let wav = folder.path().join("take.wav");
+    xirius_session::export::write_wav(&wav, &[0.5; 4_800], &[0.5; 4_800], 48_000, 16).unwrap();
+    let mut song = Song::empty();
+    song.save_as(&folder.path().join("song")).unwrap();
+    let track = song
+        .run("track.add.audio", serde_json::json!({"name": "pad"}))
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    song.run(
+        "clip.import",
+        serde_json::json!({"file": wav, "track": track}),
+    )
+    .unwrap();
+    let mut s = Studio::new(song);
+    let g = geometry(&s);
+    s.resized(&g);
+    let mut st = Stage::on();
+    st.hosts.push(stage::sample_peer(0, STUDIO, Some(0)));
+    s.remote_view.stage = Some(st);
+    operated(&mut s);
+    let project = s.project();
+    let file = project
+        .tracks
+        .values()
+        .flat_map(|t| &t.clips)
+        .find_map(|c| match &c.body {
+            xirius_core::model::ClipBody::Audio { file, .. } => Some(file.clone()),
+            _ => None,
+        })
+        .unwrap();
+    let path = wave::source(s.song().dir().as_deref(), &file).unwrap();
+    let store = s.song().peak_store();
+    let drawn = Key::of(&s, &project, g);
+    // As the picture of the song paints the clip: hatched, its peaks asked for.
+    {
+        let _cache = crate::opening::PaintScope::enter(s.paints_from_caches());
+        assert!(matches!(wave::look(&path, &store), Look::Making));
+    }
+    xirius_session::peaks::wait();
+    assert!(wave::poll(), "the peaks came");
+    assert!(Key::of(&s, &project, g) != drawn, "painted again for them");
+    let _cache = crate::opening::PaintScope::enter(s.paints_from_caches());
+    assert!(matches!(wave::look(&path, &store), Look::Ready(_)));
+}
+
 /// A click on the card's veil, away from its buttons, does nothing under it.
 #[test]
 fn a_click_beside_the_hosts_card_reaches_nothing_under_it() {
@@ -661,10 +715,11 @@ fn a_lost_link_waits_a_second_then_says_so_and_then_asks() {
     s.remote_bar_press(&g, Spot::Tag);
     assert!(!s.remote_view.menu);
     s.remote_view.lost_since = Some(std::time::Instant::now() - super::GIVE_UP);
-    assert!(matches!(
-        s.remote_card(),
-        Some(Card::Lost { retry: true, .. })
-    ));
+    let card = s.remote_card().expect("the card");
+    assert!(matches!(card, Card::Lost { retry: true, .. }));
+    assert_eq!(card.title_text(), format!("{STUDIO} につながりません"));
+    // The host's song has the changes, saved or in its draft: where they are is not said.
+    assert_eq!(card.body(), "変更は、相手の PC に残っています");
     // Enter presses 「もう一度」, which has the keys.
     assert!(s.remote_bar_key("enter"));
     assert_eq!(
@@ -676,6 +731,148 @@ fn a_lost_link_waits_a_second_then_says_so_and_then_asks() {
     let _ = s.remote_tick();
     stage(&mut s).linked(id, LinkState::Ready);
     let _ = s.remote_tick();
+    assert!(
+        s.toast
+            .as_ref()
+            .is_some_and(|t| t.done && t.text.contains(STUDIO))
+    );
+}
+
+/// 「ここで操作する」 on the card of a song the host took back long ago: the screen is covered at
+/// once (only the veil for the first second, so a link made at once flashes no card), then
+/// 「つなぎ直しています」 counted from the press; that attempt failing says 「つながりません」 at
+/// once, not after the half minute a lost link is tried for. 「もう一度」 does the same.
+#[test]
+fn a_press_on_take_covers_the_song_at_once_and_counts_from_the_press() {
+    use std::time::{Duration, Instant};
+    let (mut s, g) = editing();
+    let id = stage::sample_id(0);
+    stage(&mut s).linked(
+        id,
+        LinkState::Offline(crate::remote::OfflineReason::TakenBack),
+    );
+    let _ = s.remote_tick();
+    s.remote_view.lost_since = Some(Instant::now() - super::GIVE_UP * 2);
+    assert!(matches!(
+        s.remote_card(),
+        Some(Card::Using { host: false, .. })
+    ));
+    let (x, y) = button_middle(&s, &g, Button::Take);
+    s.screen_press(&g, x, y, 1, Default::default(), None);
+    assert_eq!(
+        stage(&mut s).link.as_ref().unwrap().state,
+        LinkState::Connecting
+    );
+    assert!(s.remote_tick(), "the screen changed");
+    let since = s.remote_view.lost_since.expect("counted");
+    assert!(
+        since.elapsed() < super::CARD_AFTER,
+        "counted from the press"
+    );
+    // The first second: the veil alone, and the song takes nothing.
+    let card = s.remote_card().expect("covered at once");
+    assert_eq!(card, Card::Veil);
+    assert!(card.buttons().is_empty());
+    assert!(s.remote_card_holds());
+    assert_eq!(
+        s.remote_card_at(&g, 40.0, g.size.1 - 40.0),
+        Some(Spot::Away)
+    );
+    assert!(s.remote_bar_key("delete"), "the keys are taken");
+    // After it: 「つなぎ直しています」, counted from the press.
+    s.remote_view.lost_since = Some(Instant::now() - Duration::from_secs(2));
+    let card = s.remote_card().expect("the card");
+    assert!(matches!(card, Card::Again { secs: 2, .. }), "{card:?}");
+    assert_eq!(card.title_text(), format!("{STUDIO} につなぎ直しています"));
+    // The attempt failed: 「つながりません」 at once, though the link goes on trying.
+    stage(&mut s).linked(id, LinkState::Reconnecting { attempt: 1 });
+    let _ = s.remote_tick();
+    assert!(matches!(
+        s.remote_card(),
+        Some(Card::Lost { retry: true, .. })
+    ));
+    let tag = super::bar::tag(&s, &s.bar_layout(g.size.0)).unwrap();
+    assert_eq!(tag.icon(), "unlink");
+    // 「もう一度」: the same again.
+    let (x, y) = button_middle(&s, &g, Button::Again);
+    s.screen_press(&g, x, y, 1, Default::default(), None);
+    let _ = s.remote_tick();
+    assert_eq!(s.remote_card(), Some(Card::Veil));
+    // Back: the card goes, and it is said.
+    stage(&mut s).linked(id, LinkState::Ready);
+    let _ = s.remote_tick();
+    assert!(s.remote_card().is_none());
+    assert!(
+        s.toast
+            .as_ref()
+            .is_some_and(|t| t.done && t.text.contains(STUDIO))
+    );
+    // Lost later by itself: a second of nothing, and the half minute of trying, as before.
+    stage(&mut s).linked(id, LinkState::Reconnecting { attempt: 1 });
+    let _ = s.remote_tick();
+    assert!(
+        s.remote_card().is_none(),
+        "a short loss only turns the mark"
+    );
+    s.remote_view.lost_since = Some(Instant::now() - super::CARD_AFTER);
+    assert!(matches!(s.remote_card(), Some(Card::Again { .. })));
+}
+
+/// 「つながりません」 with edits not answered when the link was cut (the history's moves too):
+/// how many may not have reached the host, in place of where the changes are; none, as before.
+/// Two figures and three still fit the card's width, as it is.
+#[test]
+fn a_lost_card_says_how_many_edits_may_not_have_reached_the_host() {
+    let (mut s, g) = editing();
+    let id = stage::sample_id(0);
+    stage(&mut s).linked(id, LinkState::Reconnecting { attempt: 1 });
+    let _ = s.remote_tick();
+    s.remote_view.lost_since = Some(std::time::Instant::now() - super::GIVE_UP);
+    let card = s.remote_card().expect("the card");
+    assert_eq!(card.body(), "変更は、相手の PC に残っています");
+    for (n, said) in [
+        (1, "最後の変更 1 件は届いていないかもしれません"),
+        (12, "最後の変更 12 件は届いていないかもしれません"),
+        (999, "最後の変更 999 件は届いていないかもしれません"),
+    ] {
+        stage(&mut s).unsent = n;
+        let card = s.remote_card().expect("the card");
+        assert!(matches!(card, Card::Lost { retry: true, .. }));
+        assert_eq!(card.body(), said);
+        // The body's room on the card: its width less the padding each side.
+        let room = super::bar::card_rects(&g, &card).0.w - 32.0;
+        let w = crate::browser::text_width(&card.body(), xirius_design::FontSize::Body);
+        assert!(w <= room, "{said}: {w} of {room}");
+    }
+}
+
+/// The link up and the host saying nothing for some seconds (ARC-065): 「〈名前〉 から応答があり
+/// ません」 at once, counted from its last word, with 「切断」; the link then found lost goes on
+/// counting from there to 「つなぎ直しています」; a host that answers again is said to be there.
+#[test]
+fn a_host_that_does_not_answer_is_said_at_once_and_counted_from_its_last_word() {
+    let (mut s, g) = editing();
+    let id = stage::sample_id(0);
+    let last = std::time::Instant::now() - std::time::Duration::from_secs(6);
+    stage(&mut s).link.as_mut().unwrap().silent_since = Some(last);
+    assert!(s.remote_tick());
+    assert_eq!(s.remote_view.lost_since, Some(last));
+    let card = s.remote_card().expect("said at once");
+    assert!(matches!(card, Card::Silent { secs: 6, .. }), "{card:?}");
+    assert_eq!(card.title_text(), format!("{STUDIO} から応答がありません"));
+    assert_eq!(card.body(), "応答があるまで編集できません");
+    assert_eq!(card.buttons(), vec![super::bar::Button::Cut]);
+    let tag = super::bar::tag(&s, &s.bar_layout(g.size.0)).unwrap();
+    assert_eq!(tag.icon(), "spinner");
+    // Found lost: trying again, still counted from the last word.
+    stage(&mut s).linked(id, LinkState::Reconnecting { attempt: 1 });
+    let _ = s.remote_tick();
+    assert_eq!(s.remote_view.lost_since, Some(last));
+    assert!(matches!(s.remote_card(), Some(Card::Again { secs: 6, .. })));
+    // It answers again: the card goes, and it is said.
+    stage(&mut s).linked(id, LinkState::Ready);
+    let _ = s.remote_tick();
+    assert!(s.remote_card().is_none());
     assert!(
         s.toast
             .as_ref()

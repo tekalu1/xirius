@@ -438,21 +438,23 @@ pub fn paint(pen: &mut Pen, studio: &Studio, g: &Geometry) {
     });
 }
 
+/// As wide as the notice's letters drawn.
+fn width(text: &str) -> f32 {
+    crate::fonts::measure(text, FontSize::Small, Weight::Medium).ceil()
+}
+
 /// The button inside the notice `r`, at its right end.
 pub fn button_rect(r: Rect, label: &str) -> Rect {
-    let w = crate::browser::text_width(label, FontSize::Small) + Space::X3.px() * 2.0;
+    let w = width(label) + Space::X3.px() * 2.0;
     let inset = Space::X1.px();
     Rect::new(r.right() - inset - w, r.y + inset, w, r.h - inset * 2.0)
 }
 
 /// Where the notice goes; `button` is the label of its button when it has one.
 pub fn place(studio: &Studio, g: &Geometry, text: &str, button: Option<&str>) -> Rect {
-    let extra = button.map_or(0.0, |b| {
-        Space::X2.px() + crate::browser::text_width(b, FontSize::Small) + Space::X3.px() * 2.0
-    });
+    let extra = button.map_or(0.0, |b| Space::X2.px() + width(b) + Space::X3.px() * 2.0);
     let foot = studio.notification_foot(g);
-    let w = (crate::browser::text_width(text, FontSize::Small) + Space::X4.px() * 2.0 + extra)
-        .min(foot.w);
+    let w = (width(text) + Space::X4.px() * 2.0 + extra).min(foot.w);
     let lift = if studio.error_shown().is_some() {
         H + Space::X1.px()
     } else {
@@ -510,6 +512,21 @@ mod tests {
             s.tick();
             std::thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    #[test]
+    fn the_notice_and_its_button_get_the_width_their_letters_take() {
+        let s = Studio::sample();
+        let g = s.geometry(1440.0, 860.0);
+        let need = |t: &str| crate::fonts::measure(t, FontSize::Small, Weight::Medium);
+        let text = "WORKSTATION-M につながりました";
+        let r = place(&s, &g, text, None);
+        assert!(r.w - Space::X4.px() * 2.0 >= need(text));
+        // With a button, the text has from its left pad to the gap before the button.
+        let r = place(&s, &g, text, Some("WAV"));
+        let b = button_rect(r, "WAV");
+        assert!(b.x - Space::X2.px() - r.x - Space::X4.px() >= need(text));
+        assert!(b.w - Space::X3.px() * 2.0 >= need("WAV"));
     }
 
     #[test]

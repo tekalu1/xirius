@@ -220,6 +220,64 @@ async fn an_update_s_steps_reach_the_device_and_its_answer_reaches_the_host() {
     host.close().await;
 }
 
+/// The version before this one, whose link spoke protocol 2, and this one, both ways round
+/// (the device or the host the older): the two do not connect, the device shows both versions,
+/// and the update is asked and its steps come back.
+#[tokio::test(flavor = "multi_thread")]
+async fn protocol_2_and_this_one_show_both_versions_and_the_update_goes_through() {
+    let before = || Options {
+        hello: Hello {
+            protocol: 2,
+            app: "1.1.0-beta.54".into(),
+            ..Hello::current()
+        },
+        ..fast()
+    };
+    for (host_options, guest_options) in [(before(), fast()), (fast(), before())] {
+        let (_h, host_store) = device();
+        let (_g, guest_store) = device();
+        let host = host_with(&host_store, host_options.clone()).await;
+        host.host().set_update_offer(Some(Offer::default()));
+        let guest = guest_with(&guest_store, "laptop", guest_options.clone()).await;
+        point(&guest, &host);
+        pair(&guest, &host).await;
+
+        let link = guest.guest().connect(host.id());
+        match timeout(WAIT, link.watch().wait_for(LinkState::is_final))
+            .await
+            .unwrap()
+            .unwrap()
+            .clone()
+        {
+            LinkState::Version {
+                host: theirs,
+                local,
+            } => {
+                assert_eq!(theirs, host_options.hello);
+                assert_eq!(local, guest_options.hello);
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(
+            guest.guest().update_offer(&host.id()),
+            Some(Offer::default())
+        );
+
+        let h = guest.guest().update(host.id(), Ask::Start);
+        let link = update_link(&host).await;
+        assert_eq!(link.ask(), Ask::Start);
+        state_until(&h, |s| matches!(s, UpdateState::Taken(_))).await;
+        link.tell(Step::Restarting { song: None });
+        match state_until(&h, ended).await {
+            UpdateState::Ended {
+                last: Some(Step::Restarting { .. }),
+            } => {}
+            other => panic!("{other:?}"),
+        }
+        host.close().await;
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn an_unregistered_or_revoked_device_cannot_ask_for_an_update() {
     let (_h, host_store) = device();

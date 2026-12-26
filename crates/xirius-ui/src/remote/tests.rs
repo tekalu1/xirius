@@ -123,6 +123,7 @@ fn ready(host: super::DeviceId) -> super::LinkView {
         route: None,
         dropped: 0,
         rtt: None,
+        silent_since: None,
     }
 }
 
@@ -224,8 +225,11 @@ fn a_refused_command_and_a_path_the_song_does_not_name_change_nothing() {
         ),
         ("app.quit", json!({})),
     ];
+    let song_mark = p.host.remote.song_mark.0;
     for (seq, (name, args)) in asks.into_iter().enumerate() {
         let ask = ToHost::Run {
+            copy: 1,
+            song_mark,
             seq: 1_000 + seq as u64,
             seen: 0,
             name: name.into(),
@@ -326,7 +330,10 @@ fn only_linked_neither_song_nor_the_host_s_sound_changes_until_a_song_is_used() 
     assert!(p.host.remote.awake.is_none());
     // An edit asked before a song is used is refused, and nothing changes on the host.
     let before = p.host.project().content_hash();
+    let song_mark = p.host.remote.song_mark.0;
     let ask = ToHost::Run {
+        copy: 1,
+        song_mark,
         seq: 1,
         seen: 0,
         name: "track.add.audio".into(),
@@ -1864,6 +1871,136 @@ fn taken_back_over_the_loopback_the_song_stays_under_a_card_that_takes_it_again(
     assert!(!host.remote.operated());
 }
 
+/// Taken back, and then the host's Xirius closed: 「ここで操作する」 covers the song at once, and
+/// says 「つながりません」 once the one attempt it asked for fails, within the link's bound on an
+/// attempt (here measured, and printed).
+#[test]
+fn take_pressed_after_the_host_closed_covers_at_once_and_gives_up_with_the_attempt() {
+    use super::view::bar::{Button, Card, Spot};
+    let folder = tempfile::tempdir().unwrap();
+    let (mut host, mut near, _) = loopback(folder.path());
+    use_open(&mut host, &mut near);
+    near.home = None;
+    host.remote.take_back();
+    until_net(&mut host, &mut near, |_, n| {
+        n.remote_tick();
+        matches!(n.remote_card(), Some(Card::Using { host: false, .. }))
+    });
+    // The host's Xirius closes: nothing answers there any more.
+    drop(host);
+    let g = near.geometry(1440.0, 860.0);
+    let r = near.remote_rect(&g, Spot::Button(Button::Take)).unwrap();
+    assert!(near.remote_card_press(&g, r.x + r.w / 2.0, r.y + r.h / 2.0));
+    let pressed = Instant::now();
+    near.remote_tick();
+    assert!(near.remote_card_holds(), "covered at once");
+    let mut seen = Vec::new();
+    let took = loop {
+        near.remote_step(Instant::now(), false);
+        near.remote_tick();
+        let card = near.remote_card().expect("covered all along");
+        let kind = match card {
+            Card::Veil => "veil",
+            Card::Again { .. } => "again",
+            Card::Lost { retry: true, .. } => break pressed.elapsed(),
+            other => panic!("{other:?}"),
+        };
+        if seen.last() != Some(&kind) {
+            seen.push(kind);
+        }
+        assert!(pressed.elapsed() < Duration::from_secs(60), "{seen:?}");
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    eprintln!(
+        "「つながりません」 {:.2} s after the press, by {seen:?}",
+        took.as_secs_f64()
+    );
+    let bound = xirius_remote::Options::default().attempt_timeout;
+    assert!(took <= bound + Duration::from_secs(2), "{took:?}");
+    assert_eq!(seen.first(), Some(&"veil"));
+    // Nothing was waiting for an answer: where the changes are.
+    assert_eq!(near.remote_card().unwrap().body(), super::view::bar::KEPT);
+}
+
+/// An edit made here as the host took its song back is not answered: once the host cannot be
+/// reached, 「つながりません」 says it may not have reached it. With none, where the changes are.
+#[test]
+fn the_lost_card_counts_the_edits_not_answered_when_the_link_was_cut() {
+    use super::view::bar::{Button, Card, KEPT, Spot};
+    let folder = tempfile::tempdir().unwrap();
+    let (mut host, mut near, _) = loopback(folder.path());
+    use_open(&mut host, &mut near);
+    near.home = None;
+    // The host takes it back; this side has not heard yet, and edits.
+    host.remote.take_back();
+    while host.remote.host.is_some() {
+        host.remote_step(Instant::now(), false);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    near.song
+        .run("track.add.audio", json!({"name": "Late"}))
+        .unwrap();
+    until_net(&mut host, &mut near, |_, n| {
+        n.remote_tick();
+        matches!(n.remote_card(), Some(Card::Using { host: false, .. }))
+    });
+    assert!(track_named(&host, "Late").is_none());
+    assert_eq!(near.song.shadow().unwrap().waiting(), 1);
+    // The host's Xirius closes; 「ここで操作する」 cannot reach it.
+    drop(host);
+    let g = near.geometry(1440.0, 860.0);
+    let r = near.remote_rect(&g, Spot::Button(Button::Take)).unwrap();
+    assert!(near.remote_card_press(&g, r.x + r.w / 2.0, r.y + r.h / 2.0));
+    let end = Instant::now() + Duration::from_secs(60);
+    let card = loop {
+        near.remote_step(Instant::now(), false);
+        near.remote_tick();
+        if let Some(card @ Card::Lost { .. }) = near.remote_card() {
+            break card;
+        }
+        assert!(Instant::now() < end, "not lost in a minute");
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    assert_eq!(card.body(), "最後の変更 1 件は届いていないかもしれません");
+    assert_ne!(card.body(), KEPT);
+}
+
+/// The host's save mark is not shown while the link is cut (taken back, trying again, lost):
+/// the host may save or close its song meanwhile. With the link, it shows again.
+#[test]
+fn the_host_s_save_mark_is_not_shown_while_the_link_is_cut() {
+    use super::view::bar::{Button, Card, Spot};
+    use crate::keep::SaveMark;
+    let folder = tempfile::tempdir().unwrap();
+    let (mut host, mut near, _) = loopback(folder.path());
+    use_open(&mut host, &mut near);
+    near.home = None;
+    near.song
+        .run("track.add.audio", json!({"name": "Not saved"}))
+        .unwrap();
+    until_net(&mut host, &mut near, |h, n| {
+        track_named(h, "Not saved").is_some() && n.save_mark() == SaveMark::Unsaved
+    });
+    host.remote.take_back();
+    until_net(&mut host, &mut near, |_, n| {
+        n.remote_tick();
+        matches!(n.remote_card(), Some(Card::Using { host: false, .. }))
+    });
+    assert_eq!(near.save_mark(), SaveMark::Hidden, "cut: not said");
+    let g = near.geometry(1440.0, 860.0);
+    let r = near.remote_rect(&g, Spot::Button(Button::Take)).unwrap();
+    assert!(near.remote_card_press(&g, r.x + r.w / 2.0, r.y + r.h / 2.0));
+    near.remote_tick();
+    assert_eq!(near.save_mark(), SaveMark::Hidden, "connecting: not said");
+    until_net(&mut host, &mut near, |h, n| {
+        n.remote_tick();
+        h.remote.operated() && n.remote_card().is_none()
+    });
+    until_net(&mut host, &mut near, |_, n| {
+        n.save_mark() == SaveMark::Unsaved
+    });
+}
+
 /// 「閉じる」 on another PC's song (its menu: `project.close`) ends the link as 「切断」 does: this
 /// PC's own start screen comes back, and the song stays open on its PC. A notice said on that
 /// song is not left on the start screen, and one on the start screen not on the song opened.
@@ -2500,3 +2637,5 @@ fn the_step_that_takes_the_device_as_it_comes_up_says_the_screen_changed() {
     }
     assert!(!s.remote_step(Instant::now(), false), "once");
 }
+
+mod resume;

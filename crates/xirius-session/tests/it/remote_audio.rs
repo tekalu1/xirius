@@ -42,6 +42,8 @@ struct Host {
     rng: Rng,
     /// Music rather than clicks, for the long run.
     music: bool,
+    /// While stopped: what still rings, as a reverb does, from 1 at the stop down.
+    tail: f32,
 }
 
 const BURST: usize = 96;
@@ -58,6 +60,7 @@ impl Host {
             burst: BURST,
             rng: Rng(0x9e37_79b9_7f4a_7c15),
             music,
+            tail: 0.0,
         }
     }
 
@@ -104,7 +107,14 @@ impl Host {
 
     fn sample(&mut self) -> (f32, f32) {
         if !self.playing {
-            return (0.0, 0.0);
+            if self.tail < 1e-3 {
+                return (0.0, 0.0);
+            }
+            // Down by e every 300 ms.
+            self.tail *= (-1.0 / (0.3 * self.rate as f32)).exp();
+            let t = self.position as f32 / self.rate as f32;
+            let x = 0.3 * self.tail * (t * 440.0 * std::f32::consts::TAU).sin();
+            return (x, x);
         }
         let t = self.song as f32 / self.rate as f32;
         if self.music {
@@ -678,6 +688,49 @@ fn a_silent_host_sends_positions_only_and_its_audio_comes_back_after() {
         "the first audio after silence restarts the decoder"
     );
     assert!(slots(4.1, 5.9).all(|(_, n, fresh)| n > 0 && !fresh));
+}
+
+#[test]
+fn a_stop_lets_what_still_rings_play_out_rather_than_cutting_it() {
+    let rate = 48_000;
+    let s = |ms: u64| u64::from(rate) * ms / 1000;
+    let mut side = Side::new(Host::new(rate, true), 0.0);
+    // The host's stop seeks back to where play began, and a reverb rings on.
+    side.events.push((
+        s(2_000),
+        Box::new(|h: &mut Host| {
+            h.playing = false;
+            h.song = 0;
+            h.serial += 1;
+            h.tail = 1.0;
+        }),
+    ));
+    let mut net = Net::new(0.0, 20, 5);
+    let mut receiver = Receiver::new(rate).unwrap();
+    let chunk = receiver.chunk() as u64;
+    let mut left = Vec::new();
+    for n in 0..s(4_000) / chunk {
+        let now = clock_ns(n * chunk, rate, 0.0);
+        side.run_until(now, &mut net);
+        net.arrived(now, |p| receiver.push(p));
+        left.extend_from_slice(receiver.render().left);
+    }
+    // The loudest of each 10 ms, from the first sound to the end of the tail.
+    let peaks: Vec<f32> = left
+        .chunks(s(10) as usize)
+        .map(|w| w.iter().fold(0.0f32, |m, x| m.max(x.abs())))
+        .collect();
+    let first = peaks.iter().position(|p| *p > 0.05).unwrap();
+    let last = peaks.iter().rposition(|p| *p > 0.05).unwrap();
+    assert!(last * 10 >= 2_300, "the tail ended at {} ms", last * 10);
+    let gaps: Vec<usize> = (first..last)
+        .filter(|&i| peaks[i] < 0.005)
+        .map(|i| i * 10)
+        .collect();
+    assert!(
+        gaps.is_empty(),
+        "silent before the tail ended, at {gaps:?} ms"
+    );
 }
 
 #[test]

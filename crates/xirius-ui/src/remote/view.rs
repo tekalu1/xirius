@@ -210,11 +210,16 @@ pub struct View {
     pub menu: bool,
     /// The button of a card the keys are on, counted from the left.
     pub focus: usize,
-    /// When the link to the host was lost (it shows how long, and the card waits a second).
+    /// When the link to the host was lost, or the host last said anything when it stopped
+    /// answering (it shows how long, and the card waits a second).
     pub lost_since: Option<Instant>,
     /// The link was ready once since it was made: a lost link then is a lost song, not a host
     /// that cannot be reached.
     pub was_ready: bool,
+    /// A card's 「もう一度」 or 「ここで操作する」 asked for the link: the song is covered from the
+    /// press ([`lost_since`](Self::lost_since) is then), and that attempt failing says
+    /// 「つながりません」 at once. Until the link is up or ends.
+    pub asked: bool,
     /// Why the last code shown is gone, said until another is made.
     pub code_end: Option<CodeEnd>,
     /// 「コピー」 was pressed: a check on it until then.
@@ -465,6 +470,7 @@ impl Studio {
         let Some((link, name)) = self.remote_link() else {
             let was = self.remote_view.lost_since.take().is_some() || self.remote_view.was_ready;
             self.remote_view.was_ready = false;
+            self.remote_view.asked = false;
             self.remote_view.menu = false;
             let opening = self.remote_view.far_open.take().is_some();
             return was | opening;
@@ -472,9 +478,22 @@ impl Studio {
         let phase = Phase::of(&link.state);
         let v = &mut self.remote_view;
         match phase {
+            // The host does not answer: counted from when it last said anything.
+            Phase::Ready if link.silent_since.is_some() => {
+                v.was_ready = true;
+                v.asked = false;
+                if v.lost_since.is_none() {
+                    v.lost_since = link.silent_since;
+                    v.menu = false;
+                    v.focus = 0;
+                }
+                // The seconds count on the card.
+                true
+            }
             Phase::Ready => {
                 let back = v.lost_since.take().is_some() && v.was_ready;
                 v.was_ready = true;
+                v.asked = false;
                 if back {
                     self.toast = Some(crate::toast::Toast {
                         done: true,
@@ -484,7 +503,8 @@ impl Studio {
                 }
                 false
             }
-            Phase::Connecting => false,
+            // Asked for on the card: the veil turns into the card, the seconds count.
+            Phase::Connecting => v.asked,
             _ => {
                 if v.lost_since.is_none() {
                     v.lost_since = Some(now);

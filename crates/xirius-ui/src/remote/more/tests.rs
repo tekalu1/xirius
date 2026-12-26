@@ -51,6 +51,7 @@ impl Pair {
             route: None,
             dropped: 0,
             rtt: None,
+            silent_since: None,
         });
         near.near_linked(Box::new(n), id);
         let mut pair = Pair { host, near, now };
@@ -653,7 +654,10 @@ fn the_host_adds_only_a_plugin_it_has() {
     );
     // Over the link: the host's song does not take a plugin it has not.
     let before = p.host.project().content_hash();
+    let song_mark = p.host.remote.song_mark.0;
     p.near_sends(&ToHost::Run {
+        copy: 1,
+        song_mark,
         seq: 1_000,
         seen: 0,
         name: "plugin.add".into(),

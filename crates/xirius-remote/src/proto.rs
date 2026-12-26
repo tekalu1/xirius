@@ -12,6 +12,14 @@
 //! seen; the host runs it only when that is still the count, and otherwise answers
 //! [`ToNear::Retry`], the near side having its own changes on the way to it.
 //!
+//! The link may be lost and made again (ARC-065). The near side keeps what was not answered,
+//! and the host keeps, across links, the last edit it took ([`Ran`]): the whole song it sends
+//! says so, and the near side sends again only the edits after it. None runs twice. The whole
+//! song also says which song it is ([`Bulk::Song`]'s `song_mark`): when the host opened
+//! another song meanwhile, or started again and forgot what it took, the near side sends
+//! nothing again, and says how many it did not send; the host runs no edit made on another
+//! song.
+//!
 //! A message that does not parse, is too large or is not one of these closes the session:
 //! [`decode`] returns an error and never panics.
 
@@ -27,19 +35,52 @@ use xirius_core::{
 /// The near side's edit number.
 pub type Seq = u64;
 
-/// How often the near side says it is there when it says nothing else.
+/// A mark no other has, even one the same device made before: of a new copy of a host's song
+/// on a near side (each edit carries it, [`ToHost::Run`]), or of a song opened on a host
+/// ([`Bulk::Song`]).
+pub fn new_mark() -> u64 {
+    let mut bytes = [0u8; 8];
+    if getrandom::fill(&mut bytes).is_err() {
+        // No randomness: the moment, which another copy shares only by chance.
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        bytes = (nanos as u64).to_le_bytes();
+    }
+    u64::from_le_bytes(bytes)
+}
+
+/// The last edit the host took (ran, or answered with an error), of the copy marked `copy`:
+/// it and every edit of that copy before it are in the host's song, or were refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Ran {
+    pub copy: u64,
+    pub seq: Seq,
+}
+
+/// How often each side says it is there when it says nothing else.
 pub const HERE_EVERY: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// How long the host waits without a word before it takes the song back.
 pub const GONE_AFTER: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// How long the near side waits without a word from the host before it says the host does
+/// not answer, and takes no edit until it does: the link may still be up (the host's screen
+/// held up by something long), or about to be found lost.
+pub const SILENT_AFTER: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// Near to host, on the operation stream.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "snake_case")]
 pub enum ToHost {
     /// Runs a command: its arguments as the near side filled them, so the host fills nothing.
-    /// `seen` counts the host's own changes the near side had taken when it sent this.
+    /// `seen` counts the host's own changes the near side had taken when it sent this;
+    /// `copy` marks the near side's copy the edit was made on ([`new_mark`]), and `song_mark`
+    /// the host's song it is a copy of ([`Bulk::Song`]): an edit of a song no longer open
+    /// there is not run.
     Run {
+        copy: u64,
+        song_mark: u64,
         seq: Seq,
         seen: u64,
         name: String,
@@ -174,6 +215,10 @@ pub enum ToNear {
     Whole { serial: u64 },
     /// What the screen shows of the host beyond the song ([`crate::more`]).
     More(crate::more::Told),
+    /// Nothing else to say: the host is still there. Sent every [`HERE_EVERY`] that nothing
+    /// else is; the near side says the host does not answer after [`SILENT_AFTER`] without a
+    /// word.
+    Here,
 }
 
 /// A song of the host's recent list.
@@ -206,13 +251,18 @@ pub enum Stage {
 #[serde(tag = "t", rename_all = "snake_case")]
 pub enum Bulk {
     /// The whole song: the change from an empty song, its long texts left out and named in
-    /// `later`. `seen` is the count of the host's own changes it includes.
+    /// `later`. `song_mark` marks the song: new each time the host opens or makes a song, and
+    /// each time Xirius starts there ([`new_mark`]). `seen` is the count of the host's own
+    /// changes it includes; `ran`, the last edit of a near side's copy the host took, whatever
+    /// link it came by.
     Song {
         serial: u64,
+        song_mark: u64,
         seen: u64,
         song: SongDelta,
         later: Vec<String>,
         head: Head,
+        ran: Option<Ran>,
     },
     /// Long texts the song named and left out, by their hash.
     Texts { texts: Vec<(String, String)> },
@@ -288,6 +338,8 @@ mod tests {
     fn every_message_comes_back_as_it_went() {
         let asks = [
             ToHost::Run {
+                copy: 7,
+                song_mark: 9,
                 seq: 3,
                 seen: 1,
                 name: "track.add.audio".into(),
@@ -325,6 +377,7 @@ mod tests {
             result: Ok(serde_json::json!({"rows": []})),
         });
         assert_eq!(decode::<ToNear>(&encode(&more)).unwrap(), more);
+        assert_eq!(decode::<ToNear>(&encode(&ToNear::Here)), Ok(ToNear::Here));
         assert_eq!(
             decode::<ToHost>(br#"{"t":"more","m":"format_disk"}"#),
             Err(Malformed)

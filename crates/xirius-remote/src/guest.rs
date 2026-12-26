@@ -455,15 +455,10 @@ impl Inner {
 
     async fn attempt(&self, host: PublicKey) -> Attempt {
         let addr = self.addr_of(host, None);
-        let conn = match timeout(
-            self.options.connect_timeout,
-            self.endpoint.connect(addr, REMOTE_ALPN),
-        )
-        .await
-        {
-            Ok(Ok(conn)) => conn,
-            Ok(Err(e)) => return Attempt::from_code(CloseCode::of_connect(&e)),
-            Err(_) => return Attempt::Failed,
+        // The whole attempt is bounded by the caller ([`Options::attempt_timeout`]).
+        let conn = match self.endpoint.connect(addr, REMOTE_ALPN).await {
+            Ok(conn) => conn,
+            Err(e) => return Attempt::from_code(CloseCode::of_connect(&e)),
         };
         let hello = self.options.hello.clone();
         let answer = timeout(self.options.handshake_timeout, async {
@@ -598,8 +593,12 @@ async fn run(
         } else {
             LinkState::Reconnecting { attempt }
         });
+        // One attempt has a bound, Hello and its answer included: a host that is back is
+        // reached by the next one, not after a long wait on one made while it was gone.
         let outcome = tokio::select! {
-            o = inner.attempt(host) => o,
+            o = timeout(inner.options.attempt_timeout, inner.attempt(host)) => {
+                o.unwrap_or(Attempt::Failed)
+            }
             _ = stopped(&mut stop) => break LinkState::Offline(OfflineReason::Stopped),
         };
         match outcome {

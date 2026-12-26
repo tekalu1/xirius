@@ -29,7 +29,7 @@ use xirius_core::{CmdError, ErrorCode};
 use xirius_engine::tap::HeardTap;
 use xirius_remote::more::Ask as More;
 use xirius_remote::proto::{
-    self, Bulk, Head, Heard, Play, Playing, SaveState, Seq, SongEntry, Stage, ToHost, ToNear,
+    self, Bulk, Head, Heard, Play, Playing, Ran, SaveState, Seq, SongEntry, Stage, ToHost, ToNear,
 };
 use xirius_session::output::OutputMode;
 
@@ -292,6 +292,15 @@ impl Studio {
         if op.using() {
             self.play_held(op);
         }
+        // The player that could not be started waits for a person here; another song asked
+        // for from there replaces this one, nobody here needed.
+        if op
+            .asks
+            .iter()
+            .any(|a| matches!(a, ToHost::Open { .. } | ToHost::New))
+        {
+            self.drop_failed_preparation();
+        }
         if op.job.is_none() && !self.busy() {
             // A song being opened goes whole once it is open ([`Studio::follow_open`]), not
             // first as a change.
@@ -432,10 +441,12 @@ impl Studio {
         let head = self.tell_head(op);
         let body = proto::encode(&Bulk::Song {
             serial,
+            song_mark: self.remote.song_mark.0,
             seen: op.foreign,
             song,
             later,
             head,
+            ran: self.remote.ran,
         });
         if told {
             op.out.push(Outgoing::Op(ToNear::Opening {
@@ -467,13 +478,30 @@ impl Studio {
     fn take_ask(&mut self, op: &mut Operated, ask: ToHost) {
         match ask {
             ToHost::Run {
+                copy,
+                song_mark,
                 seq,
                 seen,
                 name,
                 args,
-            } if op.using() => self.run_remote(op, seq, seen, &name, args),
-            ToHost::Run { seq, .. } => {
-                self.answer(op, seq, Err(CmdError::conflict("曲を開いていません")));
+            } => {
+                // Made on a song no longer open here: its ids are not this song's. The other
+                // side gets this song whole, and lets go of what it waited for then.
+                if op.using() && song_mark != self.remote.song_mark.0 {
+                    return;
+                }
+                if op.using() && seen != op.foreign {
+                    op.out.push(Outgoing::Op(ToNear::Retry { seq }));
+                    op.retried = true;
+                    return;
+                }
+                // Taken: run or refused, it is never run again, whatever link it comes by.
+                self.remote.ran = Some(Ran { copy, seq });
+                if op.using() {
+                    self.run_remote(op, seq, &name, args);
+                } else {
+                    self.answer(op, seq, Err(CmdError::conflict("曲を開いていません")));
+                }
             }
             ToHost::Play(play) => {
                 if op.using() {
@@ -562,14 +590,7 @@ impl Studio {
         }
     }
 
-    fn run_remote(
-        &mut self,
-        op: &mut Operated,
-        seq: Seq,
-        seen: u64,
-        name: &str,
-        args: Map<String, Value>,
-    ) {
+    fn run_remote(&mut self, op: &mut Operated, seq: Seq, name: &str, args: Map<String, Value>) {
         let project = self.project();
         let checked = xirius_core::commands::remote::check_incoming(
             self.song.registry(),
@@ -579,11 +600,6 @@ impl Studio {
         );
         if let Err(e) = checked.and_then(|()| self.served_plugin_check(name, &args)) {
             self.answer(op, seq, Err(e));
-            return;
-        }
-        if seen != op.foreign {
-            op.out.push(Outgoing::Op(ToNear::Retry { seq }));
-            op.retried = true;
             return;
         }
         // What was sent again came: this side's changes are told again from now on.
