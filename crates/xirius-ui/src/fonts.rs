@@ -21,7 +21,7 @@ macro_rules! embed {
 }
 
 /// `(file name, bytes)` of every bundled face, in the order of `FONT_FILES`.
-pub const EMBEDDED: &[(&str, &[u8])] = embed!(
+pub static EMBEDDED: &[(&str, &[u8])] = embed!(
     "Inter-Regular.ttf",
     "Inter-Medium.ttf",
     "Inter-SemiBold.ttf",
