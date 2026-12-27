@@ -177,6 +177,7 @@ impl Studio {
     pub fn on_drawer_edge(&self, g: &Geometry, x: f32, y: f32) -> bool {
         self.popup.is_none()
             && self.palette.is_none()
+            && !self.remote_view.menu
             && self.drawer_edge(g).is_some_and(|r| r.contains(x, y))
     }
 

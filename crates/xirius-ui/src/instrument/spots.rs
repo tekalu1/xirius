@@ -107,7 +107,7 @@ impl Studio {
                 );
             }
             Mark::Browse => {
-                self.file_request = Some(FileRequest::BrowseSamples(
+                self.ask_file(FileRequest::BrowseSamples(
                     id,
                     (def.uid == "drum-kit").then_some(w.pick.min(PADS - 1)),
                 ));

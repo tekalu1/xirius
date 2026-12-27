@@ -29,6 +29,9 @@ security problems include:
 - The update check (one request a day to the GitHub releases API, off with
   `app.update.check`) sending anything other than that request, or trusting what it
   should not.
+- Working on another PC (「ほかの PC」) sending or opening anything before the person lets
+  other PCs operate this one or adds a PC, or letting in a PC that was not registered with
+  a connection code or was taken off the list.
 - A downloaded release whose checksum does not match `SHA256SUMS.txt` on the release
   page.
 

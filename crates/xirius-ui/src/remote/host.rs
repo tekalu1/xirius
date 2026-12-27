@@ -32,6 +32,7 @@ use xirius_remote::proto::{
     self, Bulk, Head, Heard, Play, Playing, Ran, SaveState, Seq, SongEntry, Stage, ToHost, ToNear,
 };
 use xirius_session::output::OutputMode;
+use xirius_session::recent::RecentSong;
 
 use super::more::host::scrub_value;
 use super::sound::HostSound;
@@ -88,8 +89,12 @@ pub(crate) struct Operated {
     job: Option<(Seq, mpsc::Receiver<Result<RunResult, CmdError>>)>,
     out: Vec<Outgoing>,
     told: Option<(Playing, Instant)>,
-    /// The recent songs as numbered in the last list sent.
+    /// The songs told of, by their number: a song keeps its number while the link lasts, so a
+    /// list sent again never makes a press on the one before open another song.
     songs: Vec<PathBuf>,
+    /// The recent songs as told last (once the other device asked), and as this PC's list was
+    /// then.
+    recent: Option<(Vec<SongEntry>, Vec<RecentSong>)>,
     /// A song is being opened for the other device.
     opening: bool,
     /// The question 「変更を保存しますか」 was sent.
@@ -199,6 +204,7 @@ impl Studio {
             out: Vec::new(),
             told: None,
             songs: Vec::new(),
+            recent: None,
             opening: false,
             asked: false,
             check: None,
@@ -262,6 +268,63 @@ impl Studio {
     pub(crate) fn end_operated(&mut self, mut op: Operated) {
         self.served_end();
         self.end_use(&mut op);
+        self.remote.first_save = None;
+        self.remote.saved = None;
+    }
+
+    /// The recent songs, each by its number.
+    fn numbered(op: &mut Operated, recent: &[RecentSong]) -> Vec<SongEntry> {
+        recent
+            .iter()
+            .map(|r| {
+                let known = op.songs.iter().position(|d| *d == r.dir);
+                let number = known.unwrap_or_else(|| {
+                    op.songs.push(r.dir.clone());
+                    op.songs.len() - 1
+                });
+                SongEntry {
+                    number: number as u32,
+                    name: r.name.clone(),
+                    saved: r.at_ms / 1000,
+                }
+            })
+            .collect()
+    }
+
+    /// The recent songs changed (one saved for the first time, one opened): the other device's
+    /// list follows.
+    fn tell_recent(&mut self, op: &mut Operated) {
+        let listed = self.keep.listed();
+        let Some((told, seen)) = &op.recent else {
+            return;
+        };
+        if seen.as_slice() == listed {
+            return;
+        }
+        let (told, seen) = (told.clone(), listed.to_vec());
+        let songs = Studio::numbered(op, &seen);
+        if songs != told {
+            op.out.push(Outgoing::Op(ToNear::Songs {
+                songs: songs.clone(),
+            }));
+        }
+        op.recent = Some((songs, seen));
+    }
+
+    /// A song never saved was saved from the other device: it is told where, once, after what
+    /// that save was for (its answer, or the song opened next).
+    fn tell_saved(&mut self, op: &mut Operated) {
+        if op.opening || op.job.is_some() || self.busy() {
+            return;
+        }
+        let Some(dir) = self.remote.saved.take() else {
+            return;
+        };
+        let name = dir.file_name().unwrap_or_default();
+        op.out.push(Outgoing::Op(ToNear::Saved {
+            folder: crate::saving::folder_shown(&dir),
+            name: name.to_string_lossy().into_owned(),
+        }));
     }
 
     /// One step: the answer of the command running, the host's own changes, what was asked,
@@ -328,6 +391,8 @@ impl Studio {
             }
         }
         self.follow_open(op);
+        self.tell_recent(op);
+        self.tell_saved(op);
         if !op.using() {
             return;
         }
@@ -510,17 +575,8 @@ impl Studio {
                 }
             }
             ToHost::Songs => {
-                let recent = self.keep.recent();
-                op.songs = recent.iter().map(|r| r.dir.clone()).collect();
-                let songs = recent
-                    .iter()
-                    .zip(0u32..)
-                    .map(|(r, number)| SongEntry {
-                        number,
-                        name: r.name.clone(),
-                        saved: r.at_ms / 1000,
-                    })
-                    .collect();
+                let songs = Studio::numbered(op, &self.keep.recent());
+                op.recent = Some((songs.clone(), self.keep.listed().to_vec()));
                 op.out.push(Outgoing::Op(ToNear::Songs { songs }));
             }
             ToHost::Open { number } => match op.songs.get(number as usize).cloned() {
@@ -615,6 +671,7 @@ impl Studio {
             // Never saved: no window opens here, where nobody may be. It goes where the window
             // would start, under its name, numbered when that is taken.
             let path = self.remote_save_path();
+            self.remote.first_save = Some(path.clone());
             name = "project.save-as".into();
             args = Map::from_iter([(
                 "path".to_string(),
@@ -627,6 +684,11 @@ impl Studio {
             op.job = Some((seq, answer));
             return;
         }
+        let draft = self
+            .song
+            .is_draft()
+            .then(|| self.song.record_dir())
+            .flatten();
         let result = if mark == Some(Mark::Far) {
             // design-lint: allow(ui-blocking-io) ARC-063: a headless host (no window) runs the session's command in place, as for the AI.
             xirius_mcp::persist::run_and_persist(self.song.session_mut(), &name, &args, &opts)
@@ -637,6 +699,9 @@ impl Studio {
             // Saved where the person can find it: a draft no longer (a window's save says so
             // as it puts the session back).
             self.song.mark_draft(false);
+            if let Some(dir) = self.song.record_dir() {
+                self.saved_in_place(&dir, draft);
+            }
         }
         self.after_edit();
         self.answer(op, seq, result);

@@ -1,6 +1,6 @@
 //! The network side of [`super::Remote`]: the device (its key, its endpoint), the host's
-//! events, the link to a host, and each session's streams as a [`Wire`]. Made only while
-//! `remote.preview` is on; its threads are its own, and the screen's thread only polls.
+//! events, the link to a host, and each session's streams as a [`Wire`]. Made only on a PC that
+//! uses it (see [`super`]); its threads are its own, and the screen's thread only polls.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, mpsc};
@@ -44,6 +44,9 @@ pub(crate) struct Net {
     pub(crate) pairing: Option<mpsc::Receiver<Result<Peer, PairError>>>,
     /// The link to the host this device operates.
     pub(crate) link: Option<(xirius_remote::PublicKey, LinkHandle)>,
+    /// Where hosts on this machine listen, told to the device as it comes up.
+    #[cfg(test)]
+    pub(crate) direct: Vec<(xirius_remote::PublicKey, std::net::SocketAddr)>,
     /// What [`Net::save`] ran, as it ends.
     saved: (mpsc::Sender<Saved>, mpsc::Receiver<Saved>),
 }
@@ -98,6 +101,8 @@ impl Net {
             resumed: None,
             pairing: None,
             link: None,
+            #[cfg(test)]
+            direct: Vec::new(),
             saved: mpsc::channel(),
         })
     }
@@ -112,6 +117,10 @@ impl Net {
             Ok(started) => {
                 self.starting = None;
                 let (device, resumed) = started?;
+                #[cfg(test)]
+                for (host, addr) in &self.direct {
+                    device.guest().add_direct_address(*host, *addr);
+                }
                 self.device = Some(Arc::new(device));
                 self.resumed = resumed;
                 Ok(true)

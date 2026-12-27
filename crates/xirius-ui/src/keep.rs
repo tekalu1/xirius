@@ -541,7 +541,9 @@ impl Studio {
         if self.song.shadow().is_some() {
             return false;
         }
-        if self.input_blocked() {
+        // Another PC operating this one leaves the song this PC's to keep (ARC-063): its draft
+        // and its save points are made here as ever.
+        if self.paints_from_caches() {
             // A save or a question asks the plug-ins for itself; an answer to the draft's
             // question collected after it would be older than what it took (PRJ-034).
             self.draft_states_drop();
@@ -554,7 +556,8 @@ impl Studio {
         if self.transport.is_windowed()
             && self.song.record_dir().is_none()
             && self.song.steps() > 0
-            && !self.human_interaction_active()
+            // Operated from another PC, a window or a menu left open here is nobody's work.
+            && (self.remote.operated() || !self.human_interaction_active())
             && let Some(dir) = self.keep.new_draft_dir(now)
         {
             self.start_draft_record(dir);

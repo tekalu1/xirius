@@ -210,7 +210,7 @@ impl Studio {
                 let Some(p) = id::<PluginId>(args, "id") else {
                     return Some(false);
                 };
-                self.file_request = Some(if flag(args, "save") {
+                self.ask_file(if flag(args, "save") {
                     FileRequest::PresetSave(p)
                 } else {
                     FileRequest::PresetOpen(p)
@@ -223,7 +223,7 @@ impl Studio {
                 };
                 let index = args.get("index").and_then(Value::as_u64);
                 let pad = text(args, "pad").and_then(xirius_params::pad_of);
-                self.file_request = Some(match (index, pad) {
+                self.ask_file(match (index, pad) {
                     (Some(n), None) if n >= 1 => FileRequest::Sample(p, n as usize - 1),
                     (None, Some(pad)) => FileRequest::PadSamples(p, pad),
                     _ => return Some(false),

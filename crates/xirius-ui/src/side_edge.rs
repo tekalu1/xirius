@@ -255,7 +255,7 @@ impl Studio {
 
     /// The edge at (x, y), when nothing floats over it.
     pub fn side_at(&self, g: &Geometry, x: f32, y: f32) -> Option<Side> {
-        if self.popup.is_some() || self.palette.is_some() {
+        if self.popup.is_some() || self.palette.is_some() || self.remote_view.menu {
             return None;
         }
         [Side::Browser, Side::Head]

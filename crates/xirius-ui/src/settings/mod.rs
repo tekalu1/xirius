@@ -358,7 +358,7 @@ pub struct SettingsUi {
     pub plugins: panes::PluginList,
     pub bad_only: bool,
     pub ask: Option<Ask>,
-    /// 一般 › ほかの PC, while remote control is on (UI-391); the studio fills it each frame it
+    /// 一般 › ほかの PC (UI-391); the studio fills it each frame it
     /// is built.
     pub remote: Option<crate::remote::view::settings::Section>,
     /// 「〈名前〉の許可を取り消しますか」, while it is asked.
@@ -926,7 +926,10 @@ impl Studio {
             })
             .collect();
         ui.plugins = self.plugin_page();
-        ui.remote = crate::remote::view::settings::Section::of(self, Instant::now());
+        ui.remote = Some(crate::remote::view::settings::Section::of(
+            self,
+            Instant::now(),
+        ));
         ui.tone = self.rig_tone;
         ui.out = self.rig_out;
         build(&ui, &s, self.song.registry(), c, g.size)

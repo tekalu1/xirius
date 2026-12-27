@@ -33,12 +33,12 @@ impl fmt::Debug for Device {
 }
 
 impl Device {
-    /// Opens the endpoint, with accepting off.
+    /// Opens the endpoint: the folder and the key are made the first time, and accepting is as
+    /// it was last saved. Asked only once this computer uses the remote link
+    /// ([`Store::kept`], or the person asking for it now); until then nothing is made.
     ///
-    /// - `remote.preview` off: [`LinkError::Disabled`] before the key, the folder or any
-    ///   socket is made.
-    /// - another Xirius (or another `Device`) holds the folder: [`LinkError::InUse`] before
-    ///   the key, the lists or any socket is touched.
+    /// Another Xirius (or another `Device`) holds the folder: [`LinkError::InUse`] before the
+    /// key, the lists or any socket is touched.
     ///
     /// `name` is this device's name, shown on the devices it pairs with.
     pub async fn start(
@@ -47,9 +47,6 @@ impl Device {
         name: &str,
         options: Options,
     ) -> Result<Device, LinkError> {
-        if !settings.enabled {
-            return Err(LinkError::Disabled);
-        }
         let lock = Arc::new(store.lock()?.ok_or(LinkError::InUse)?);
         let key = store.device_key_or_create()?;
         let allowed = store.allowed()?;

@@ -86,11 +86,12 @@ fn the_first_time_lists_only_the_sample_with_no_search_and_new_has_the_keys() {
     assert_eq!(l.rows.len(), 1);
     assert!(s.home_typing().is_none(), "letters do not go anywhere");
     assert_eq!(
-        home(&s).order(),
+        home(&s).order_in(&l),
         [
             Focus::Button(Button::New),
             Focus::Button(Button::Open),
             Focus::Button(Button::Dawproject),
+            Focus::Remote(crate::remote::view::home::Part::Add),
             Focus::Button(Button::Settings),
             Focus::List
         ]
@@ -172,7 +173,7 @@ fn tab_walks_new_open_dawproject_settings_search_and_the_list() {
         ..Mods::NONE
     };
     let mut seen = vec![home(&s).focus];
-    for _ in 0..6 {
+    for _ in 0..7 {
         assert!(s.home_key(&g, "tab", tab));
         seen.push(home(&s).focus);
     }
@@ -183,6 +184,7 @@ fn tab_walks_new_open_dawproject_settings_search_and_the_list() {
             Focus::Button(Button::New),
             Focus::Button(Button::Open),
             Focus::Button(Button::Dawproject),
+            Focus::Remote(crate::remote::view::home::Part::Add),
             Focus::Button(Button::Settings),
             Focus::Search,
             Focus::List
@@ -604,6 +606,7 @@ fn a_screen_reader_reads_the_buttons_the_search_and_the_list() {
             (Role::Button, "開く… Ctrl+O".to_string()),
             (Role::Button, "DAWproject を開く…".to_string()),
             (Role::Button, "設定".to_string()),
+            (Role::Button, "ほかの PC を追加…".to_string()),
             (Role::Button, "オーディオデバイスなし".to_string()),
             (Role::TextInput, SEARCH_NAME.to_string()),
             (Role::List, RECENT.to_string()),

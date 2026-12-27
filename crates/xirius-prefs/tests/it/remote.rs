@@ -87,24 +87,37 @@ fn filled_arguments_make_the_same_edit_whatever_the_settings_and_selection() {
     assert_eq!(filled["overlap"], json!("trim"));
 }
 
-/// Operating Xirius from another device is turned on only by writing it into the settings file
-/// (ARC-063): the file's value is read and written back, and the settings screen, which shows
-/// every preference of `PREFS`, does not show it.
+/// Operating Xirius from another device needs nothing in the settings file (UI-391). A file from
+/// while it was tried out, with `remote.preview` on or off, reads without a word, and the next
+/// save leaves it out; the relay beside it stays. The settings screen, which shows every
+/// preference of `PREFS`, does not show the relay.
 #[test]
-fn remote_control_is_turned_on_only_in_the_settings_file() {
+fn the_preview_switch_of_an_older_file_is_dropped_without_a_word() {
     use xirius_prefs::prefs::{HIDDEN, PREFS, Prefs};
-    let off = Prefs::default();
-    assert!(!off.bool("remote.preview"), "off unless written");
-    let mut problems = Vec::new();
-    let file = "[remote]\npreview = true\n".parse().unwrap();
-    let on = Prefs::from_toml(&file, &mut problems);
-    assert!(problems.is_empty(), "{problems:?}");
-    assert!(on.bool("remote.preview"));
-    let again = Prefs::from_toml(&on.to_toml().parse().unwrap(), &mut problems);
-    assert!(
-        again.bool("remote.preview"),
-        "kept when the settings are saved"
-    );
+    const RELAY: &str = "https://relay.example.invalid";
+    let read = |text: &str| {
+        let mut problems = Vec::new();
+        let prefs = Prefs::from_toml(&text.parse().unwrap(), &mut problems);
+        assert_eq!(problems, Vec::<String>::new(), "{text}");
+        prefs
+    };
+    let without = read(&format!(
+        "[remote]
+relay = \"{RELAY}\"
+"
+    ));
+    assert_eq!(without.text("remote.relay"), RELAY);
+    for preview in [true, false] {
+        let old = read(&format!(
+            "[remote]
+preview = {preview}
+relay = \"{RELAY}\"
+"
+        ));
+        assert_eq!(old.text("remote.relay"), RELAY);
+        assert_eq!(old.to_toml(), without.to_toml(), "preview = {preview}");
+        assert!(!old.to_toml().contains("preview"));
+    }
     for hidden in HIDDEN {
         assert!(
             PREFS.iter().all(|p| p.key != hidden.key),

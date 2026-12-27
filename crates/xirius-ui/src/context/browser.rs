@@ -742,11 +742,11 @@ impl Studio {
                 ran
             }
             BrowseAct::Locate(file) => {
-                self.file_request = Some(crate::studio::FileRequest::Locate(file));
+                self.ask_file(crate::studio::FileRequest::Locate(file));
                 true
             }
             BrowseAct::LocateFolder => {
-                self.file_request = Some(crate::studio::FileRequest::LocateFolder);
+                self.ask_file(crate::studio::FileRequest::LocateFolder);
                 true
             }
             BrowseAct::Cleanup => self.open_cleanup(),

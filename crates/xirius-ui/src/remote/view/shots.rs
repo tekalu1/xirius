@@ -87,7 +87,7 @@ pub const NARROW: &[Shot] = shots![
 
 /// The stand-in, put in on first use.
 fn on(s: &mut Studio) -> &mut Stage {
-    s.remote_view.stage.get_or_insert_with(Stage::on)
+    s.remote_view.stage.get_or_insert_with(Stage::default)
 }
 
 /// The studio PC, registered here (`studio`), and the laptop too (`both`).
@@ -879,7 +879,6 @@ fn play(s: &mut Studio, g: &Geometry, n: u8) {
         // Remote control on but not started: why, on the start screen.
         31 => {
             home(s, g, false);
-            on(s).available = false;
             on(s).failure = Some(FAILED.into());
             settle(s, g);
         }
@@ -960,10 +959,10 @@ mod tests {
         let g = geometry(&s, 1280.0, 800.0);
         play(&mut s, &g, 0);
         let l = s.home_layout(&g).unwrap();
-        assert!(l.remote.as_ref().unwrap().pcs.is_empty());
-        assert!(l.remote.as_ref().unwrap().add.w > 0.0);
+        assert!(l.remote.pcs.is_empty());
+        assert!(l.remote.add.w > 0.0);
         play(&mut s, &g, 1);
-        assert_eq!(s.home_layout(&g).unwrap().remote.unwrap().pcs.len(), 2);
+        assert_eq!(s.home_layout(&g).unwrap().remote.pcs.len(), 2);
         play(&mut s, &g, 2);
         let l = s.home_layout(&g).unwrap();
         assert!(l.off(crate::home::Button::Open).is_some());
@@ -971,7 +970,7 @@ mod tests {
         play(&mut s, &g, 3);
         assert!(s.home.as_ref().unwrap().placeholder());
         play(&mut s, &g, 4);
-        let parts = s.home_layout(&g).unwrap().remote.unwrap();
+        let parts = s.home_layout(&g).unwrap().remote;
         assert_eq!(parts.message.len(), 2);
         play(&mut s, &g, 7);
         assert!(s.remote_src().pairing());
@@ -1031,7 +1030,6 @@ mod tests {
         assert!(s.remote_opening_card(crate::wait::now()).is_some());
         assert!(s.input_blocked());
         play(&mut s, &g, 31);
-        assert!(!s.remote_shown());
         assert!(
             s.toast
                 .as_ref()

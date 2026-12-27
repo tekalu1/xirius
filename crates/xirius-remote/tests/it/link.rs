@@ -9,8 +9,8 @@ use iroh::{
 use tempfile::TempDir;
 use tokio::time::timeout;
 use xirius_remote::{
-    CloseCode, Closed, Device, Hello, HostEvent, Inbound, LinkError, LinkHandle, LinkState,
-    Network, OfflineReason, Options, PairCode, PairError, Peer, Session, Settings, Store,
+    CloseCode, Closed, Device, Hello, HostEvent, Inbound, Kept, LinkError, LinkHandle, LinkState,
+    OfflineReason, Options, PairCode, PairError, Peer, Session, Settings, Store,
     frame::{FrameReader, FrameWriter, HANDSHAKE_LIMIT, SESSION_LIMIT},
     net::REMOTE_ALPN,
 };
@@ -99,25 +99,42 @@ async fn passes(from: &mut Session, to: &mut Session, what: &[u8]) {
     assert_eq!(got, what);
 }
 
+/// Whether the link opens as Xirius starts is only read: nothing is made where it is not used.
+/// It is used while devices may connect or a host is registered, and no more once neither is so,
+/// though the key and the devices allowed are still there.
 #[tokio::test(flavor = "multi_thread")]
-async fn nothing_is_made_while_remote_is_off() {
+async fn nothing_is_made_where_remote_is_not_used() {
     let (dir, store) = device();
-    let off = Settings {
-        enabled: false,
-        network: Network::Loopback,
-    };
-    assert!(matches!(
-        Device::start(&off, store.clone(), "studio", fast()).await,
-        Err(LinkError::Disabled)
-    ));
-    let public_off = Settings::from_values(false, "").unwrap();
-    assert!(matches!(
-        Device::start(&public_off, store.clone(), "studio", fast()).await,
-        Err(LinkError::Disabled)
-    ));
+    assert_eq!(store.kept(), Kept::default());
+    assert!(!store.kept().used());
     assert!(!store.dir().exists());
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
     assert!(store.device_key().unwrap().is_none());
+
+    // The host's side: used while devices may connect.
+    let host = host_with(&store, fast()).await;
+    host.host().save_accepting().unwrap();
+    assert!(store.kept().accepting && store.kept().used());
+    let (_d, near) = device();
+    let guest = guest_with(&near, "laptop", fast()).await;
+    point(&guest, &host);
+    pair(&guest, &host).await;
+    host.host().set_accepting(false);
+    host.host().save_accepting().unwrap();
+    assert!(!store.allowed().unwrap().peers().is_empty());
+    assert!(!store.kept().used(), "a device allowed cannot connect now");
+
+    // The other side: used while a host is registered.
+    let on_guest = near.kept();
+    assert!(on_guest.hosts && !on_guest.accepting && on_guest.used());
+    guest.guest().forget(&host.id()).unwrap();
+    assert!(!near.kept().used());
+
+    // A list that cannot be read is somebody's: the link opens, and says why it cannot.
+    std::fs::write(near.dir().join("hosts.json"), "{").unwrap();
+    assert!(near.kept().used());
+    host.close().await;
+    guest.close().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

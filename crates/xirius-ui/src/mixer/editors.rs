@@ -957,10 +957,10 @@ impl Studio {
                     self.mixer.editor_hwnd(id).unwrap_or_default() as u64,
                 ),
                 EditorAction::PresetOpen => {
-                    self.file_request = Some(crate::studio::FileRequest::PresetOpen(id))
+                    self.ask_file(crate::studio::FileRequest::PresetOpen(id))
                 }
                 EditorAction::PresetSave => {
-                    self.file_request = Some(crate::studio::FileRequest::PresetSave(id))
+                    self.ask_file(crate::studio::FileRequest::PresetSave(id))
                 }
                 EditorAction::PresetPick(key) => {
                     self.inst_menu_pick(crate::instrument::menu::Menu::Preset(track, id), &key);

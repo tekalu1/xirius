@@ -235,7 +235,7 @@ impl Studio {
         }
         let ids = |xs: &[ClipId]| xs.iter().map(ToString::to_string).collect::<Vec<_>>();
         match answer {
-            Answer::SaveAs => self.file_request = Some(crate::studio::FileRequest::SaveAs),
+            Answer::SaveAs => self.ask_file(crate::studio::FileRequest::SaveAs),
             Answer::SaveAgain => {
                 self.start_save();
             }

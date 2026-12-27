@@ -27,6 +27,8 @@ pub(crate) fn cached_paint() -> bool {
 }
 
 pub const TITLE: &str = "曲を開いています";
+/// What cannot be done while another PC's song is operated (UI-391).
+pub(crate) const NOT_HERE: &str = "この PC の曲は開けません";
 pub const CANCELLING: &str = "中止しています";
 pub const ADOPTING: &str = "開いています";
 pub const BUSY: &str = "読み込み中は別の曲を開けません";
@@ -258,7 +260,7 @@ impl Studio {
         self.request_open(Request::File(request, path.to_path_buf()))
     }
     pub(crate) fn request_open(&mut self, request: Request) -> bool {
-        if self.far_refuses("この PC の曲は開けません") {
+        if self.far_refuses(NOT_HERE) {
             return false;
         }
         if self.sound_preparing() || self.unsaved.is_some() {

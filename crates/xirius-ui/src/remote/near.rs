@@ -174,8 +174,8 @@ impl Shadow {
         std::mem::take(&mut self.outbox)
     }
 
-    /// The link is cut: nothing of the host's (its song, its save mark) is fresh.
-    #[cfg(test)]
+    /// The song has not come whole over the link there is: nothing of the host's (its song, its
+    /// save mark) is fresh.
     pub(crate) fn is_offline(&self) -> bool {
         self.offline
     }
@@ -253,7 +253,7 @@ impl Shadow {
         now: Instant,
     ) -> Result<Value, String> {
         if mark.is_none() || mark == Some(Mark::Never) {
-            return Err(format!("{name} はほかの PC の曲には使えません"));
+            return Err(NOT_THERE.into());
         }
         if self.offline {
             return Err(OFFLINE.into());
@@ -554,6 +554,9 @@ impl Shadow {
 
 /// What the screen says while the link to the host is down.
 pub(crate) const OFFLINE: &str = "ホストとのつながりが切れています。つながると編集できます";
+
+/// What the screen says of a command that is not for another PC's song.
+pub(crate) const NOT_THERE: &str = "この操作はほかの PC の曲には使えません";
 
 /// What the screen says while the host does not answer.
 pub(crate) const SILENT: &str = "ホストから応答がありません。応答があると編集できます";

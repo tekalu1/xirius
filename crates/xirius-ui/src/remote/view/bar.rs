@@ -331,12 +331,36 @@ pub fn card_rects(g: &Geometry, card: &Card) -> (Rect, Vec<(Button, Rect)>) {
 
 impl Studio {
     /// The link the mark stands for: one whose song is being edited here (it was ready once),
-    /// while the song shows.
+    /// while the song shows. This PC's own song never carries it, nor a card of the link's.
     pub(crate) fn remote_tag_link(&self) -> Option<(super::super::LinkView, String)> {
-        if self.home_shown() || !self.remote_view.was_ready {
+        let far = self.song.shadow().is_some() || self.remote_view.stage.is_some();
+        if self.home_shown() || !self.remote_view.was_ready || !far {
             return None;
         }
         self.remote_link()
+    }
+
+    /// The link a card's button asked for is up and the host's song has not come over it yet:
+    /// the song stays covered as it is from the press. The host may still close it then (its
+    /// Xirius was closing as it took the link).
+    pub(super) fn remote_asked_waits(&self) -> bool {
+        self.remote_view.asked && self.song.shadow().is_some_and(|s| s.is_offline())
+    }
+
+    /// This PC's own song is on the screen (opened from a menu, a key or a file while another
+    /// PC was chosen on the start screen): the link to that PC goes, unseen as it would be,
+    /// and nothing of that PC comes over the song. True when it went.
+    pub(super) fn remote_leave_unseen(&mut self) -> bool {
+        let unseen = self.remote_view.stage.is_none()
+            && self.home.is_none()
+            && self.opening.is_none()
+            && self.song.shadow().is_none()
+            && self.remote.link().is_some()
+            && self.remote.far_update().is_none();
+        if unseen {
+            self.remote_cut();
+        }
+        unseen
     }
 
     /// Edits made here (the history's moves too) not answered when the link was cut: they may
@@ -350,9 +374,6 @@ impl Studio {
 
     /// The card that covers the screen now, if one does.
     pub fn remote_card(&self) -> Option<Card> {
-        if !self.remote_shown() {
-            return None;
-        }
         // The host: another PC operates the song.
         if let Some(who) = self.remote_src().operator() {
             return Some(Card::Using {
@@ -370,12 +391,13 @@ impl Studio {
                 name,
                 secs: gone.as_secs(),
             }),
-            Phase::Ready => None,
-            // Asked for on the card: covered from the press, the card after a second (a link
-            // made at once flashes none), and that attempt failing says so at once.
+            Phase::Ready if !self.remote_asked_waits() => None,
+            // Asked for on the card: covered from the press until the song has come, the card
+            // after a second (a link made at once flashes none), and that attempt failing says
+            // so at once.
             Phase::Connecting if !self.remote_view.asked => None,
-            Phase::Connecting if gone < CARD_AFTER => Some(Card::Veil),
-            Phase::Connecting => Some(Card::Again {
+            Phase::Connecting | Phase::Ready if gone < CARD_AFTER => Some(Card::Veil),
+            Phase::Connecting | Phase::Ready => Some(Card::Again {
                 name,
                 secs: gone.as_secs(),
             }),
@@ -410,9 +432,6 @@ impl Studio {
     /// What remote control has at a point (body coordinates; the top bar is above 0). Before
     /// anything else: a card covers the screen, the menu takes a press anywhere.
     pub(crate) fn remote_hit(&self, g: &Geometry, x: f32, y: f32) -> Option<Hit> {
-        if !self.remote_shown() {
-            return None;
-        }
         if let Some(card) = self.remote_card() {
             let host = matches!(card, Card::Using { host: true, .. });
             let (_, buttons) = card_rects(g, &card);
@@ -564,15 +583,13 @@ impl Studio {
         self.remote_view.was_ready = false;
         self.remote_view.asked = false;
         self.remote_view.focus = 0;
+        self.remote_view.far_open = None;
         self.remote_src_mut().disconnect();
     }
 
     /// The keys while a card covers the screen (all of them: the song cannot be edited), or the
     /// mark's menu is open (Esc closes it, Enter cuts). True when they were taken.
     pub(crate) fn remote_bar_key(&mut self, key: &str) -> bool {
-        if !self.remote_shown() {
-            return false;
-        }
         if let Some(card) = self.remote_card() {
             let buttons = card.buttons();
             let n = buttons.len().max(1);
@@ -676,9 +693,6 @@ fn hovered(s: &Studio) -> Option<Spot> {
 
 /// The card that stops the screen, over everything (the settings too).
 pub fn paint_cards(pen: &mut Pen, s: &Studio, g: &Geometry) {
-    if !s.remote_shown() {
-        return;
-    }
     if let Some(card) = s.remote_card() {
         paint_card(pen, s, g, &card, hovered(s));
     }
@@ -686,7 +700,7 @@ pub fn paint_cards(pen: &mut Pen, s: &Studio, g: &Geometry) {
 
 /// The mark's menu and the narrow mark's tip, over the body; nothing while a card shows.
 pub fn paint(pen: &mut Pen, s: &Studio, g: &Geometry) {
-    if !s.remote_shown() || s.remote_card().is_some() {
+    if s.remote_card().is_some() {
         return;
     }
     let c = pen.c;
@@ -847,9 +861,6 @@ fn paint_card(pen: &mut Pen, s: &Studio, g: &Geometry, card: &Card, hover: Optio
 /// the menu, and the card as a dialog with its buttons.
 pub fn marks(s: &Studio, g: &Geometry) -> Vec<crate::a11y::Mark> {
     use gpui::accesskit;
-    if !s.remote_shown() {
-        return Vec::new();
-    }
     let mark = |key: &str, role, label: String, r: Rect, spot: Option<Spot>| {
         let mut node = accesskit::Node::new(role);
         node.set_label(label);

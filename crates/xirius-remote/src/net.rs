@@ -16,8 +16,6 @@ use iroh::{
 
 use crate::{code::CODE_LIFETIME, frame::FrameError, hello::Hello};
 
-/// The setting that turns the remote link on. Until it is on, nothing is made or sent.
-pub const PREF_PREVIEW: &str = "remote.preview";
 /// The setting holding a relay's URL; empty means the developer's public relays.
 pub const PREF_RELAY: &str = "remote.relay";
 
@@ -133,24 +131,20 @@ pub enum Network {
 /// The remote link's settings.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Settings {
-    /// `remote.preview`. Off: no key, no endpoint, nothing sent.
-    pub enabled: bool,
     pub network: Network,
 }
 
 impl Settings {
-    /// From the two settings' values.
-    pub fn from_values(preview: bool, relay: &str) -> Result<Settings, SettingsError> {
+    /// From the value of `remote.relay`.
+    pub fn from_relay(relay: &str) -> Result<Settings, SettingsError> {
         Ok(Settings {
-            enabled: preview,
             network: Network::Public(RelayChoice::parse(relay)?),
         })
     }
 
-    /// On, and only on this machine (tests).
+    /// Only on this machine (tests).
     pub fn loopback() -> Settings {
         Settings {
-            enabled: true,
             network: Network::Loopback,
         }
     }
@@ -232,8 +226,6 @@ impl Default for Options {
 /// Why the remote link could not do what was asked. Holds no keys, codes or secrets.
 #[derive(Debug)]
 pub enum LinkError {
-    /// `remote.preview` is off; nothing was made.
-    Disabled,
     /// The key or the lists could not be read or saved.
     Store(std::io::Error),
     /// The endpoint could not be made.
@@ -253,7 +245,6 @@ pub enum LinkError {
 impl fmt::Display for LinkError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            LinkError::Disabled => f.write_str("遠隔の操作は有効になっていません"),
             LinkError::Store(e) => write!(f, "遠隔の設定を読み書きできません: {e}"),
             LinkError::Bind(e) => write!(f, "通信の口を開けません: {e}"),
             LinkError::Closed => f.write_str("接続は閉じています"),
@@ -306,7 +297,7 @@ fn transport(options: &Options) -> Result<QuicTransportConfig, LinkError> {
         .build())
 }
 
-/// Makes the endpoint for `settings`. The caller has checked `settings.enabled`.
+/// Makes the endpoint for `settings`.
 pub(crate) async fn bind(
     settings: &Settings,
     options: &Options,
@@ -363,9 +354,7 @@ mod tests {
         ));
         assert!(RelayChoice::parse("relay.example.org").is_err());
         assert!(RelayChoice::parse("ftp://relay.example.org").is_err());
-        let off = Settings::from_values(false, "").unwrap();
-        assert!(!off.enabled);
-        assert_eq!(off.code_relay(), None);
+        assert_eq!(Settings::from_relay("").unwrap().code_relay(), None);
     }
 
     #[test]

@@ -153,10 +153,7 @@ pub struct Shown {
 }
 
 impl Shown {
-    pub fn of(s: &Studio) -> Option<Shown> {
-        if !s.remote_shown() {
-            return None;
-        }
+    pub fn of(s: &Studio) -> Shown {
         let src = s.remote_src();
         let hosts: Vec<(DeviceId, String)> =
             src.hosts().into_iter().map(|h| (h.id, h.name)).collect();
@@ -184,7 +181,7 @@ impl Shown {
                 }
             }
         };
-        Some(Shown { hosts, chosen })
+        Shown { hosts, chosen }
     }
 
     /// The room the switch takes (none while there is no other PC).
@@ -201,6 +198,20 @@ impl Shown {
         match &self.chosen {
             Chosen::Host { phase, .. } if *phase != Phase::Ready => Some(*phase),
             _ => None,
+        }
+    }
+
+    /// Why the start screen's button `b` cannot be pressed with this PC chosen, if it cannot.
+    pub fn off(&self, b: crate::home::Button) -> Option<String> {
+        use crate::home::Button;
+        let (_, name) = self.far_pc()?;
+        match b {
+            Button::New => self.dead().map(|phase| match phase {
+                Phase::Connecting | Phase::Again => format!("{name} につないでいます"),
+                _ => format!("{name} につながりません"),
+            }),
+            Button::Open | Button::Dawproject => Some(ONLY_HERE.into()),
+            Button::Settings => None,
         }
     }
 
@@ -527,9 +538,7 @@ pub fn why(e: &RemoteError) -> (&'static str, bool) {
 
 /// The start screen's own drawing is done; remote control's parts go over it.
 pub fn paint(pen: &mut Pen, s: &Studio, g: &Geometry, l: &crate::home::HomeLayout) {
-    let (Some(shown), Some(p)) = (l.shown.as_ref(), l.remote.as_ref()) else {
-        return;
-    };
+    let (shown, p) = (&l.shown, &l.remote);
     let c = pen.c;
     let hover = match s.hover {
         Hit::Home(Spot::Remote(part)) => Some(part),
@@ -938,9 +947,7 @@ fn paint_card(
 /// What a screen reader is told of remote control's parts of the start screen.
 pub fn marks(s: &Studio, l: &crate::home::HomeLayout) -> Vec<crate::a11y::Mark> {
     use gpui::accesskit;
-    let (Some(shown), Some(p)) = (l.shown.as_ref(), l.remote.as_ref()) else {
-        return Vec::new();
-    };
+    let (shown, p) = (&l.shown, &l.remote);
     let mark = |key: String, role, label: String, r: Rect, part: Part| {
         let mut node = accesskit::Node::new(role);
         node.set_label(label);
@@ -1240,9 +1247,6 @@ impl Studio {
     /// The keys while 「ほかの PC を追加」 is open: Tab walks the field and the two buttons,
     /// Enter adds (or presses 「やめる」), Esc closes it. True when it had them.
     pub(crate) fn remote_card_key(&mut self, key: &str, shift: bool) -> bool {
-        if !self.remote_shown() {
-            return false;
-        }
         let busy = self.remote_src().pairing();
         let Some(card) = self.remote_view.add.as_mut() else {
             return false;
@@ -1265,7 +1269,7 @@ impl Studio {
     /// Ctrl+V on the card's field: the code takes the field's place whole, its line breaks and
     /// spaces gone. True when the card had it.
     pub(crate) fn remote_paste(&mut self, text: &str) -> bool {
-        if !self.remote_shown() || self.remote_src().pairing() {
+        if self.remote_src().pairing() {
             return self.remote_view.add.is_some();
         }
         let Some(card) = self.remote_view.add.as_mut() else {
@@ -1284,7 +1288,7 @@ impl Studio {
         if let Some(f) = self.knobs_field() {
             return Some(f);
         }
-        if !self.remote_shown() || !self.home_shown() || self.remote_src().pairing() {
+        if !self.home_shown() || self.remote_src().pairing() {
             return None;
         }
         self.remote_view
@@ -1329,8 +1333,15 @@ impl Studio {
         if self.save_ask().is_none() {
             return false;
         }
+        let host = self.home.as_ref().and_then(|h| h.host);
         if self.request_open(crate::opening::Request::New) {
-            self.after_open(then);
+            self.after_open(move |s| {
+                // The start screen stands until the other PC's song shows.
+                let mut home = crate::home::Home::default();
+                home.choose(host);
+                s.home = Some(home);
+                then(s);
+            });
         }
         true
     }
@@ -1356,7 +1367,7 @@ impl Studio {
 
     /// 新規 on another PC: a new song there.
     pub(crate) fn remote_new_song(&mut self) -> bool {
-        if self.home.as_ref().and_then(|h| h.host).is_none() || !self.remote_shown() {
+        if self.home.as_ref().and_then(|h| h.host).is_none() {
             return false;
         }
         if self.remote_leave_first(|s| {
@@ -1377,14 +1388,14 @@ impl Studio {
             return false;
         }
         let shown = Shown::of(self);
-        let dead = shown.as_ref().and_then(Shown::dead);
+        let dead = shown.dead();
         let songs = if dead.is_none() {
             self.remote_src().songs()
         } else {
             Vec::new()
         };
         // The PC left the list (taken off here, or elsewhere): this PC's songs again.
-        if shown.is_none_or(|s| s.far_pc().is_none()) {
+        if shown.far_pc().is_none() {
             if let Some(home) = self.home.as_mut() {
                 home.choose(None);
             }

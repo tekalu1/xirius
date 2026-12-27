@@ -300,7 +300,7 @@ impl Studio {
         match menu {
             Menu::Preset(_, id) => match to {
                 OPEN => {
-                    self.file_request = Some(crate::studio::FileRequest::PresetOpen(id));
+                    self.ask_file(crate::studio::FileRequest::PresetOpen(id));
                 }
                 SAVE => {
                     let p = self.project();

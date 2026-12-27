@@ -1,9 +1,11 @@
 //! Operating this Xirius from another device, and another Xirius from this one (ARC-063,
 //! ARC-064).
 //!
-//! [`Remote`] is what the screens read and press. It is off unless `remote.preview` is set in
-//! the settings file by hand; while it is off it holds nothing (no keys, no endpoint, no timer,
-//! nothing sent) and every list is empty.
+//! [`Remote`] is what the screens read and press. The device (its key, its folder, its endpoint)
+//! opens only on a PC that uses it: as Xirius starts, where other PCs were let operate this one
+//! or a host is registered; and otherwise once the person turns 「ほかの PC からの操作を許可」 on
+//! or presses 「追加」 with a code. Until then it holds nothing (no key, no folder, no socket, no
+//! timer, nothing sent) and every list is empty. Opened, it stays open until Xirius closes.
 //!
 //! The host side lets a registered device operate the open song; the near side (this device
 //! operating another) keeps a copy of the host's song for the screens to draw, sends the edits
@@ -187,7 +189,7 @@ impl Default for SongMark {
 /// Remote control on this device: the host side and the near side. See the module.
 #[derive(Default)]
 pub struct Remote {
-    /// The device and its links; `None` while remote control is off.
+    /// The device and its links; `None` until it opens.
     net: Option<Box<net::Net>>,
     /// Why remote control could not start.
     failed: Option<String>,
@@ -224,6 +226,13 @@ pub struct Remote {
     pub(crate) served: more::host::Served,
     /// The host's peaks, meters, lists and plugins while operating it ([`more`]).
     pub(crate) far: more::near::Far,
+    /// The whole songs that came from a host, over every link: how the screen knows the song it
+    /// asked for is here, however quickly it came.
+    pub(crate) wholes: u64,
+    /// Where a song never saved goes, being saved as another device asked.
+    pub(crate) first_save: Option<std::path::PathBuf>,
+    /// Where such a song was saved, until the other device is told.
+    pub(crate) saved: Option<std::path::PathBuf>,
     /// Updates other devices asked of this one ([`update`]).
     pub(crate) serving: update::host::Serving,
     /// The update this device asked of a host, followed ([`update`]).
@@ -231,21 +240,70 @@ pub struct Remote {
     /// The song the host had open as it closed for its update, opened again once it is back,
     /// and since when.
     pub(crate) reopen: Option<(String, Instant)>,
-    /// The window asked remote control to start once its settings are read
-    /// ([`crate::studio::Studio::remote_start_tick`]): how it starts. Gone once that is decided.
-    start: Option<Starter>,
+    /// How the device opens here ([`crate::studio::Studio::remote_start_tick`]); `None` in a
+    /// script's window, which never opens it.
+    opener: Option<Opener>,
+    /// What was asked before the device was up, done once it is.
+    asked: Asked,
 }
 
-/// How remote control starts once the settings turn it on: the window's on the network with
-/// this person's folder for its keys; a test's on this machine, in a folder of its own.
-pub(crate) type Starter = Box<dyn FnOnce(xirius_remote::Settings) -> Result<net::Net, String>>;
+/// Where the device keeps its files, and how it starts: the window's on the network with this
+/// person's folder; a test's on this machine, in a folder of its own.
+pub(crate) struct Starter {
+    /// The folder, not made yet; `Err` where there is no place for it.
+    pub(crate) store: Result<xirius_remote::Store, String>,
+    pub(crate) net: StartNet,
+}
+
+/// Starts the device with the settings, keeping its files in the store.
+pub(crate) type StartNet =
+    Box<dyn Fn(xirius_remote::Settings, xirius_remote::Store) -> Result<net::Net, String>>;
+
+/// How the device opens, and how far deciding it as the window opened has come.
+struct Opener {
+    starter: Starter,
+    at_start: AtStart,
+    /// Registered devices could connect when Xirius last closed: what the switch shows until
+    /// the device is up.
+    kept_accepting: bool,
+    /// The window drives remote control already.
+    driven: bool,
+}
+
+/// Whether the device opens as Xirius starts.
+enum AtStart {
+    /// The settings (their relay) are being read.
+    Settings,
+    /// The folder is being read, in the background.
+    Folder(xirius_session::background::Job<xirius_remote::Kept>),
+    /// Decided: it opens from now on when it is asked for.
+    Decided,
+}
+
+/// What the person asked of the device before it was up.
+#[derive(Default)]
+struct Asked {
+    /// 「ほかの PC からの操作を許可」 as it was pressed last.
+    accepting: Option<bool>,
+    /// 「作成」 of a pairing code.
+    code: bool,
+    /// The code to redeem.
+    pair: Option<xirius_remote::PairCode>,
+}
+
+impl Asked {
+    /// Whether the device opens for it. Turning devices away needs none: they cannot connect.
+    fn opens(&self) -> bool {
+        self.accepting == Some(true) || self.pair.is_some()
+    }
+}
 
 /// What one [`crate::studio::Studio::remote_start_tick`] did.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct StartTick {
-    /// The settings read came in: the screen shows them.
+    /// The settings read came in, or the device opens: the screen shows it.
     pub(crate) changed: bool,
-    /// Remote control started: the window drives it from now on.
+    /// The device opens for the first time: the window drives it from now on.
     pub(crate) started: bool,
 }
 
@@ -280,28 +338,43 @@ impl Remote {
             .ok_or(RemoteError::Off)
     }
 
-    /// Whether remote control is on and running on this device.
+    /// Whether the device is up on this PC.
     pub fn available(&self) -> bool {
         self.device().is_ok()
     }
 
-    /// Why remote control is on but could not start (another Xirius holds its folder, no
-    /// network).
+    /// Whether the device is not up but comes up when it is asked for something, or is on its
+    /// way: what is asked meanwhile waits for it ([`Asked`]).
+    fn comes_up(&self) -> bool {
+        self.device().is_err() && (self.opener.is_some() || self.net.is_some())
+    }
+
+    /// Why the device could not start (another Xirius holds its folder, no network).
     pub fn failure(&self) -> Option<&str> {
         self.failed.as_deref()
     }
 
     // ---- This device as a host ----
 
-    /// Whether registered devices may connect.
+    /// Whether registered devices may connect, or will as the device comes up.
     pub fn accepting(&self) -> bool {
-        self.device().is_ok_and(|d| d.host().is_accepting())
+        match self.device() {
+            Ok(d) => d.host().is_accepting(),
+            Err(_) => self.asked.accepting.unwrap_or_else(|| {
+                self.net.is_some() && self.opener.as_ref().is_some_and(|o| o.kept_accepting)
+            }),
+        }
     }
 
     /// Lets registered devices connect, or turns them away (closing the one connected). It is
     /// kept for the next start, saved on the link's threads; [`Remote::take_saved`] says if it
-    /// could not be.
+    /// could not be. Turning it on opens the device the first time.
     pub fn set_accepting(&mut self, on: bool) -> Result<(), RemoteError> {
+        if self.comes_up() {
+            self.asked.accepting = Some(on);
+            self.asked.code &= on;
+            return Ok(());
+        }
         self.within(|d| d.host().set_accepting(on))?;
         if let Some(net) = &self.net {
             net.save(net::List::Accepting, |d| d.host().save_accepting());
@@ -321,8 +394,13 @@ impl Remote {
         Ok(net.within(|| f(device)))
     }
 
-    /// Opens a new pairing code, replacing the one open.
+    /// Opens a new pairing code, replacing the one open. The device still coming up, it opens
+    /// as soon as it is.
     pub fn open_code(&mut self) -> Result<(), RemoteError> {
+        if self.comes_up() && self.accepting() {
+            self.asked.code = true;
+            return Ok(());
+        }
         let code = self
             .within(|d| d.host().open_pairing())?
             .map_err(RemoteError::Link)?;
@@ -435,20 +513,33 @@ impl Remote {
         Ok(())
     }
 
-    /// Starts redeeming a pasted pairing code. A code that cannot be read is refused at once;
-    /// otherwise the outcome comes from [`Remote::take_paired`].
+    /// Starts redeeming a pasted pairing code, opening the device the first time. A code that
+    /// cannot be read is refused at once, with nothing opened; otherwise the outcome comes from
+    /// [`Remote::take_paired`].
     pub fn pair(&mut self, text: &str) -> Result<(), RemoteError> {
-        self.device()?;
         let code = xirius_remote::PairCode::parse(text).map_err(RemoteError::Code)?;
+        if self.comes_up() {
+            self.asked.pair = Some(code);
+            return Ok(());
+        }
+        self.device()?;
         if let Some(net) = &mut self.net {
             net.pair(code);
         }
         Ok(())
     }
 
-    /// Whether a code is being redeemed.
+    /// Whether a code is being redeemed, or waits for the device to come up.
     pub fn pairing(&self) -> bool {
-        self.net.as_ref().is_some_and(|n| n.pairing.is_some())
+        self.asked.pair.is_some() || self.net.as_ref().is_some_and(|n| n.pairing.is_some())
+    }
+
+    /// The device could not come up: what was asked of it is dropped, and the screens go back
+    /// to how they were with the reason said ([`Remote::failure`]).
+    fn could_not_start(&mut self, why: String) {
+        self.failed = Some(why);
+        self.net = None;
+        self.asked = Asked::default();
     }
 
     /// The outcome of the code redeemed last, once.
@@ -517,6 +608,11 @@ impl Remote {
         Ok(())
     }
 
+    /// The whole songs that came from a host so far.
+    pub fn songs_came(&self) -> u64 {
+        self.wholes
+    }
+
     /// How far opening a song has come, while it opens.
     pub fn opening(&self) -> Option<Opening> {
         self.near.as_ref().and_then(|n| n.opening)
@@ -582,6 +678,8 @@ impl crate::studio::Studio {
             }
         }
         self.remote.net = None;
+        self.remote.opener = None;
+        self.remote.asked = Asked::default();
     }
 
     /// The person at this PC closes the window while another PC operates it (UI-391): the
@@ -623,69 +721,142 @@ impl crate::studio::Studio {
         true
     }
 
-    /// The window opens: remote control starts once its settings are read, when they turn it
-    /// on (`remote.preview`, written by hand). See [`Studio::remote_start_tick`].
+    /// The window opens: the device opens where this PC uses it, once the settings and its
+    /// folder are read, and otherwise when it is asked for. See [`Studio::remote_start_tick`].
     pub(crate) fn start_remote_once_read(&mut self) {
-        self.start_remote_once_read_with(Box::new(|settings| {
-            let dir = xirius_remote::store::default_dir().map_err(|e| e.to_string())?;
-            net::Net::start(settings, xirius_remote::Store::new(dir), device_name())
-                .map_err(|e| e.to_string())
-        }));
+        self.remote_view.login_system = true;
+        self.start_remote_once_read_with(Starter {
+            store: xirius_remote::store::default_dir()
+                .map(xirius_remote::Store::new)
+                .map_err(|e| e.to_string()),
+            net: Box::new(|settings, store| {
+                net::Net::start(settings, store, device_name()).map_err(|e| e.to_string())
+            }),
+        });
     }
 
     /// As [`Studio::start_remote_once_read`], started by `starter`.
     pub(crate) fn start_remote_once_read_with(&mut self, starter: Starter) {
-        self.remote.start = Some(starter);
+        self.remote.opener = Some(Opener {
+            starter,
+            at_start: AtStart::Settings,
+            kept_accepting: false,
+            driven: false,
+        });
     }
 
-    /// Every poll of the window until it is decided: the settings' first read is taken, and
-    /// once it is in, remote control starts when it turns it on. Decided once, as the window
-    /// opened: a change after that waits for the next start. Off (and a missing or broken
-    /// file is off), nothing is made and nothing is left (no key, no socket, no timer). The
-    /// window's thread never waits for the read: it is taken when it has come.
+    /// Every poll of the window: opens the device when this PC uses it. As the window opened,
+    /// that is once the settings' first read is in and the folder, read in the background, says
+    /// other PCs may operate this one or a host is registered; after that, once the person
+    /// turns 「ほかの PC からの操作を許可」 on or adds a PC (tried again each time it could not).
+    /// Otherwise nothing is made and nothing is said: no key, no folder, no socket, no timer.
+    /// The window's thread never waits for the reads: they are taken when they have come.
     pub(crate) fn remote_start_tick(&mut self) -> StartTick {
-        if self.remote.start.is_none() {
-            return StartTick::default();
-        }
-        let changed = self.settings_reload();
-        let (read, on, relay) = {
-            let settings = self
-                .song
-                .settings()
-                // design-lint: allow(ui-blocking-io) ARC-063: the settings in memory; the read itself is on its own thread.
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            (
-                settings.first_read_in(),
-                settings.prefs.bool(xirius_remote::net::PREF_PREVIEW),
-                settings.prefs.text(xirius_remote::net::PREF_RELAY),
-            )
+        let mut tick = StartTick::default();
+        let Some(opener) = &self.remote.opener else {
+            return tick;
         };
-        if !read {
-            return StartTick {
-                changed,
-                started: false,
-            };
-        }
-        let Some(starter) = self.remote.start.take() else {
-            return StartTick::default();
+        let used = match &opener.at_start {
+            AtStart::Decided => false,
+            AtStart::Settings => {
+                tick.changed = self.settings_reload();
+                if self.remote_settings_read().is_none() {
+                    return tick;
+                }
+                self.remote_read_folder();
+                return tick;
+            }
+            AtStart::Folder(job) => {
+                let Some(kept) = job.poll() else {
+                    return tick;
+                };
+                // Not read at all, nobody is told: it opens when it is asked for.
+                let kept = kept.unwrap_or_default();
+                if let Some(opener) = &mut self.remote.opener {
+                    opener.at_start = AtStart::Decided;
+                    opener.kept_accepting = kept.accepting;
+                }
+                kept.used()
+            }
         };
-        if !on {
-            return StartTick {
-                changed,
-                started: false,
-            };
+        if self.remote.net.is_some() {
+            return tick;
         }
-        let started = xirius_remote::Settings::from_values(true, &relay)
+        if !used && !self.remote.asked.opens() {
+            // Turned on and off again before it opened: nothing is asked any more.
+            self.remote.asked = Asked::default();
+            return tick;
+        }
+        tick.changed = true;
+        tick.started = self.remote_open();
+        tick
+    }
+
+    /// The relay the settings name, once their first read is in.
+    fn remote_settings_read(&self) -> Option<String> {
+        let settings = self
+            .song
+            .settings()
+            // design-lint: allow(ui-blocking-io) ARC-063: the settings in memory; the read itself is on its own thread.
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        settings
+            .first_read_in()
+            .then(|| settings.prefs.text(xirius_remote::net::PREF_RELAY))
+    }
+
+    /// Reads, in the background, whether this PC used remote control when Xirius last closed.
+    fn remote_read_folder(&mut self) {
+        let Some(opener) = &mut self.remote.opener else {
+            return;
+        };
+        let store = opener.starter.store.clone();
+        opener.at_start = store
+            .and_then(|store| {
+                xirius_session::background::Job::spawn("remote-kept-read", move || Ok(store.kept()))
+            })
+            .map_or(AtStart::Decided, AtStart::Folder);
+    }
+
+    /// Opens the device, a failure before it forgotten. True when the window is to drive it
+    /// from now on (it does already once it opened).
+    fn remote_open(&mut self) -> bool {
+        self.remote.failed = None;
+        self.remote_view.failure_told = None;
+        let relay = self.remote_settings_read().unwrap_or_default();
+        let Some(opener) = &mut self.remote.opener else {
+            return false;
+        };
+        let started = xirius_remote::Settings::from_relay(&relay)
             .map_err(|e| e.to_string())
-            .and_then(starter);
+            .and_then(|settings| (opener.starter.net)(settings, opener.starter.store.clone()?));
         match started {
-            Ok(net) => self.remote.net = Some(Box::new(net)),
-            Err(e) => self.remote.failed = Some(e),
+            Ok(net) => {
+                self.remote.net = Some(Box::new(net));
+                !std::mem::replace(&mut opener.driven, true)
+            }
+            Err(e) => {
+                self.remote.could_not_start(e);
+                false
+            }
         }
-        StartTick {
-            changed: true,
-            started: true,
+    }
+
+    /// The device is up: does what was asked of it before.
+    fn remote_do_asked(&mut self) {
+        let asked = std::mem::take(&mut self.remote.asked);
+        let mut done = Ok(());
+        if let Some(on) = asked.accepting {
+            done = self.remote.set_accepting(on);
+        }
+        if asked.code {
+            done = done.and_then(|()| self.remote.open_code());
+        }
+        if let (Some(code), Some(net)) = (asked.pair, self.remote.net.as_mut()) {
+            net.pair(code);
+        }
+        if let Err(e) = done {
+            self.remote_settings_tell(e.to_string());
         }
     }
 
@@ -699,11 +870,13 @@ impl crate::studio::Studio {
         let came = match net.poll_start() {
             Ok(came) => came,
             Err(e) => {
-                self.remote.failed = Some(e.to_string());
-                self.remote.net = None;
+                self.remote.could_not_start(e.to_string());
                 return true;
             }
         };
+        if came {
+            self.remote_do_asked();
+        }
         self.poll_link_events(now);
         came
     }

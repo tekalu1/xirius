@@ -1,6 +1,6 @@
 //! 設定 › 一般 › ほかの PC (UI-391): whether other PCs may operate this one, the pairing code,
 //! the PCs allowed and 「PC の起動時に Xirius を起動」. Built with the settings' own parts, between
-//! 「AI」 and 「更新」, only while remote control is on ([`Studio::remote_shown`]).
+//! 「AI」 and 「更新」.
 
 use std::time::Instant;
 
@@ -110,12 +110,9 @@ pub struct Ask {
 }
 
 impl Section {
-    /// The section as remote control stands now; `None` while it is off.
-    pub fn of(s: &Studio, now: Instant) -> Option<Section> {
+    /// The section as remote control stands now.
+    pub fn of(s: &Studio, now: Instant) -> Section {
         let src = s.remote_src();
-        if !src.available() {
-            return None;
-        }
         let operator = src.operator();
         let peers = src
             .devices()
@@ -137,7 +134,7 @@ impl Section {
                 }
             })
             .collect();
-        Some(Section {
+        Section {
             accepting: src.accepting(),
             login: s.remote_login_state(),
             code: src.code(now).map(|(text, left)| {
@@ -149,7 +146,7 @@ impl Section {
             ended: s.remote_view.code_end,
             copied: s.remote_view.copied_until.is_some_and(|t| t > now),
             peers,
-        })
+        }
     }
 }
 
@@ -405,7 +402,7 @@ impl Studio {
     /// keeps its own). `None` where the system has no such list: no row.
     pub(crate) fn remote_login_state(&self) -> Option<bool> {
         let v = &self.remote_view;
-        if v.stage.is_some() {
+        if !v.login_system {
             return Some(v.login_stage);
         }
         if !super::login::supported() {
@@ -422,7 +419,7 @@ impl Studio {
     /// while it is being read or written, and when it changed.
     pub(crate) fn remote_login_tick(&mut self, now: Instant) -> bool {
         use super::login;
-        if self.remote_view.stage.is_some() || !login::supported() {
+        if !self.remote_view.login_system || !login::supported() {
             return false;
         }
         if !self.remote_view.repaired {
@@ -475,7 +472,7 @@ impl Studio {
                 self.remote_view.code_end = None;
             }
             Act::Login(on) => {
-                if self.remote_view.stage.is_some() {
+                if !self.remote_view.login_system {
                     self.remote_view.login_stage = on;
                 } else if !self
                     .remote_view
@@ -541,7 +538,7 @@ impl Studio {
         }
     }
 
-    pub(super) fn remote_settings_tell(&mut self, text: String) {
+    pub(crate) fn remote_settings_tell(&mut self, text: String) {
         if let Some(ui) = self.settings.as_mut() {
             ui.tell(text, None);
         }
