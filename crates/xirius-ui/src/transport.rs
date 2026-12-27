@@ -156,6 +156,9 @@ pub struct Transport {
     pub live_notes: Vec<LiveNote>,
     /// The metronome sounds while playing (REC-003).
     pub metronome: bool,
+    /// Somebody turned it on or off since Xirius started, here or from another PC: a PC linked
+    /// again to operate this one leaves it as it is (UI-391).
+    pub(crate) metronome_set: bool,
     /// The song's loop range repeats.
     pub looping: bool,
     /// Where play last started: stop goes back here.
@@ -260,6 +263,7 @@ impl Transport {
             pre_count: None,
             live_notes: Vec::new(),
             metronome: false,
+            metronome_set: false,
             looping: false,
             from: 0,
             parked: 0,
@@ -1022,6 +1026,7 @@ impl Transport {
     /// Turns the metronome on and off; a running player hears it at once.
     pub fn set_metronome(&mut self, p: &Project, on: bool) {
         self.metronome = on;
+        self.metronome_set = true;
         if let Some(far) = &mut self.far {
             far.press(xirius_remote::proto::Play::Metronome { on });
             return;

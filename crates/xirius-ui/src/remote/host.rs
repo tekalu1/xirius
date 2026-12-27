@@ -916,6 +916,7 @@ impl Studio {
             playing: self.transport.playing || op.held.is_some(),
             looping: self.transport.looping,
             metronome: self.transport.metronome,
+            metronome_set: self.transport.metronome_set,
             at: self.playhead,
             unavailable: self
                 .transport

@@ -984,7 +984,7 @@ impl crate::studio::Studio {
             link.dropped = old.dropped;
         }
         if self.song.shadow().is_some() {
-            link.asks.push(xirius_remote::proto::ToHost::Resend);
+            link.again();
         }
         self.remote.near = Some(link);
     }

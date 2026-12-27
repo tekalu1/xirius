@@ -170,6 +170,39 @@ pub(crate) struct NearLink {
     /// [`proto::SILENT_AFTER`] while the link is up: it does not answer, and no edit is taken
     /// until it does. What waits for its answer stays, and is answered or goes again.
     pub(crate) silent_since: Option<Instant>,
+    /// The metronome goes on as this side had it, on a link made again: see
+    /// [`Metronome::told`].
+    metronome: Metronome,
+}
+
+/// The metronome over a link made again. Xirius on the host does not keep it, and starts with
+/// it off: it is put back as this side had it, unless somebody turned it on or off there since
+/// (a person at the host may have, while the link was down), and then it is the host's.
+#[derive(Clone, Copy, PartialEq)]
+enum Metronome {
+    /// As the host says it.
+    Host,
+    /// As this side had it when the link was lost, until the host says somebody set it.
+    Kept {
+        /// The host was told.
+        sent: bool,
+    },
+}
+
+impl Metronome {
+    /// The host said how its metronome is, and this side shows it `on`: (how it is shown now,
+    /// whether the host is to be told so).
+    fn told(&mut self, playing: &proto::Playing, on: bool) -> (bool, bool) {
+        let Metronome::Kept { sent } = self else {
+            return (playing.metronome, false);
+        };
+        if playing.metronome_set {
+            *self = Metronome::Host;
+            return (playing.metronome, false);
+        }
+        let ask = playing.metronome != on && !std::mem::replace(sent, true);
+        (on, ask)
+    }
 }
 
 impl NearLink {
@@ -191,7 +224,14 @@ impl NearLink {
             said_at: None,
             heard_at: None,
             silent_since: None,
+            metronome: Metronome::Host,
         }
+    }
+
+    /// A link made again, the host's song still shown here.
+    pub(crate) fn again(&mut self) {
+        self.asks.push(ToHost::Resend);
+        self.metronome = Metronome::Kept { sent: false };
     }
 
     /// Part of a bulk item arrived: `got` of the `of` bytes sent. Of the whole song being
@@ -441,10 +481,15 @@ impl Studio {
                 self.after_edit();
             }
             ToNear::Playing(playing) => {
+                let (metronome, ask) = link.metronome.told(&playing, self.transport.metronome);
                 self.transport.playing = playing.playing;
                 self.transport.looping = playing.looping;
-                self.transport.metronome = playing.metronome;
+                self.transport.metronome = metronome;
+                self.transport.metronome_set |= playing.metronome_set;
                 if let Some(far) = &mut self.transport.far {
+                    if ask {
+                        far.press(proto::Play::Metronome { on: metronome });
+                    }
                     far.tell(playing);
                 }
             }
