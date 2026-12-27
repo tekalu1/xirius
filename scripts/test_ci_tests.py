@@ -103,6 +103,7 @@ class CoverageTests(unittest.TestCase):
         aggregate = workflow.split("  check:\n", 1)[1].split("  deny:", 1)[0]
         self.assertIn("needs: [build, side, test]", aggregate)
         self.assertIn("if: always()", aggregate)
+        self.assertIn("runs-on: ubuntu-latest", aggregate)
         self.assertIn('assert os.environ["BUILD_RESULT"] == "success"', aggregate)
         self.assertIn('assert os.environ["SIDE_RESULT"] == "success"', aggregate)
         self.assertIn('assert os.environ["TEST_RESULT"] == "success"', aggregate)
