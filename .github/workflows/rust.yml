@@ -171,11 +171,14 @@ jobs:
           path: target/nextest/ci/junit.xml
           if-no-files-found: error
 
+  # Aggregates artifacts and job results with Python only, so Ubuntu runs both OS matrices
+  # without waiting for a macOS runner; the job names stay `check (${{ matrix.os }})` for
+  # release_ci_gate.py and branch rules.
   check:
     name: check (${{ matrix.os }})
     needs: [build, side, test]
     if: always()
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
