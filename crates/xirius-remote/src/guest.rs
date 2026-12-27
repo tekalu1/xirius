@@ -586,13 +586,9 @@ async fn run(
 ) {
     let first = inner.options.retry_first;
     let mut delay = first;
+    // The attempts that failed since the link was up, or was asked for.
     let mut attempt: u32 = 0;
     let end = loop {
-        state.send_replace(if attempt == 0 {
-            LinkState::Connecting
-        } else {
-            LinkState::Reconnecting { attempt }
-        });
         // One attempt has a bound, Hello and its answer included: a host that is back is
         // reached by the next one, not after a long wait on one made while it was gone.
         let outcome = tokio::select! {
@@ -650,9 +646,8 @@ async fn run(
             Attempt::Failed if inner.endpoint.is_closed() => {
                 break LinkState::Offline(OfflineReason::Stopped);
             }
-            Attempt::Failed => {}
+            Attempt::Failed => attempt += 1,
         }
-        attempt += 1;
         state.send_replace(LinkState::Reconnecting { attempt });
         retry.send_replace(Some(std::time::Instant::now() + delay));
         tokio::select! {

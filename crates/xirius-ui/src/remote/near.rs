@@ -89,6 +89,8 @@ pub(crate) struct Shadow {
     /// Edits made here and not sent again: the host's song came whole as another song (opened
     /// there, or opened again as Xirius started again), which may or may not have them.
     reopened: usize,
+    /// A save asked from here was done on the host.
+    saved: bool,
     /// The link is down: edits are refused and the song stays as it is.
     offline: bool,
     /// The host does not answer for now: new edits are refused, and what waits stays.
@@ -119,6 +121,7 @@ impl Shadow {
             outbox: Vec::new(),
             dropped: 0,
             reopened: 0,
+            saved: false,
             offline: true,
             silent: false,
             active_at: now,
@@ -168,6 +171,11 @@ impl Shadow {
     /// another song.
     pub(crate) fn take_reopened(&mut self) -> usize {
         std::mem::take(&mut self.reopened)
+    }
+
+    /// Whether a save asked from here was done on the host since the last call.
+    pub(crate) fn take_saved(&mut self) -> bool {
+        std::mem::take(&mut self.saved)
     }
 
     pub(crate) fn take_outbox(&mut self) -> Vec<ToHost> {
@@ -362,6 +370,9 @@ impl Shadow {
             self.outbox.clear();
         }
         if let Some(ran) = ran.filter(|r| r.copy == self.copy) {
+            // A save whose answer was cut: done, if the host says the song is saved.
+            let took = |p: &Pending| p.kind == Kind::Save && p.seq <= ran.seq;
+            self.saved |= self.head.mark == SaveState::Saved && self.pending.iter().any(took);
             self.pending.retain(|p| p.seq > ran.seq);
         }
         let rebased = self.rebase(session);
@@ -398,13 +409,17 @@ impl Shadow {
         self.touch(now);
         match message {
             ToNear::Done {
-                seq, delta, head, ..
+                seq,
+                result,
+                delta,
+                head,
             } => {
                 if self.pending.front().map(|p| p.seq) != Some(seq) {
                     // Not one of ours on the way (dropped when the host changed first).
                     return Ok(());
                 }
-                self.pending.pop_front();
+                let done = self.pending.pop_front();
+                self.saved |= result.is_ok() && done.is_some_and(|p| p.kind == Kind::Save);
                 self.base = Arc::new(self.apply(&delta)?);
                 self.head = head;
                 if self.pending.is_empty() {

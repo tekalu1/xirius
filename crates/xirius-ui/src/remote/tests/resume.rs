@@ -386,6 +386,89 @@ fn an_edit_whose_answer_was_cut_is_not_sent_again_to_a_host_started_again() {
     );
 }
 
+/// A press on the metronome in the top bar of `s`'s window.
+fn press_metronome(s: &mut Studio) {
+    use crate::{studio::Hit, topbar::BarButton};
+    let g = s.geometry(1440.0, 860.0);
+    let (x, y) = s.center_of(&g, Hit::Bar(BarButton::Metronome)).unwrap();
+    s.screen_press(&g, x, y, 1, Default::default(), None);
+}
+
+/// The metronome as the host has it and as the near side's top bar shows it.
+fn metronomes(p: &Pair) -> (bool, bool) {
+    (p.host.transport.metronome, p.near.bar_view().metronome)
+}
+
+/// The metronome turned on or off here goes on as it was when the link is back, though Xirius
+/// on the host started again meanwhile and starts with it off: it is never shown off here on
+/// the way. What a person turned it to on the host stands, whether Xirius started again there
+/// or not.
+#[test]
+fn the_metronome_goes_on_as_it_was_unless_a_person_changed_it_on_the_host() {
+    // (presses here before the cut, started again, presses there meanwhile, then on or off)
+    for (here, again, there, on) in [
+        (1, true, 0, true),
+        (2, true, 0, false),
+        (1, true, 1, true),
+        (1, true, 2, false),
+        (2, true, 1, true),
+        (1, false, 0, true),
+        (1, false, 1, false),
+        (2, false, 1, true),
+    ] {
+        let case = format!("{here} {again} {there}");
+        let folder = tempfile::tempdir().unwrap();
+        let (mut p, way) = cuttable_saved(folder.path());
+        for n in 0..here {
+            press_metronome(&mut p.near);
+            p.until(|p| p.host.transport.metronome == (n % 2 == 0));
+        }
+        // What the host says of it is here.
+        for _ in 0..40 {
+            p.step();
+        }
+        cut(&mut p, &way);
+        if again {
+            let kept = folder.path().join("Kept");
+            p.host.song.save_as(&kept).unwrap();
+            let mut started = Studio::sample();
+            started.song.open(&kept).unwrap();
+            started.song_replaced(Ok(None));
+            p.host = started;
+        }
+        for _ in 0..there {
+            press_metronome(&mut p.host);
+        }
+        relink(&mut p);
+        for _ in 0..200 {
+            p.step();
+            let shown = metronomes(&p).1;
+            assert!(shown == (here == 1) || shown == on, "{case}: on the way");
+            assert!(there > 0 || shown == on, "{case}: never otherwise");
+        }
+        assert!(resumed(&p), "{case}");
+        assert_eq!(metronomes(&p), (on, on), "{case}");
+        // The button here does what it says from then on.
+        press_metronome(&mut p.near);
+        p.until(|p| metronomes(p) == (!on, !on));
+    }
+}
+
+/// A host linked for the first time is shown as it is there: this PC's own metronome does not
+/// go to it.
+#[test]
+fn this_pc_s_own_metronome_does_not_go_to_a_host() {
+    let mut p = Pair::link(wire::pair(ROUND_TRIP / 2));
+    press_metronome(&mut p.near);
+    assert!(p.near.transport.metronome);
+    p.near.remote.ask(ToHost::Resend).unwrap();
+    p.until(|p| resumed(p));
+    for _ in 0..60 {
+        p.step();
+    }
+    assert_eq!(metronomes(&p), (false, false));
+}
+
 /// Edits made here while another song asked for opens on the host, the link up: they were
 /// made on the song that goes, and none of them lands on the one that opens.
 #[test]

@@ -363,6 +363,81 @@ pub fn parse_releases(text: &str) -> Option<Vec<Release>> {
     )
 }
 
+/// A line of a release's page without the marks of bold (`**`) and of code (backticks), which
+/// the app would show as they are: what is between them stays. A mark that nothing closes is
+/// no mark, and everything else (a link too) is as it is written.
+fn unmarked(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut rest = line;
+    while let Some(c) = rest.chars().next() {
+        let taken = if let Some((code, after)) = code_span(rest) {
+            out.push_str(code);
+            after
+        } else if let Some((bold, after)) = bold_span(rest) {
+            out.push_str(&unmarked(bold));
+            after
+        } else {
+            // A run of backticks that closes nothing is passed whole.
+            let n = backticks(rest).max(c.len_utf8());
+            out.push_str(&rest[..n]);
+            &rest[n..]
+        };
+        rest = taken;
+    }
+    out
+}
+
+fn backticks(text: &str) -> usize {
+    text.len() - text.trim_start_matches('`').len()
+}
+
+/// The code `text` starts with, as the page shows it, and what follows it.
+fn code_span(text: &str) -> Option<(&str, &str)> {
+    let n = backticks(text);
+    if n == 0 {
+        return None;
+    }
+    let inside = &text[n..];
+    let mut at = 0;
+    while let Some(next) = inside[at..].find('`') {
+        let end = at + next;
+        let run = backticks(&inside[end..]);
+        if run == n {
+            let code = &inside[..end];
+            // One space each side only keeps a backtick apart from the marks.
+            let apart = code.strip_prefix(' ').and_then(|c| c.strip_suffix(' '));
+            let code = apart.filter(|c| !c.trim().is_empty()).unwrap_or(code);
+            return Some((code, &inside[end + run..]));
+        }
+        at = end + run;
+    }
+    None
+}
+
+/// The bold words `text` starts with, and what follows them. A `**` beside a space opens or
+/// closes nothing, as on the page, nor does one in code.
+fn bold_span(text: &str) -> Option<(&str, &str)> {
+    let inside = text.strip_prefix("**")?;
+    if inside.starts_with(char::is_whitespace) {
+        return None;
+    }
+    let mut rest = inside;
+    while let Some(c) = rest.chars().next() {
+        let end = inside.len() - rest.len();
+        if let Some(after) = rest.strip_prefix("**")
+            && end > 0
+            && !inside[..end].ends_with(char::is_whitespace)
+        {
+            return Some((&inside[..end], after));
+        }
+        rest = match code_span(rest) {
+            Some((_, after)) => after,
+            None => &rest[backticks(rest).max(c.len_utf8())..],
+        };
+    }
+    None
+}
+
 fn release_of(v: &Value) -> Option<Release> {
     let tag = v["tag_name"].as_str()?.trim();
     let version = tag.strip_prefix(['v', 'V']).unwrap_or(tag).to_string();
@@ -375,7 +450,7 @@ fn release_of(v: &Value) -> Option<Release> {
             let l = l.trim();
             l.strip_prefix("- ")
                 .or_else(|| l.strip_prefix("* "))
-                .map(|n| n.trim().to_string())
+                .map(|n| unmarked(n.trim()))
         })
         .filter(|n| !n.is_empty())
         .take(NOTES_MAX)
@@ -1959,6 +2034,46 @@ mod tests {
         );
         assert!(parse("not json").is_none());
         assert!(parse(r#"{"tag_name": "nightly"}"#).is_none());
+    }
+
+    /// The page's `**` and backticks are not shown: only what is between them. What is no mark
+    /// there is kept, and so is how a link is written.
+    #[test]
+    fn a_bullet_is_said_without_the_marks_of_the_page() {
+        let cases = [
+            (
+                "**ほかの PC** in Settings and **ほかの PC を追加…** are there.",
+                "ほかの PC in Settings and ほかの PC を追加… are there.",
+            ),
+            (
+                "Save with `project.save` or **新規**.",
+                "Save with project.save or 新規.",
+            ),
+            (
+                "**`mix.listen` を追加**しました",
+                "mix.listen を追加しました",
+            ),
+            ("`` a`b `` と `**x**`", "a`b と **x**"),
+            (
+                "**[ページ](https://example.test/a)** を見る",
+                "[ページ](https://example.test/a) を見る",
+            ),
+            // Not marks: nothing closes them, or a space is inside.
+            ("2 ** 3 と 4 ** 5", "2 ** 3 と 4 ** 5"),
+            ("**閉じない と `これも", "**閉じない と `これも"),
+            ("5 * 3、a_b_c", "5 * 3、a_b_c"),
+            ("****", "****"),
+        ];
+        for (page, said) in cases {
+            let answer = serde_json::json!({
+                "tag_name": "v1.0.1",
+                "body": format!("## **直した**
+
+- {page}
+"),
+            });
+            assert_eq!(parse(&answer.to_string()).unwrap().notes, [said], "{page}");
+        }
     }
 
     #[test]

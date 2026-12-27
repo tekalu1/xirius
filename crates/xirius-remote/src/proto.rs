@@ -170,6 +170,9 @@ pub struct Playing {
     pub playing: bool,
     pub looping: bool,
     pub metronome: bool,
+    /// Somebody turned the metronome on or off since Xirius started there. `false`: it is only
+    /// as Xirius starts with it, and a device linked again puts it as it was.
+    pub metronome_set: bool,
     /// Where it plays, when no sound says so: told when it changes and every half second.
     pub at: Tick,
     /// The tracks that make no sound, and why.

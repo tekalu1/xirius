@@ -705,6 +705,40 @@ fn a_link_refused_at_once_is_said() {
     );
 }
 
+/// On the start screen, a link lost by itself is 「つなぎ中」 while it is asked for again, and why
+/// once that attempt failed; the attempts after it change nothing until the link is back. The
+/// mark on the switch follows, and the buttons are pressed where they are drawn.
+#[test]
+fn a_link_lost_on_the_start_screen_says_why_once_an_attempt_failed() {
+    use super::home::{Part, Shown, pc_icon};
+    let (_folder, mut s, g) = start(true);
+    let id = stage::sample_id(0);
+    let part = |s: &Studio, p| s.home_rect(&g, crate::home::Spot::Remote(p));
+    let r = part(&s, Part::Pc(Some(id))).unwrap();
+    s.screen_press(&g, r.x + 8.0, r.y + 8.0, 1, Default::default(), None);
+    stage(&mut s).linked(id, LinkState::Ready);
+    let _ = s.remote_tick();
+    let _ = s.home_tick();
+    assert_eq!(Shown::of(&s).dead(), None);
+    let mut icons = Vec::new();
+    for attempt in 0..4 {
+        stage(&mut s).linked(id, LinkState::Reconnecting { attempt });
+        let _ = s.remote_tick();
+        let _ = s.home_tick();
+        icons.push(pc_icon(Shown::of(&s).dead()));
+        assert_eq!(part(&s, Part::Retry).is_some(), attempt > 0, "{attempt}");
+        assert_eq!(part(&s, Part::Drop).is_some(), attempt > 0, "{attempt}");
+        let home = s.home.as_ref().unwrap();
+        assert_eq!(home.placeholder(), attempt == 0, "{attempt}");
+    }
+    assert_eq!(icons, ["spinner", "unlink", "unlink", "unlink"]);
+    let r = part(&s, Part::Retry).unwrap();
+    s.screen_press(&g, r.x + 8.0, r.y + 8.0, 1, Default::default(), None);
+    let _ = s.home_tick();
+    assert_eq!(Shown::of(&s).dead(), Some(super::Phase::Connecting));
+    assert!(s.home.as_ref().unwrap().placeholder());
+}
+
 /// A link lost: nothing for a second, then 「つなぎ直しています」, then the choice; another PC
 /// taking the song asks too. The mark takes no press while the link is cut.
 #[test]

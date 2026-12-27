@@ -210,9 +210,15 @@ fn a_host_gone_quiet_is_found_lost_after_the_idle_timeout_and_reached_again_once
         lost <= options.idle_timeout + options.keep_alive + Duration::from_secs(3),
         "lost about ten seconds after: {lost:?}"
     );
-    assert!(matches!(two.link.state(), LinkState::Reconnecting { .. }));
+    // Lost, and no attempt has failed yet; then they do.
+    assert_eq!(two.link.state(), LinkState::Reconnecting { attempt: 0 });
     // Tried for a while: the wait between attempts has grown as far as it goes.
     std::thread::sleep(Duration::from_secs(8));
+    let failed = two.link.state();
+    assert!(
+        matches!(failed, LinkState::Reconnecting { attempt } if attempt > 0),
+        "{failed:?}"
+    );
     drop(held);
     let back = two.within(
         options.attempt_timeout + options.retry_max + Duration::from_secs(2),

@@ -27,6 +27,7 @@ const CTRL_SHIFT: Mods = Mods {
 };
 const NOT_OPENED: &str = "ほかの PC の曲を操作している間は、この PC の曲は開けません";
 const NOT_SAVED: &str = "ほかの PC の曲を操作している間は、この PC には保存できません";
+const NOT_RECORDED: &str = "ほかの PC の曲を操作している間は、録音はできません";
 
 /// Both PCs, the near side's window at its start screen with the host chosen on it.
 struct Two {
@@ -685,6 +686,124 @@ fn the_song_stays_covered_from_the_press_until_the_host_s_song_has_come() {
             assert!(said.done && said.text.ends_with("につながりました"));
         }
     }
+}
+
+/// A PC that is off is chosen on the start screen: 「つなぎ中」 for one attempt, then why it is not
+/// there, with 「もう一度」 and 「一覧から外す」, and no turning back and forth while it is tried
+/// again. 「もう一度」 tries at once, 「つなぎ中」 meanwhile. The PC started, its songs are listed
+/// without a press. Linked before, or never since Xirius started, it is the same.
+#[test]
+fn a_pc_that_is_off_says_so_and_is_listed_once_it_is_on() {
+    use crate::remote::view::Phase;
+    for linked_before in [false, true] {
+        let folder = tempfile::tempdir().unwrap();
+        let mut t = Two::new(folder.path(), host_with_a_small_song(folder.path()));
+        t.choose_listed();
+        let other = Part::Pc(Some(t.id));
+        if !linked_before {
+            t.home_part(Part::Pc(None));
+            t.until("let go", |h, _| h.remote.host.is_none());
+        }
+        t.host.remote_window_closed();
+        if linked_before {
+            t.until("closed there", |_, n| dead(n) == Some(Phase::Unreachable));
+        } else {
+            super::until_closed();
+            t.home_part(other);
+            t.tried_once("chosen");
+        }
+        // It says so and goes on saying so, tried again meanwhile.
+        let end = Instant::now() + Duration::from_secs(8);
+        while Instant::now() < end {
+            t.frame();
+            assert_eq!(dead(&t.near), Some(Phase::Unreachable), "it stays");
+        }
+        t.home_part(Part::Retry);
+        t.tried_once("「もう一度」");
+        super::start_again(&mut t.host, &mut t.near, folder.path(), "host");
+        t.choose_listed();
+        assert_eq!(dead(&t.near), None, "listed without a press");
+    }
+}
+
+/// Why the chosen PC's songs are not on the start screen.
+fn dead(s: &Studio) -> Option<crate::remote::view::Phase> {
+    crate::remote::view::home::Shown::of(s).dead()
+}
+
+impl Two {
+    /// A press on a part of the start screen that remote control adds.
+    fn home_part(&mut self, part: Part) {
+        let r = self.near.home_rect(&self.g, Home::Remote(part));
+        self.press_at(r.unwrap_or_else(|| panic!("{part:?}")));
+    }
+
+    /// From a press that asks for the link: 「つなぎ中」 until one attempt has failed, then why.
+    fn tried_once(&mut self, what: &str) {
+        use crate::remote::view::Phase;
+        let buttons = [Part::Retry, Part::Drop];
+        let shown = |t: &Two| buttons.map(|b| t.near.home_rect(&t.g, Home::Remote(b)).is_some());
+        let off = |t: &Two| {
+            t.near
+                .home_layout(&t.g)
+                .unwrap()
+                .off(Button::New)
+                .map(str::to_string)
+        };
+        let from = Instant::now();
+        self.frame();
+        assert_eq!(dead(&self.near), Some(Phase::Connecting), "{what}");
+        assert_eq!(shown(self), [false; 2], "{what}");
+        assert!(off(self).unwrap().ends_with("につないでいます"), "{what}");
+        self.until("said", |_, n| dead(n) != Some(Phase::Connecting));
+        let took = from.elapsed();
+        assert_eq!(dead(&self.near), Some(Phase::Unreachable), "{what}");
+        assert_eq!(shown(self), [true; 2], "{what}");
+        assert!(off(self).unwrap().ends_with("につながりません"), "{what}");
+        // One attempt, and the looks after it.
+        let bound = xirius_remote::Options::default().attempt_timeout + Duration::from_secs(3);
+        assert!(took < bound, "{what}: {took:?}");
+    }
+}
+
+/// 「別名で保存…」 refused, then the song saved with Ctrl+S: once the save is done, nothing is left
+/// that says it could not be saved. What was said of something else stays, and so does a
+/// refusal said after the save was asked for.
+#[test]
+fn a_save_that_is_done_takes_away_what_was_said_of_a_save_refused_before() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut t = Two::on_a_new_song(folder.path());
+    // The first save says where it went, in the place of anything said before.
+    t.key("s", CTRL);
+    t.until("saved", |h, n| h.song.dir().is_some() && n.toast.is_some());
+    let said = |t: &Two| t.near.toast.as_ref().map(|t| t.text.clone());
+    let cases = [
+        ("s", CTRL_SHIFT, NOT_SAVED, None),
+        ("o", CTRL, NOT_OPENED, Some(NOT_OPENED)),
+        ("r", Mods::NONE, NOT_RECORDED, Some(NOT_RECORDED)),
+    ];
+    for (key, mods, why, left) in cases {
+        t.near.toast = None;
+        t.add_track();
+        t.key(key, mods);
+        assert_eq!(said(&t).as_deref(), Some(why));
+        t.key("s", CTRL);
+        assert_eq!(said(&t).as_deref(), Some(why), "not before it is saved");
+        t.until("saved again", all_saved);
+        assert_eq!(said(&t).as_deref(), left, "{why}");
+    }
+    // Refused while the save is on its way: that is still to be read.
+    t.near.toast = None;
+    t.add_track();
+    t.key("s", CTRL);
+    t.song_menu(&Action::SaveAs);
+    t.until("saved again", all_saved);
+    assert_eq!(said(&t).as_deref(), Some(NOT_SAVED));
+}
+
+/// The host's song is saved, and the near side has heard so.
+fn all_saved(h: &mut Studio, n: &mut Studio) -> bool {
+    !h.song.unsaved() && !h.busy() && n.song.shadow().unwrap().waiting() == 0
 }
 
 /// The documents are said as the system calls them, any other folder by its last name.

@@ -9,7 +9,9 @@ pub enum LinkState {
     Connecting,
     /// Connected; a session was handed over.
     Ready,
-    /// The link was lost or not made; trying again, waiting longer each time (1 to 30 s).
+    /// The link was lost or not made; trying again, waiting longer each time (1 to 3 s).
+    /// `attempt`: how many attempts have failed since the link was up, or was asked for (0:
+    /// lost, and the first attempt after it is not over).
     Reconnecting { attempt: u32 },
     /// Not trying.
     Offline(OfflineReason),
