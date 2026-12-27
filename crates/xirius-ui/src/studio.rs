@@ -1824,7 +1824,7 @@ impl Studio {
                             self.error = Some(e);
                         }
                     }
-                    BrowserEffect::AddPlace => self.file_request = Some(FileRequest::Place),
+                    BrowserEffect::AddPlace => self.ask_file(FileRequest::Place),
                     BrowserEffect::PoolMenu => {
                         if let Some(r) = l.more {
                             self.open_pool_menu(r);
@@ -2194,14 +2194,14 @@ impl Studio {
             return true;
         }
         if ctrl && !shift && key == "n" {
-            self.start_leaving(crate::saving::Leave::New);
+            self.ask_new_song();
             return true;
         }
         if ctrl && matches!(key, "o" | "s") {
             if key == "o" {
-                self.file_request = Some(FileRequest::Open);
-            } else if shift || self.song.dir().is_none() {
-                self.file_request = Some(FileRequest::SaveAs);
+                self.ask_file(FileRequest::Open);
+            } else if shift {
+                self.ask_file(FileRequest::SaveAs);
             } else {
                 return self.start_save();
             }
@@ -2733,27 +2733,27 @@ impl Studio {
             }
             Action::FromFile => {
                 self.popup = None;
-                self.file_request = Some(FileRequest::Audio);
+                self.ask_file(FileRequest::Audio);
             }
             Action::View(view) => {
                 self.browser.set_view(view);
                 self.popup = None;
             }
             Action::OpenSong => {
-                self.file_request = Some(FileRequest::Open);
+                self.ask_file(FileRequest::Open);
                 self.popup = None;
             }
             Action::OpenDawproject => {
-                self.file_request = Some(FileRequest::OpenDawproject);
+                self.ask_file(FileRequest::OpenDawproject);
                 self.popup = None;
             }
             Action::ExportDawproject => {
-                self.file_request = Some(FileRequest::ExportDawproject);
+                self.ask_file(FileRequest::ExportDawproject);
                 self.popup = None;
             }
             Action::NewSong => {
                 self.popup = None;
-                self.start_leaving(crate::saving::Leave::New);
+                self.ask_new_song();
                 self.rebuild(g);
             }
             Action::CloseSong => {
@@ -2774,15 +2774,12 @@ impl Studio {
             }
             Action::Recovery(b) => self.recovery_button(g, b),
             Action::SaveAs => {
-                self.file_request = Some(FileRequest::SaveAs);
+                self.ask_file(FileRequest::SaveAs);
                 self.popup = None;
             }
             Action::Save => {
-                if self.song.dir().is_none() {
-                    self.file_request = Some(FileRequest::SaveAs);
-                } else {
-                    self.start_save();
-                }
+                // Without a place yet it asks for one; another PC's song is saved there.
+                self.start_save();
                 self.popup = None;
             }
             Action::ShowVersions => {
@@ -2817,7 +2814,7 @@ impl Studio {
                         self.follow_selection();
                         self.rebuild(g);
                     } else {
-                        self.file_request = Some(FileRequest::OpenVersion(v.id.clone()));
+                        self.ask_file(FileRequest::OpenVersion(v.id.clone()));
                     }
                     self.popup = None;
                 }

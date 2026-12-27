@@ -19,6 +19,9 @@ pub struct FarOpen {
     pub name: String,
     /// When the host said it was opening it: the card waits as this PC's own does.
     pub since: Option<Instant>,
+    /// The whole songs that had come when it was asked for: one more, and it is here. A small
+    /// song is, between two frames, before this screen ever saw it opening.
+    pub came: u64,
 }
 
 /// What the card says under its title: where the song is, and how much of it has come.
@@ -63,39 +66,51 @@ impl Studio {
     }
 
     /// Once a frame: the host said it opens a song, or it is open. An open song takes the
-    /// start screen's place. True when the screen changed.
+    /// start screen's place, whether it was seen opening or came between two frames. True when
+    /// the screen changed.
     pub(crate) fn remote_opening_tick(&mut self, now: Instant) -> bool {
-        let holds = self.remote_opening_holds();
-        let since = self.remote_view.far_open.as_ref().and_then(|f| f.since);
-        match (holds, since) {
-            (true, None) => {
-                // An opening not asked here (the host's own) shows the card without a name.
-                let far = self.remote_view.far_open.get_or_insert_with(|| FarOpen {
-                    name: String::new(),
-                    since: None,
-                });
-                far.since = Some(now);
-                true
+        let came = self.remote_src().songs_came();
+        if self
+            .remote_view
+            .far_open
+            .as_ref()
+            .is_some_and(|f| f.came != came)
+        {
+            self.remote_view.far_open = None;
+            if self.home.as_ref().is_some_and(|h| h.host.is_some()) {
+                self.home = None;
             }
-            // The spinner turns and the card comes after its wait.
-            (true, Some(_)) => true,
-            (false, Some(_)) => {
-                self.remote_view.far_open = None;
-                // The song open there shows here: the start screen gives way to it. One that
-                // could not open leaves the start screen as it was.
-                let failed = self.remote_src().opening() == Some(Opening::Failed);
-                if !failed && self.home.as_ref().is_some_and(|h| h.host.is_some()) {
-                    self.home = None;
-                }
-                true
-            }
-            (false, None) => false,
+            return true;
         }
+        if self.remote_opening_holds() {
+            // An opening not asked here (the host's own) shows the card without a name.
+            let far = self.remote_view.far_open.get_or_insert_with(|| FarOpen {
+                name: String::new(),
+                since: None,
+                came,
+            });
+            // The spinner turns and the card comes after its wait.
+            far.since.get_or_insert(now);
+            return true;
+        }
+        // It could not open, was called off or its link was lost: the start screen stays as it
+        // was. One only just asked for is waited for.
+        let ended = self.remote_src().opening() == Some(Opening::Failed)
+            || self
+                .remote_view
+                .far_open
+                .as_ref()
+                .is_some_and(|f| f.since.is_some());
+        ended && self.remote_view.far_open.take().is_some()
     }
 
     /// A song of the host was asked for: its name goes on the card.
     pub(crate) fn remote_asked_open(&mut self, name: String) {
-        self.remote_view.far_open = Some(FarOpen { name, since: None });
+        self.remote_view.far_open = Some(FarOpen {
+            name,
+            since: None,
+            came: self.remote_src().songs_came(),
+        });
     }
 }
 

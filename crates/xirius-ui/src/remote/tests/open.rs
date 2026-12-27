@@ -180,7 +180,7 @@ fn allow_and_code(w: &mut Window) -> String {
 /// the file missing or broken): everything draws, and nothing is made, sent or said.
 #[test]
 fn nothing_is_made_until_it_is_asked_for_whatever_the_settings_file_says() {
-    let folder = crate::shot::TestFolder::new("xirius-remote-open-");
+    let folder = crate::shot::TestFolder::lent("xirius-remote-open-");
     for (name, prefs) in [
         ("missing", None),
         ("broken", Some("[remote\npreview = true\n")),
@@ -221,7 +221,7 @@ fn nothing_is_made_until_it_is_asked_for_whatever_the_settings_file_says() {
 /// registered, Xirius started again opens nothing, though the key is there.
 #[test]
 fn letting_pcs_operate_this_one_opens_it_and_turned_off_the_next_start_does_not() {
-    let folder = crate::shot::TestFolder::new("xirius-remote-open-");
+    let folder = crate::shot::TestFolder::lent("xirius-remote-open-");
     let direct = Direct::default();
     let prefs = format!("[remote]\nrelay = \"{RELAY}\"\n");
     let mut w = Window::decided(folder.path(), Some(&prefs), &direct);
@@ -262,7 +262,7 @@ fn letting_pcs_operate_this_one_opens_it_and_turned_off_the_next_start_does_not(
 /// the card did not. The host stays registered: the next start opens and links to it.
 #[test]
 fn adding_a_pc_opens_it_and_the_next_start_reaches_that_pc() {
-    let folder = crate::shot::TestFolder::new("xirius-remote-open-");
+    let folder = crate::shot::TestFolder::lent("xirius-remote-open-");
     let direct = Direct::default();
     let mut host = Window::decided(&folder.path().join("host"), None, &direct);
     let code = allow_and_code(&mut host);
@@ -321,7 +321,7 @@ fn adding_a_pc_opens_it_and_the_next_start_reaches_that_pc() {
 #[test]
 fn a_second_xirius_is_told_only_where_remote_control_is_used() {
     const IN_USE: &str = "ほかの Xirius が遠隔の接続を使っています";
-    let folder = crate::shot::TestFolder::new("xirius-remote-open-");
+    let folder = crate::shot::TestFolder::lent("xirius-remote-open-");
     let direct = Direct::default();
     let mut first = Window::decided(folder.path(), None, &direct);
     allow_and_code(&mut first);
@@ -377,7 +377,7 @@ fn a_second_xirius_is_told_only_where_remote_control_is_used() {
 /// next time it opens, and a relay that is none is said when it is asked for.
 #[test]
 fn a_relay_that_cannot_be_read_is_said_when_it_is_asked_for() {
-    let folder = crate::shot::TestFolder::new("xirius-remote-open-");
+    let folder = crate::shot::TestFolder::lent("xirius-remote-open-");
     let prefs = "[remote]\nrelay = \"not a relay\"\n";
     let mut w = Window::decided(folder.path(), Some(prefs), &Direct::default());
     w.assert_untouched("a wrong relay");

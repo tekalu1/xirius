@@ -210,6 +210,12 @@ pub enum ToNear {
     Question { name: String, new_song: bool },
     /// Something the near side asked for could not be done: why, without the host's paths.
     Refused { reason: String },
+    /// A song never saved was saved as the near side asked: the last name of the folder it is
+    /// in (none for a drive's top), never its path, and the name it was given there.
+    Saved {
+        folder: Option<String>,
+        name: String,
+    },
     /// The whole song `serial` goes on a bulk stream now: what follows on this stream is
     /// taken after it, whichever arrives first.
     Whole { serial: u64 },

@@ -11,6 +11,9 @@ use xirius_core::session::{RunOptions, RunResult, SaveProgress, Session};
 use crate::studio::{FileRequest, Geometry, Rect, Studio};
 use crate::toast::{Answer, Toast};
 
+/// What cannot be done while another PC's song is operated (UI-391).
+const NOT_SAVED_HERE: &str = "この PC には保存できません";
+
 #[derive(Clone, Debug)]
 pub(crate) enum Leave {
     File(FileRequest, PathBuf),
@@ -168,6 +171,29 @@ pub(crate) const ARA_LATE: &str =
 pub(crate) const ARA_LATE_LEAVING: &str =
     "プラグインの編集が届きません。未保存の変更が残っています";
 
+/// The person's documents.
+fn documents() -> Option<PathBuf> {
+    std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(|home| PathBuf::from(home).join("Documents"))
+}
+
+/// What the folder the song in `song` is in is called on another PC's screen: 「ドキュメント」 as
+/// the system calls the documents, any other by its last name alone, never by its path. `None`
+/// for one without a name.
+pub(crate) fn folder_shown(song: &std::path::Path) -> Option<String> {
+    let folder = song.parent()?;
+    if documents().is_some_and(|d| d == folder) {
+        let name = if cfg!(target_os = "macos") {
+            "書類"
+        } else {
+            "ドキュメント"
+        };
+        return Some(name.into());
+    }
+    folder.file_name().map(|n| n.to_string_lossy().into_owned())
+}
+
 impl Studio {
     /// Whether the song is being written, or changed on its worker. `saving` alone says only
     /// that the session is away: an AI's look at the song takes it as well.
@@ -248,12 +274,61 @@ impl Studio {
         // A device's knob still turning is saved with the song (M-par-1).
         self.device_sweep_end();
         if self.song.dir().is_none() {
-            self.file_request = Some(FileRequest::SaveAs);
+            self.ask_file(FileRequest::SaveAs);
             return true;
         }
         self.keep.flash_until = xirius_core::store::now_ms() + crate::keep::FLASH_MS;
         self.launch_save(None, None);
         true
+    }
+
+    /// A person asks for a file or a folder: the system's window opens for it. What cannot be
+    /// done with it is refused here, before anything is chosen: a file of this PC in another
+    /// PC's song (UI-391), or one of this PC's songs while the start screen shows another PC's.
+    pub(crate) fn ask_file(&mut self, request: FileRequest) {
+        use crate::home::Button;
+        use crate::remote::more::near::NO_FILES;
+        let off = match &request {
+            FileRequest::Open => self.home_takes_no(Button::Open),
+            FileRequest::OpenDawproject => self.home_takes_no(Button::Dawproject),
+            _ => false,
+        };
+        if off {
+            return;
+        }
+        if self.song.shadow().is_some() {
+            match &request {
+                FileRequest::Open | FileRequest::OpenDawproject | FileRequest::OpenVersion(_) => {
+                    self.far_refuses(crate::opening::NOT_HERE);
+                    return;
+                }
+                FileRequest::SaveAs
+                | FileRequest::ExportDawproject
+                | FileRequest::PresetSave(_) => {
+                    self.far_refuses(NOT_SAVED_HERE);
+                    return;
+                }
+                FileRequest::PresetOpen(id)
+                | FileRequest::Sample(id, _)
+                | FileRequest::PadSamples(id, _)
+                | FileRequest::BrowseSamples(id, _) => {
+                    // Said in the device's own window when it was asked there (UI-353).
+                    if self.instruments.detached.contains(id) {
+                        self.error_on(*id, NO_FILES.into());
+                    } else {
+                        self.warn(NO_FILES.into(), None);
+                    }
+                    return;
+                }
+                FileRequest::Audio | FileRequest::Locate(_) | FileRequest::LocateFolder => {
+                    self.warn(NO_FILES.into(), None);
+                    return;
+                }
+                // Settings of this PC.
+                FileRequest::Place | FileRequest::MediaFolder => {}
+            }
+        }
+        self.file_request = Some(request);
     }
 
     /// The folder dialog's answer. Immediate setup helpers use finish_file_request.
@@ -298,11 +373,7 @@ impl Studio {
                     .find(|r| !r.draft)
                     .and_then(|r| r.dir.parent().map(std::path::Path::to_path_buf))
             })
-            .or_else(|| {
-                std::env::var_os("USERPROFILE")
-                    .or_else(|| std::env::var_os("HOME"))
-                    .map(|home| std::path::PathBuf::from(home).join("Documents"))
-            })
+            .or_else(documents)
             .unwrap_or_else(|| std::path::PathBuf::from("."))
     }
 
@@ -310,7 +381,29 @@ impl Studio {
     /// its name, numbered when that is taken (nothing is written over), and no window opens.
     pub(crate) fn save_asked_remotely(&mut self) {
         let path = self.remote_save_path();
+        if self.remote.operated() {
+            self.remote.first_save = Some(path.clone());
+        }
         self.save_as_to(&path);
+    }
+
+    /// 「名前を付けて保存」 put the song in `target`, however it was asked (the window, an AI,
+    /// another PC): its player reads its files there, the draft it was kept in goes, and it is
+    /// one of the recent songs.
+    pub(crate) fn saved_in_place(&mut self, target: &std::path::Path, draft: Option<PathBuf>) {
+        self.transport.relocate(self.song.dir());
+        if let Some(draft) = draft {
+            self.delete_old_draft(&draft);
+        }
+        self.keep.remember(
+            target,
+            &self.project().name,
+            false,
+            xirius_core::store::now_ms(),
+        );
+        self.keep.flash_until = 0;
+        // The PC that asked is told where (UI-391).
+        self.remote.saved = self.remote.first_save.take().filter(|p| p == target);
     }
 
     /// Where a song never saved goes when another PC saves it: [`Studio::save_place`], under
@@ -778,7 +871,7 @@ impl Studio {
         mcp: Option<McpSave>,
         command: Option<SaveCommand>,
     ) {
-        if self.far_refuses("この PC には保存できません") {
+        if self.far_refuses(NOT_SAVED_HERE) {
             if let Some(save) = mcp {
                 save.job
                     .answer(Err(CmdError::conflict("ほかの PC の曲を操作しています")));
@@ -1139,7 +1232,12 @@ impl Studio {
             r.as_ref()
                 .is_none_or(|r| !r.dry_run && r.decision.is_none())
         });
-        let saved_as = save.target.is_some() && committed;
+        // An AI's 「名前を付けて保存」, or another PC's first save, went by its command.
+        let saved_by_command = committed
+            && operation_command.as_ref().is_some_and(|(name, ..)| {
+                self.song.registry().canonical(name) == "project.save-as"
+            });
+        let saved_as = (save.target.is_some() && committed) || saved_by_command;
         self.song.finish_session_save(session, saved_as);
         if save.stop_take && self.transport.take.is_some() {
             self.finish_take();
@@ -1236,6 +1334,12 @@ impl Studio {
             }
             match result {
                 Ok(Some(result)) => {
+                    if saved_by_command && let Some(dir) = self.song.record_dir() {
+                        if failures.is_empty() {
+                            self.save_succeeded();
+                        }
+                        self.saved_in_place(&dir, save.draft.take());
+                    }
                     let start_samples = self.finish_sample_intake(&name, &result.data);
                     self.io_command_finished(&name, &raw, &result);
                     if start_samples {
@@ -1315,17 +1419,7 @@ impl Studio {
                         self.save_succeeded();
                     }
                     if saved_as && let Some(target) = save.target {
-                        self.transport.relocate(self.song.dir());
-                        if let Some(draft) = save.draft {
-                            self.delete_old_draft(&draft);
-                        }
-                        self.keep.remember(
-                            &target,
-                            &self.project().name,
-                            false,
-                            xirius_core::store::now_ms(),
-                        );
-                        self.keep.flash_until = 0;
+                        self.saved_in_place(&target, save.draft);
                     }
                     self.after_edit();
                     if saved_as {

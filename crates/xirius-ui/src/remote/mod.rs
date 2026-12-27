@@ -226,6 +226,13 @@ pub struct Remote {
     pub(crate) served: more::host::Served,
     /// The host's peaks, meters, lists and plugins while operating it ([`more`]).
     pub(crate) far: more::near::Far,
+    /// The whole songs that came from a host, over every link: how the screen knows the song it
+    /// asked for is here, however quickly it came.
+    pub(crate) wholes: u64,
+    /// Where a song never saved goes, being saved as another device asked.
+    pub(crate) first_save: Option<std::path::PathBuf>,
+    /// Where such a song was saved, until the other device is told.
+    pub(crate) saved: Option<std::path::PathBuf>,
     /// Updates other devices asked of this one ([`update`]).
     pub(crate) serving: update::host::Serving,
     /// The update this device asked of a host, followed ([`update`]).
@@ -599,6 +606,11 @@ impl Remote {
         }
         near.asks.push(ask);
         Ok(())
+    }
+
+    /// The whole songs that came from a host so far.
+    pub fn songs_came(&self) -> u64 {
+        self.wholes
     }
 
     /// How far opening a song has come, while it opens.

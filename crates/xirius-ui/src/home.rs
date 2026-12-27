@@ -531,18 +531,7 @@ impl HomeLayout {
         let clear = search
             .filter(|_| !home.pick.field.is_empty())
             .map(|r| crate::search_box::clear_rect(r, Space::X2.px()));
-        let mut offs: [Option<String>; 4] = Default::default();
-        if let Some((_, name)) = far.far_pc() {
-            let only = crate::remote::view::home::ONLY_HERE.to_string();
-            offs[1] = Some(only.clone());
-            offs[2] = Some(only);
-            offs[0] = far.dead().map(|phase| match phase {
-                crate::remote::view::Phase::Connecting | crate::remote::view::Phase::Again => {
-                    format!("{name} につないでいます")
-                }
-                _ => format!("{name} につながりません"),
-            });
-        }
+        let offs = Button::ALL.map(|b| far.off(b));
         let list = Rect::new(list_x, list_top, list_w, (z.bottom() - list_top).max(0.0));
         let remote = crate::remote::view::home::parts(s, &far, g, x0, switch_top, add, list);
         HomeLayout {
@@ -840,12 +829,26 @@ impl Studio {
         self.clear_error();
         match b {
             // 新規 on another PC is a new song there (UI-391).
-            Button::New if self.remote_new_song() => {}
-            Button::New => self.start_leaving(crate::saving::Leave::New),
-            Button::Open => self.file_request = Some(FileRequest::Open),
-            Button::Dawproject => self.file_request = Some(FileRequest::OpenDawproject),
+            Button::New => self.ask_new_song(),
+            Button::Open => self.ask_file(FileRequest::Open),
+            Button::Dawproject => self.ask_file(FileRequest::OpenDawproject),
             Button::Settings => self.open_settings(crate::settings::Section::General),
         }
+    }
+
+    /// A new song, wherever it is asked for (「新規」 on the start screen, its key, the song's
+    /// menu, the palette): with another PC chosen on the start screen, there (UI-391).
+    pub(crate) fn ask_new_song(&mut self) {
+        if self.home_takes_no(Button::New) || (self.home_shown() && self.remote_new_song()) {
+            return;
+        }
+        self.start_leaving(crate::saving::Leave::New);
+    }
+
+    /// The start screen shows and its button `b` takes no press now (another PC is chosen, or
+    /// 「ほかの PC を追加」 is open): nothing else asks for what it does either.
+    pub(crate) fn home_takes_no(&self, b: Button) -> bool {
+        self.home_shown() && (self.remote_view.add.is_some() || Shown::of(self).off(b).is_some())
     }
 
     /// Opens the cursor's row: its song, or the sample.

@@ -79,6 +79,8 @@ pub trait Source {
     fn new_song(&mut self) -> Result<(), RemoteError>;
     /// How far opening a song of the host has come.
     fn opening(&self) -> Option<Opening>;
+    /// The whole songs of a host that came here so far: one more, and the song asked for shows.
+    fn songs_came(&self) -> u64;
     /// What the host asks before it replaces its song.
     fn question(&self) -> Option<Question>;
     fn answer(&mut self, choice: crate::unsaved::Choice);
@@ -163,6 +165,9 @@ impl Source for Remote {
     fn opening(&self) -> Option<Opening> {
         Remote::opening(self)
     }
+    fn songs_came(&self) -> u64 {
+        Remote::songs_came(self)
+    }
     fn question(&self) -> Option<Question> {
         Remote::question(self).cloned()
     }
@@ -216,7 +221,7 @@ pub struct View {
     pub was_ready: bool,
     /// A card's 「もう一度」 or 「ここで操作する」 asked for the link: the song is covered from the
     /// press ([`lost_since`](Self::lost_since) is then), and that attempt failing says
-    /// 「つながりません」 at once. Until the link is up or ends.
+    /// 「つながりません」 at once. Until the link is up and the song came over it, or it ends.
     pub asked: bool,
     /// Why the last code shown is gone, said until another is made.
     pub code_end: Option<CodeEnd>,
@@ -371,6 +376,7 @@ impl Studio {
         self.far_settle();
         changed |= self.remote_question_tick();
         changed |= self.remote_opening_tick(crate::wait::now());
+        changed |= self.remote_leave_unseen();
         changed |= self.remote_login_tick(now);
         // A device registered, with the code shown: said, with 「取り消す」; the code is used.
         for peer in self.remote_src_mut().take_new_devices() {
@@ -485,12 +491,13 @@ impl Studio {
             return was | opening;
         };
         let phase = Phase::of(&link.state);
+        let waits = self.remote_asked_waits();
         let v = &mut self.remote_view;
         match phase {
             // The host does not answer: counted from when it last said anything.
             Phase::Ready if link.silent_since.is_some() => {
                 v.was_ready = true;
-                v.asked = false;
+                v.asked &= waits;
                 if v.lost_since.is_none() {
                     v.lost_since = link.silent_since;
                     v.menu = false;
@@ -499,6 +506,8 @@ impl Studio {
                 // The seconds count on the card.
                 true
             }
+            // Up, the song not here yet: covered as it is from the press.
+            Phase::Ready if waits => true,
             Phase::Ready => {
                 let back = v.lost_since.take().is_some() && v.was_ready;
                 v.was_ready = true;

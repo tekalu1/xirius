@@ -524,26 +524,20 @@ impl Studio {
                 return moved;
             }
             "project.new" => {
-                self.start_leaving(crate::saving::Leave::New);
+                self.ask_new_song();
                 return true;
             }
             "project.open" if args.contains_key("path") => {
                 return self.open_command(&name, Value::Object(args.clone()));
             }
             "project.open" => {
-                self.file_request = Some(FileRequest::Open);
+                self.ask_file(FileRequest::Open);
                 return true;
             }
-            "project.save" | "project.save-as" => {
-                // A host's song is saved there, or refused there with why.
-                if self.far_command(&name, args.clone()) {
-                    return true;
-                }
-                if name == "project.save-as" || self.song.dir().is_none() {
-                    self.file_request = Some(FileRequest::SaveAs);
-                    return true;
-                }
-                return self.start_save();
+            "project.save" => return self.start_save(),
+            "project.save-as" => {
+                self.ask_file(FileRequest::SaveAs);
+                return true;
             }
             "transport.start" => {
                 if !self.transport.playing {
@@ -588,7 +582,7 @@ impl Studio {
             // The key picks the files as 「ファイルから…」 does.
             "clip.import" if !args.contains_key("file") => {
                 self.popup = None;
-                self.file_request = Some(FileRequest::Audio);
+                self.ask_file(FileRequest::Audio);
                 return true;
             }
             // The key asks for the name as the saved versions' pop-over does.

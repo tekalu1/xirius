@@ -113,6 +113,14 @@ pub(crate) fn reopened_text(count: usize) -> String {
     format!("ホストで曲が開き直されたため、この画面での変更 {count} 件は送り直しませんでした")
 }
 
+/// Said once a song never saved was saved from here: on which PC, in which folder and as what.
+pub(crate) fn saved_text(pc: &str, folder: Option<&str>, name: &str) -> String {
+    match folder {
+        Some(folder) => format!("{pc} の「{folder}」に「{name}」として保存しました"),
+        None => format!("{pc} に「{name}」として保存しました"),
+    }
+}
+
 /// The copy changed without being sent: a test fails here; in use, the screen goes on.
 fn stray_found() {
     #[cfg(test)]
@@ -466,6 +474,15 @@ impl Studio {
                 link.question = Some(Question::Unsaved { name, new_song });
             }
             ToNear::Refused { reason } => self.error = Some(reason),
+            ToNear::Saved { folder, name } => {
+                let pc = self
+                    .remote_host_name(link.host)
+                    .unwrap_or_else(|| "相手の PC".into());
+                self.toast = Some(crate::toast::Toast {
+                    done: true,
+                    ..crate::toast::Toast::plain(saved_text(&pc, folder.as_deref(), &name))
+                });
+            }
             ToNear::Whole { .. } | ToNear::Here => {}
             ToNear::More(told) => self.far_told(told, now),
         }
@@ -480,6 +497,7 @@ impl Studio {
         {
             *received += texts.iter().map(|(_, t)| t.len() as u64).sum::<u64>();
         }
+        let whole = matches!(bulk, Bulk::Song { .. });
         let Some((shadow, session)) = self.song.shadow_mut() else {
             return;
         };
@@ -500,8 +518,9 @@ impl Studio {
         if !shadow.waits() && matches!(link.opening, Some(Opening::Extras { .. })) {
             link.opening = None;
         }
-        if let Err(e) = taken {
-            self.error = Some(e.message);
+        match taken {
+            Ok(()) => self.remote.wholes += u64::from(whole),
+            Err(e) => self.error = Some(e.message),
         }
         self.near_dropped(link);
         self.after_edit();

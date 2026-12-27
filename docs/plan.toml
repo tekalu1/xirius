@@ -9401,11 +9401,12 @@ area = "ARC"
 phase = "v1.1"
 source = "2026-12-25 の持ち主の依頼（離れた自分の PC からの操作）"
 after = ["ARC-060", "ARC-061", "ARC-062", "ENG-082"]
-done_when = "断るコマンドと、曲が参照していないファイルのパスは、曲もディスクも変えずに断られる。描画が 1 回も起きなくても（窓の最小化・画面のロック）、曲・命令・音が進み続けることを自動の試験で確かめる。つないでいる間は自動でスリープしない"
+done_when = "断るコマンドと、曲が参照していないファイルのパスは、曲もディスクも変えずに断られる。描画が 1 回も起きなくても（窓の最小化・画面のロック）、曲・命令・音が進み続けることを自動の試験で確かめる。操作されている間も下書きと自動保存が続き、ホストの Xirius が落ちても、開き直せば遠隔の編集が残っている。つないでいる間は自動でスリープしない"
 status = "done"
 tests = [
     "xirius-ui remote::tests::a_refused_command_and_a_path_the_song_does_not_name_change_nothing",
     "xirius-ui remote::tests::the_host_moves_on_with_nothing_drawn",
+    "xirius-ui remote::tests::press::the_host_keeps_a_draft_of_what_is_edited_from_here",
     "xirius-ui remote::tests::the_host_s_sound_reaches_the_near_side_where_the_host_plays_and_is_not_silent",
     "xirius-ui remote::tests::taking_the_song_back_answers_what_waits_then_ends_the_session",
     "xirius-ui remote::tests::what_is_not_the_protocol_closes_the_session_and_gives_the_host_back",
@@ -9547,6 +9548,16 @@ status = "partial"
 tests = [
     "xirius-ui remote::view::home::tests::a_pcs_name_stays_inside_its_button",
     "xirius-ui remote::view::tests::with_no_other_pc_only_the_way_to_add_one_and_the_switches_show",
+    "xirius-ui remote::tests::press::a_song_that_comes_between_two_frames_takes_the_start_screen_s_place",
+    "xirius-ui remote::tests::press::a_song_that_does_not_open_between_two_frames_leaves_the_start_screen",
+    "xirius-ui remote::tests::press::the_start_screen_s_keys_do_what_its_buttons_do_with_another_pc_chosen",
+    "xirius-ui remote::tests::press::the_keys_and_the_song_s_menu_refuse_alike_on_another_pc_s_song",
+    "xirius-ui remote::tests::press::this_pc_s_song_never_carries_the_other_pc_s_mark",
+    "xirius-ui remote::tests::press::a_song_saved_from_here_is_listed_and_opens_again_and_says_where_it_went",
+    "xirius-ui remote::tests::press::a_new_song_saved_as_it_is_left_says_where_it_went",
+    "xirius-ui remote::tests::press::browse_on_another_pc_s_song_is_refused_before_a_file_is_chosen",
+    "xirius-ui remote::tests::press::cut_takes_a_press_over_the_browser_s_edge",
+    "xirius-ui remote::tests::press::the_song_stays_covered_from_the_press_until_the_host_s_song_has_come",
     "xirius-ui remote::tests::open::letting_pcs_operate_this_one_opens_it_and_turned_off_the_next_start_does_not",
     "xirius-ui remote::tests::open::adding_a_pc_opens_it_and_the_next_start_reaches_that_pc",
     "xirius-ui remote::tests::open::a_second_xirius_is_told_only_where_remote_control_is_used",

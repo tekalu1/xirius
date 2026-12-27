@@ -74,6 +74,8 @@ pub struct Stage {
     pub link: Option<LinkView>,
     pub songs: Vec<SongRow>,
     pub opening: Option<Opening>,
+    /// The whole songs that came.
+    pub came: u64,
     pub question: Option<Question>,
     /// A link asked for is refused at once.
     pub refuse: bool,
@@ -210,6 +212,9 @@ impl Source for Stage {
     }
     fn opening(&self) -> Option<Opening> {
         self.opening
+    }
+    fn songs_came(&self) -> u64 {
+        self.came
     }
     fn question(&self) -> Option<Question> {
         self.question.clone()

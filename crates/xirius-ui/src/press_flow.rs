@@ -118,6 +118,15 @@ impl Studio {
         // A press past the dialogs, the settings and the palette takes the keys from what had
         // them.
         self.press_keys(g, x, y);
+        // The menu under the mark of the PC being operated lies over the song and the edges
+        // that drag its panels: a press is the menu's, and one beside it closes it (UI-391).
+        if self.remote_view.menu
+            && self.popup.is_none()
+            && let Some(hit) = self.remote_hit(g, x, y)
+        {
+            self.press(g, hit);
+            return PressOut::BOTH;
+        }
         // The list of a plugin's knobs floats over everything but a menu (PLG-080).
         if self.knobs_down(g, x, y, clicks, mods) {
             return PressOut::NOTIFY;

@@ -1970,7 +1970,13 @@ fn take_pressed_after_the_host_closed_covers_at_once_and_gives_up_with_the_attem
     let took = loop {
         near.remote_step(Instant::now(), false);
         near.remote_tick();
-        let card = near.remote_card().expect("covered all along");
+        let card = near.remote_card().unwrap_or_else(|| {
+            panic!(
+                "covered all along: {:?} after the press, {:?}, {seen:?}",
+                pressed.elapsed(),
+                near.remote.link().map(|l| &l.state),
+            )
+        });
         let kind = match card {
             Card::Veil => "veil",
             Card::Again { .. } => "again",
@@ -2614,4 +2620,5 @@ fn the_step_that_takes_the_device_as_it_comes_up_says_the_screen_changed() {
 }
 
 mod open;
+mod press;
 mod resume;

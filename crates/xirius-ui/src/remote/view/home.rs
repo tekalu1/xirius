@@ -201,6 +201,20 @@ impl Shown {
         }
     }
 
+    /// Why the start screen's button `b` cannot be pressed with this PC chosen, if it cannot.
+    pub fn off(&self, b: crate::home::Button) -> Option<String> {
+        use crate::home::Button;
+        let (_, name) = self.far_pc()?;
+        match b {
+            Button::New => self.dead().map(|phase| match phase {
+                Phase::Connecting | Phase::Again => format!("{name} につないでいます"),
+                _ => format!("{name} につながりません"),
+            }),
+            Button::Open | Button::Dawproject => Some(ONLY_HERE.into()),
+            Button::Settings => None,
+        }
+    }
+
     pub fn far_pc(&self) -> Option<(DeviceId, &str)> {
         match &self.chosen {
             Chosen::Host { id, name, .. } => Some((*id, name)),
@@ -1319,8 +1333,15 @@ impl Studio {
         if self.save_ask().is_none() {
             return false;
         }
+        let host = self.home.as_ref().and_then(|h| h.host);
         if self.request_open(crate::opening::Request::New) {
-            self.after_open(then);
+            self.after_open(move |s| {
+                // The start screen stands until the other PC's song shows.
+                let mut home = crate::home::Home::default();
+                home.choose(host);
+                s.home = Some(home);
+                then(s);
+            });
         }
         true
     }

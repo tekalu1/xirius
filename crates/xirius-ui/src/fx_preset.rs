@@ -22,7 +22,7 @@ impl Studio {
             return false;
         };
         if panel.rect.contains(x, y) {
-            self.file_request = Some(if y < panel.rect.y + 26.0 {
+            self.ask_file(if y < panel.rect.y + 26.0 {
                 FileRequest::PresetOpen(panel.id)
             } else {
                 FileRequest::PresetSave(panel.id)

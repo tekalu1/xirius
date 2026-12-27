@@ -661,6 +661,7 @@ fn a_song_opened_from_the_start_screen_takes_its_place() {
         "the start screen stays while the song comes"
     );
     stage(&mut s).opening = None;
+    stage(&mut s).came += 1;
     assert!(s.remote_tick());
     assert!(s.home.is_none());
 }
