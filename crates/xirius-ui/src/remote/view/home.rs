@@ -3,7 +3,9 @@
 //! card that takes a pairing code.
 //!
 //! While the chosen PC is being reached its rows stand where its songs will (the same rows, the
-//! same height); one that cannot be reached says why in the list's place, with what can be done.
+//! same height); one that cannot be reached says why in the list's place, with what can be done,
+//! once one attempt has failed. The link goes on trying behind it, and the songs take its place
+//! when it is made.
 
 use xirius_design::{FontSize, Layout as L, Radius, Weight};
 use xirius_remote::{CodeError, PairError};
@@ -164,7 +166,7 @@ impl Shown {
                 let link = src.link().filter(|l| l.host == *id);
                 let mut phase = link
                     .as_ref()
-                    .map_or(Phase::Connecting, |l| Phase::of(&l.state));
+                    .map_or(Phase::Connecting, |l| Phase::on_start_screen(&l.state));
                 let mut versions = link.as_ref().and_then(|l| super::versions(&l.state));
                 // While the host updates, the card stays as it was asked from, whatever the
                 // link does meanwhile (the host closes and starts again).

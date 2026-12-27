@@ -275,7 +275,8 @@ pub enum Phase {
     Ready,
     /// Lost: trying again.
     Again,
-    /// Not trying: the host cannot be reached or stopped taking links.
+    /// The host cannot be reached or stopped taking links. Not trying; on the start screen,
+    /// trying too ([`Phase::on_start_screen`]).
     Unreachable,
     /// Another device operates the host.
     Taken,
@@ -305,6 +306,15 @@ impl Phase {
                     Phase::OlderThere
                 }
             }
+        }
+    }
+
+    /// As the start screen says it: a link still tried for is one that cannot be reached once
+    /// an attempt has failed, so there is always something to do; until then it is on its way.
+    pub fn on_start_screen(state: &LinkState) -> Phase {
+        match state {
+            LinkState::Reconnecting { attempt } if *attempt > 0 => Phase::Unreachable,
+            _ => Phase::of(state),
         }
     }
 
