@@ -521,8 +521,10 @@ const HOST: usize = 0;
 /// This PC, with the studio PC chosen on the start screen and its Xirius the older.
 fn near() -> Studio {
     let mut s = Studio::sample();
-    let mut st = stage::Stage::on();
-    st.hosts = vec![stage::sample_peer(HOST, stage::STUDIO, Some(0))];
+    let st = stage::Stage {
+        hosts: vec![stage::sample_peer(HOST, stage::STUDIO, Some(0))],
+        ..stage::Stage::default()
+    };
     s.remote_view.stage = Some(st);
     s.home = Some(crate::home::Home::default());
     s.home
@@ -571,8 +573,10 @@ fn follow(s: &mut Studio) -> NearEnd {
 
 /// The card's update, as the start screen reads it from the real side.
 fn card(s: &Studio) -> crate::remote::view::home::UpdateCard {
-    let mut shown_from = stage::Stage::on();
-    shown_from.hosts = vec![stage::sample_peer(HOST, stage::STUDIO, Some(0))];
+    let mut shown_from = stage::Stage {
+        hosts: vec![stage::sample_peer(HOST, stage::STUDIO, Some(0))],
+        ..stage::Stage::default()
+    };
     shown_from.link = s.remote.view.clone();
     shown_from.far_update = s
         .remote
@@ -581,7 +585,7 @@ fn card(s: &Studio) -> crate::remote::view::home::UpdateCard {
     let mut v = Studio::sample();
     v.remote_view.stage = Some(shown_from);
     v.home = s.home.clone();
-    match Shown::of(&v).unwrap().chosen {
+    match Shown::of(&v).chosen {
         Chosen::Host { update, phase, .. } => {
             assert_eq!(phase, Phase::OlderThere);
             update
@@ -800,7 +804,7 @@ fn the_card_offers_the_update_only_as_the_host_says_and_this_pc_s_own_when_it_is
         let st = s.remote_view.stage.as_mut().unwrap();
         st.offer = offer;
         st.linked(stage::sample_id(HOST), state);
-        let shown = Shown::of(&s).unwrap();
+        let shown = Shown::of(&s);
         match shown.chosen {
             Chosen::Host { update, .. } => update,
             other => panic!("{other:?}"),
@@ -974,16 +978,16 @@ fn an_older_pc_that_does_not_take_the_betas_is_led_to_the_switch() {
 }
 
 #[test]
-fn with_remote_control_off_the_update_adds_nothing() {
+fn where_the_device_is_not_open_the_update_adds_nothing() {
     let mut s = Studio::sample();
-    s.start_remote_once_read();
-    assert!(!s.remote_start_tick().started);
+    assert!(s.remote.net.is_none());
     assert!(!s.remote_step(Instant::now(), false));
     assert!(!s.update_follow(Instant::now()));
     assert!(!s.remote.serving.running());
     assert!(s.remote.far_update().is_none());
     assert!(!s.remote_update_quit());
-    assert!(Shown::of(&s).is_none());
+    let shown = Shown::of(&s);
+    assert!(shown.hosts.is_empty() && shown.chosen == Chosen::Here);
 }
 
 // ---- Both sides, over the loopback ----

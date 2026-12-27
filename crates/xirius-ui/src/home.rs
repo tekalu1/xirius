@@ -315,41 +315,27 @@ impl Home {
         self.built = true;
     }
 
-    /// The places Tab walks, in order (no search the first time).
-    fn order(&self) -> Vec<Focus> {
-        let mut out: Vec<Focus> = Button::ALL.into_iter().map(Focus::Button).collect();
-        if self.has_songs() {
-            out.push(Focus::Search);
-        }
-        out.push(Focus::List);
-        out
-    }
-
-    /// [`Home::order`] in a layout: remote control's parts
-    /// come in their places (UI-391): the PCs first, 「ほかの PC を追加…」 before 設定, and what
-    /// can be done about a PC that cannot be reached in the list's.
+    /// The places Tab walks, in order (no search the first time), the other PCs' parts in
+    /// theirs (UI-391): the PCs first, 「ほかの PC を追加…」 before 設定, and what can be done
+    /// about a PC that cannot be reached in the list's.
     fn order_in(&self, l: &HomeLayout) -> Vec<Focus> {
-        if l.remote.is_none() {
-            return self.order();
-        }
         let mut out: Vec<Focus> = Vec::new();
-        if let Some(p) = &l.remote {
-            out.extend(
-                p.pcs
-                    .iter()
-                    .filter(|(id, _)| *id == self.host)
-                    .map(|(id, _)| Focus::Remote(RemotePart::Pc(*id))),
-            );
-        }
+        let p = &l.remote;
+        out.extend(
+            p.pcs
+                .iter()
+                .filter(|(id, _)| *id == self.host)
+                .map(|(id, _)| Focus::Remote(RemotePart::Pc(*id))),
+        );
         for b in Button::ALL {
-            if b == Button::Settings && l.remote.as_ref().is_some_and(|p| p.add.w > 0.0) {
+            if b == Button::Settings {
                 out.push(Focus::Remote(RemotePart::Add));
             }
             if l.off(b).is_none() {
                 out.push(Focus::Button(b));
             }
         }
-        if let Some(p) = l.remote.as_ref().filter(|p| !p.message.is_empty()) {
+        if !p.message.is_empty() {
             out.extend(p.message.iter().map(|(part, _)| Focus::Remote(*part)));
             return out;
         }
@@ -383,9 +369,9 @@ pub struct HomeLayout {
     pub cells: Vec<Cell>,
     /// Why a button cannot be pressed now (another PC is chosen, UI-391), by [`Button::ALL`].
     pub offs: [Option<String>; 4],
-    /// What remote control adds, while it is on (UI-391).
-    pub shown: Option<Shown>,
-    pub remote: Option<crate::remote::view::home::Parts>,
+    /// The other PCs, and where what goes with them is (UI-391).
+    pub shown: Shown,
+    pub remote: crate::remote::view::home::Parts,
     /// The search box at the heading's right (with songs to search).
     pub search: Option<Rect>,
     /// The ✖'s box in the search, while it has text.
@@ -417,29 +403,17 @@ pub fn column(g: &Geometry) -> Rect {
 }
 
 impl HomeLayout {
-    pub fn of(home: &Home, g: &Geometry, no_device: bool) -> HomeLayout {
-        HomeLayout::with_remote(home, g, no_device, None)
-    }
-
-    /// [`HomeLayout::of`] with what remote control adds (UI-391): the PCs over the columns,
-    /// 「ほかの PC を追加…」 before 設定, and the card.
-    pub fn with_remote(
-        home: &Home,
-        g: &Geometry,
-        no_device: bool,
-        remote: Option<(&Studio, Shown)>,
-    ) -> HomeLayout {
+    /// Lays the start screen out, with what is of the other PCs (UI-391): the PCs over the
+    /// columns, 「ほかの PC を追加…」 before 設定, and the card.
+    pub fn of(home: &Home, g: &Geometry, no_device: bool, s: &Studio) -> HomeLayout {
+        let far = Shown::of(s);
         let narrow = g.size.0 < NARROW;
         let mut z = column(g);
-        let shift = remote.as_ref().map_or(0.0, |(_, s)| s.shift());
+        let shift = far.shift();
         let switch_top = z.y;
         z.y += shift;
         z.h = (z.h - shift).max(0.0);
-        let add_w = if remote.is_some() {
-            crate::remote::view::home::add_width()
-        } else {
-            0.0
-        };
+        let add_w = crate::remote::view::home::add_width();
         let mut add = Rect::default();
         let (x0, w) = (z.x, z.w);
         let gap = Space::X1.px();
@@ -464,7 +438,7 @@ impl HomeLayout {
                     r
                 };
                 // 「ほかの PC を追加…」 before 設定 (UI-391).
-                if b == Button::Settings && add_w > 0.0 {
+                if b == Button::Settings {
                     add = place(add_w);
                 }
                 buttons[i] = place(button_width(b, false));
@@ -481,7 +455,7 @@ impl HomeLayout {
             let mut y = z.y;
             for (i, r) in buttons.iter_mut().enumerate() {
                 // 「ほかの PC を追加…」 joins the three, 設定 stays apart (UI-391).
-                if i == 3 && add_w > 0.0 {
+                if i == 3 {
                     add = Rect::new(x0, y - Space::X2.px(), LEFT_W, BUTTON_H);
                     y = add.bottom() + gap + Space::X2.px();
                 }
@@ -558,26 +532,19 @@ impl HomeLayout {
             .filter(|_| !home.pick.field.is_empty())
             .map(|r| crate::search_box::clear_rect(r, Space::X2.px()));
         let mut offs: [Option<String>; 4] = Default::default();
-        let mut parts = None;
-        let mut shown = None;
-        if let Some((s, sh)) = remote {
-            if let Some((_, name)) = sh.far_pc() {
-                let only = crate::remote::view::home::ONLY_HERE.to_string();
-                offs[1] = Some(only.clone());
-                offs[2] = Some(only);
-                offs[0] = sh.dead().map(|phase| match phase {
-                    crate::remote::view::Phase::Connecting | crate::remote::view::Phase::Again => {
-                        format!("{name} につないでいます")
-                    }
-                    _ => format!("{name} につながりません"),
-                });
-            }
-            let list = Rect::new(list_x, list_top, list_w, (z.bottom() - list_top).max(0.0));
-            parts = Some(crate::remote::view::home::parts(
-                s, &sh, g, x0, switch_top, add, list,
-            ));
-            shown = Some(sh);
+        if let Some((_, name)) = far.far_pc() {
+            let only = crate::remote::view::home::ONLY_HERE.to_string();
+            offs[1] = Some(only.clone());
+            offs[2] = Some(only);
+            offs[0] = far.dead().map(|phase| match phase {
+                crate::remote::view::Phase::Connecting | crate::remote::view::Phase::Again => {
+                    format!("{name} につないでいます")
+                }
+                _ => format!("{name} につながりません"),
+            });
         }
+        let list = Rect::new(list_x, list_top, list_w, (z.bottom() - list_top).max(0.0));
+        let remote = crate::remote::view::home::parts(s, &far, g, x0, switch_top, add, list);
         HomeLayout {
             buttons,
             keys: !narrow,
@@ -585,8 +552,8 @@ impl HomeLayout {
             heading,
             cells,
             offs,
-            shown,
-            remote: parts,
+            shown: far,
+            remote,
             search,
             clear,
             rows,
@@ -630,19 +597,15 @@ impl HomeLayout {
             Spot::Search => self.search,
             Spot::SearchClear => self.clear,
             Spot::Row(i, _) => self.rows.iter().find(|(k, _)| *k == i).map(|(_, r)| *r),
-            Spot::Remote(part) => self.remote.as_ref()?.rect(part),
+            Spot::Remote(part) => self.remote.rect(part),
         }
     }
 
     pub fn at(&self, x: f32, y: f32) -> Option<Spot> {
         // The card covers the screen; remote control's other parts come before the columns.
-        if let Some(p) = &self.remote {
-            if p.card.is_some() {
-                return p.at(x, y).map(Spot::Remote);
-            }
-            if let Some(part) = p.at(x, y) {
-                return Some(Spot::Remote(part));
-            }
+        let part = self.remote.at(x, y).map(Spot::Remote);
+        if self.remote.card.is_some() || part.is_some() {
+            return part;
         }
         Button::ALL
             .into_iter()
@@ -735,13 +698,7 @@ impl Studio {
 
     pub fn home_layout(&self, g: &Geometry) -> Option<HomeLayout> {
         let home = self.home.as_ref().filter(|_| self.start_shown())?;
-        let remote = Shown::of(self).map(|shown| (self, shown));
-        Some(HomeLayout::with_remote(
-            home,
-            g,
-            !self.has_audio_device(),
-            remote,
-        ))
+        Some(HomeLayout::of(home, g, !self.has_audio_device(), self))
     }
 
     pub fn home_at(&self, g: &Geometry, x: f32, y: f32) -> Option<Spot> {
@@ -945,11 +902,8 @@ impl Studio {
                     return true;
                 }
                 "left" | "right" if matches!(part, RemotePart::Pc(_)) => {
-                    let pcs: Vec<Option<DeviceId>> = l
-                        .remote
-                        .as_ref()
-                        .map(|p| p.pcs.iter().map(|(id, _)| *id).collect())
-                        .unwrap_or_default();
+                    let pcs: Vec<Option<DeviceId>> =
+                        l.remote.pcs.iter().map(|(id, _)| *id).collect();
                     let at = pcs
                         .iter()
                         .position(|id| RemotePart::Pc(*id) == part)
@@ -1138,7 +1092,7 @@ pub fn paint(pen: &mut Pen, studio: &Studio, g: &Geometry) {
         paint_search(pen, home, r);
     }
     // Another PC being reached, or that cannot be: remote control draws the list (UI-391).
-    if home.host.is_some() && l.shown.as_ref().is_some_and(|s| s.dead().is_some()) {
+    if home.host.is_some() && l.shown.dead().is_some() {
         crate::remote::view::home::paint(pen, studio, g, &l);
         return;
     }

@@ -9369,10 +9369,10 @@ phase = "v1.1"
 source = "2026-12-25 の持ち主の依頼（離れた自分の PC からの操作）"
 after = ["LIC-044"]
 done_when = "既定では端点も鍵も作らない。許可すると、接続コード（10 分・1 回）で登録した鍵だけがつながり、知らない鍵・切れたコード・取り消した鍵はストリームを 1 本も受けずに切れる。Windows と macOS の CI でビルドと試験が通る"
-status = "partial"
-remaining = "登録と接続、期限切れ・使用済みのコードと未登録・取り消し済みの鍵の拒否は実装済み。Windows と macOS の両方の CI でビルドと試験が通ることを確かめる"
+status = "done"
 tests = [
-    "xirius-remote::it link::nothing_is_made_while_remote_is_off",
+    "xirius-remote::it link::nothing_is_made_where_remote_is_not_used",
+    "xirius-ui remote::tests::open::nothing_is_made_until_it_is_asked_for_whatever_the_settings_file_says",
     "xirius-remote::it link::a_device_pairs_and_uses_every_kind_of_flow",
     "xirius-remote::it link::an_unknown_key_is_closed_before_any_stream",
     "xirius-remote::it link::an_expired_code_and_a_used_code_are_closed_before_any_stream",
@@ -9409,7 +9409,7 @@ tests = [
     "xirius-ui remote::tests::the_host_s_sound_reaches_the_near_side_where_the_host_plays_and_is_not_silent",
     "xirius-ui remote::tests::taking_the_song_back_answers_what_waits_then_ends_the_session",
     "xirius-ui remote::tests::what_is_not_the_protocol_closes_the_session_and_gives_the_host_back",
-    "xirius-ui remote::tests::with_remote_control_off_nothing_is_made",
+    "xirius-ui remote::tests::a_window_that_does_not_open_the_device_has_nothing_of_it",
     "xirius-ui remote::awake::tests::the_system_stays_up_while_held_and_may_sleep_once_let_go",
     "xirius-ui remote::host::tests::a_path_in_an_error_goes_as_its_file_name",
 ]
@@ -9499,7 +9499,7 @@ tests = [
     "xirius-ui remote::update::tests::the_card_offers_the_update_only_as_the_host_says_and_this_pc_s_own_when_it_is_older",
     "xirius-ui remote::update::tests::the_buttons_ask_the_host_once_and_open_this_pc_s_update",
     "xirius-ui remote::update::tests::an_older_pc_that_does_not_take_the_betas_is_led_to_the_switch",
-    "xirius-ui remote::update::tests::with_remote_control_off_the_update_adds_nothing",
+    "xirius-ui remote::update::tests::where_the_device_is_not_open_the_update_adds_nothing",
     "xirius-ui remote::update::tests::over_the_loopback_the_host_updates_comes_back_taking_devices_and_this_pc_links_again",
     "xirius-ui remote::update::tests::over_the_loopback_a_second_answer_of_another_version_is_drawn_when_it_comes",
     "xirius-ui remote::view::shots::tests::each_stage_shows_its_part",
@@ -9546,8 +9546,14 @@ done_when = "承認した画面の形で、接続コードの表示と入力・�
 status = "partial"
 tests = [
     "xirius-ui remote::view::home::tests::a_pcs_name_stays_inside_its_button",
+    "xirius-ui remote::view::tests::with_no_other_pc_only_the_way_to_add_one_and_the_switches_show",
+    "xirius-ui remote::tests::open::letting_pcs_operate_this_one_opens_it_and_turned_off_the_next_start_does_not",
+    "xirius-ui remote::tests::open::adding_a_pc_opens_it_and_the_next_start_reaches_that_pc",
+    "xirius-ui remote::tests::open::a_second_xirius_is_told_only_where_remote_control_is_used",
+    "xirius-ui remote::tests::open::a_relay_that_cannot_be_read_is_said_when_it_is_asked_for",
+    "xirius-prefs::it remote::the_preview_switch_of_an_older_file_is_dropped_without_a_word",
 ]
-remaining = "画面（設定の「ほかの PC」と「PC の起動時に Xirius を起動」、始めの画面の接続先の切り替えと「ほかの PC を追加」、上の帯の印とつながらないときのカード、ホストの「遠隔で操作中」）は remote.preview が入のときだけ出し、見本の値で全状態を撮って確かめた。残り: 中身（曲・音・操作のやり取り）がつながった後の通しの確認と、macOS の実機でのログイン項目の確認"
+remaining = "macOS の実機での確認"
 
 [[item]]
 id = "PLG-080"

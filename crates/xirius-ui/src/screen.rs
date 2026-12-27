@@ -1311,10 +1311,10 @@ fn watch_editor_bar(window: &Window, cx: &mut Context<Screen>) {
     .detach();
 }
 
-/// While remote control is on (ARC-063, ARC-064): the song, the commands and the sound move on
+/// Once remote control opened (ARC-063, ARC-064): the song, the commands and the sound move on
 /// every [`crate::remote::STEP`] while a session is open, whether the window draws or not (a
 /// minimized or locked window draws nothing); between sessions it looks for one ten times a
-/// second. Never started while remote control is off.
+/// second. Never started on a PC that does not use it.
 fn drive_remote(window: &Window, cx: &mut Context<Screen>) {
     cx.spawn_in(window, async move |this, cx| {
         loop {
@@ -2777,8 +2777,8 @@ pub fn run(opts: Options) {
                         watch(window, cx, !scripted);
                         watch_editor_bar(window, cx);
                         watch_plugin_status(window, cx);
-                        // Remote control starts once the settings are read, from the polls
-                        // ([`Screen::poll_idle`]); a script's window never starts it.
+                        // Remote control opens from the polls ([`Screen::poll_idle`]) where this
+                        // PC uses it, or once it is asked for; a script's window never opens it.
                         if !scripted {
                             studio.borrow_mut().start_remote_once_read();
                         }

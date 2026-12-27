@@ -781,8 +781,10 @@ fn the_presets_step_through_the_host_s_list_and_what_cannot_go_there_is_off() {
     // The link cut, as the screen reads it: ‹ and › do not step.
     use crate::remote::view::stage;
     let seen = |state| {
-        let mut st = stage::Stage::on();
-        st.hosts = vec![stage::sample_peer(0, stage::STUDIO, Some(0))];
+        let mut st = stage::Stage {
+            hosts: vec![stage::sample_peer(0, stage::STUDIO, Some(0))],
+            ..stage::Stage::default()
+        };
         st.linked(stage::sample_id(0), state);
         st
     };

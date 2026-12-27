@@ -52,15 +52,12 @@ pub const PROCESS: &[&str] = &["same", "shared", "default", "dedicated"];
 pub const INPUT_QUANTIZE: &[&str] = &["1/4", "1/8", "1/16", "1/8T"];
 
 /// Settings an older file may still hold; they are read and dropped without a word.
-const REMOVED: &[&str] = &["edit.arrow.alternative-tool"];
+const REMOVED: &[&str] = &["edit.arrow.alternative-tool", "remote.preview"];
 
 /// Settings that take effect only when written into the settings file by hand: the settings
-/// screen does not show them. Operating Xirius from another device is one while it is tried out
-/// (ARC-063): off unless the file says otherwise, and off it makes no key and opens no socket.
-pub const HIDDEN: &[Pref] = &[
-    p("remote.preview", Kind::Bool, "false"),
-    p("remote.relay", Kind::Text, ""),
-];
+/// screen does not show them. A relay of the person's own for operating another PC is one
+/// (ARC-061); empty is the public relays.
+pub const HIDDEN: &[Pref] = &[p("remote.relay", Kind::Text, "")];
 
 pub const PREFS: &[Pref] = &[
     p("ui.theme", Kind::Choice(THEMES), "dark"),

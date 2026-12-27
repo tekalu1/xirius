@@ -138,6 +138,29 @@ about unsaved changes as closing always does, and restarts Xirius into it. Nothi
 plugins, the songs and the settings stay as they are. The check and the beta channel are in the
 settings (一般 → 更新).
 
+## Working on another PC of yours
+
+Open, edit, play and hear the songs of the Xirius on another PC of yours from the one in front
+of you. Both PCs need the same version.
+
+1. On the PC you want to reach, open the settings and, under 一般 → ほかの PC, turn on
+   「ほかの PC からの操作を許可」. Press 「作成」 and then 「コピー」 to get a connection code. It
+   works once, for 10 minutes.
+2. On the PC in front of you, choose 「ほかの PC を追加…」 on the start screen, paste the code and
+   press 「追加」. The PC then stays in the list at the top of the start screen.
+
+To stop it, take the PC off 「許可した PC」 in the settings of the PC it reaches, or turn the
+switch off.
+
+Until you turn that switch on or add a PC, Xirius makes no key, opens no connection and sends
+nothing for this. From then on, while Xirius runs, it stays connected to a public relay of the
+[iroh](https://www.iroh.computer/) project and publishes, through that project's DNS server,
+which relay reaches this PC's public key (not its IP address), so that your PCs find each other.
+It may also ask your router to forward a port, so that they connect directly.
+It does so again each time Xirius starts, for as long as the switch is on or a PC is in the list.
+The PCs talk over an encrypted connection, directly when they can; when they cannot, it goes
+through the relay, which cannot read it.
+
 ## The MP3 encoder
 
 MP3 export uses LAME (`lame_enc.dll`, LGPL-2.0-or-later), which is shipped next to the

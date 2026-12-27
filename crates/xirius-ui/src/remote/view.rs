@@ -3,10 +3,9 @@
 //! on the host while another PC operates it.
 //!
 //! Every screen reads [`Source`]: the real [`Remote`], or the stand-in a script of pictures puts
-//! in ([`stage::Stage`]), so the pictures never hold a real code or a real device. While the
-//! source is not [`Source::available`] (`remote.preview` is off, the default) nothing here draws,
-//! takes a press or a key, or changes a place on the screen: the screens are the ones without
-//! remote control, to the pixel.
+//! in ([`stage::Stage`]), so the pictures never hold a real code or a real device. The settings'
+//! section and 「ほかの PC を追加…」 are there for everybody; drawing them, or opening the card,
+//! makes nothing and sends nothing (see [`Remote`]).
 //!
 //! A pairing code is shown cut to its start and put on the clipboard; it never goes in a log, an
 //! error, a `Debug` or a picture.
@@ -54,8 +53,7 @@ impl Operator {
 
 /// What the screens read of remote control, and what they ask of it.
 pub trait Source {
-    fn available(&self) -> bool;
-    /// Why remote control is on but could not start.
+    /// Why remote control could not start.
     fn failure(&self) -> Option<String>;
     fn accepting(&self) -> bool;
     fn set_accepting(&mut self, on: bool) -> Result<(), RemoteError>;
@@ -96,9 +94,6 @@ pub trait Source {
 }
 
 impl Source for Remote {
-    fn available(&self) -> bool {
-        Remote::available(self)
-    }
     fn failure(&self) -> Option<String> {
         Remote::failure(self).map(str::to_string)
     }
@@ -232,6 +227,9 @@ pub struct View {
     /// The system's sign-in list being read or, with what was asked, written. Off the
     /// window's thread: macOS answers through `launchctl`.
     pub login_job: Option<(Option<bool>, Job<Option<bool>>)>,
+    /// The window is a person's: 「PC の起動時に Xirius を起動」 is the system's own list. A
+    /// script's window and the tests never read or write it ([`login_stage`](Self::login_stage)).
+    pub login_system: bool,
     /// The stand-in's sign-in switch (pictures and tests).
     pub login_stage: bool,
     /// The sign-in registration was checked against this Xirius's place.
@@ -247,7 +245,7 @@ pub struct View {
 pub const CARD_AFTER: Duration = Duration::from_secs(1);
 /// How long the card says 「つなぎ直しています」 before it lets the person choose.
 pub const GIVE_UP: Duration = Duration::from_secs(30);
-/// Remote control is on but could not start; the reason follows.
+/// Remote control could not start; the reason follows.
 pub const FAILED_TO_START: &str = "ほかの PC との接続を始められませんでした。";
 /// A host could not be asked for a link; its name comes before and the reason after.
 pub const CANNOT_CONNECT: &str = " につなげません。";
@@ -335,11 +333,6 @@ impl Studio {
         }
     }
 
-    /// Remote control is on and running on this device: its screens show.
-    pub fn remote_shown(&self) -> bool {
-        self.remote_src().available()
-    }
-
     /// The name of a host this device may operate.
     pub fn remote_host_name(&self, id: DeviceId) -> Option<String> {
         self.remote_src()
@@ -357,9 +350,6 @@ impl Studio {
 
     /// The link to the host, and the name of the host, while there is one.
     pub fn remote_link(&self) -> Option<(LinkView, String)> {
-        if !self.remote_shown() {
-            return None;
-        }
         let link = self.remote_src().link()?;
         let name = self.remote_host_name(link.host).unwrap_or_default();
         Some((link, name))
@@ -375,11 +365,7 @@ impl Studio {
     /// Once a frame: what remote control has to say goes on the screen. True when the screen
     /// changed.
     pub(crate) fn remote_tick(&mut self) -> bool {
-        // Remote control turned on but could not start: its screens never show, so this says so.
         let mut changed = self.remote_failure_tick();
-        if !self.remote_shown() {
-            return changed;
-        }
         let now = Instant::now();
         // The host's song closed: this PC's plugins and files come back.
         self.far_settle();
@@ -445,7 +431,8 @@ impl Studio {
         changed | self.remote_link_tick(now)
     }
 
-    /// Why remote control could not start, said once each time it changes. Off, there is none.
+    /// Why remote control could not start, said once each time it was tried: on the settings'
+    /// page when it is open (it covers the other toast), as a change it could not make.
     fn remote_failure_tick(&mut self) -> bool {
         let failure = self.remote_src().failure();
         if failure == self.remote_view.failure_told {
@@ -455,7 +442,12 @@ impl Studio {
         let Some(why) = failure else {
             return false;
         };
-        self.warn(format!("{FAILED_TO_START}{why}"), None);
+        let text = format!("{FAILED_TO_START}{why}");
+        if self.settings.is_some() {
+            self.remote_settings_tell(text);
+        } else {
+            self.warn(text, None);
+        }
         true
     }
 

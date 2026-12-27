@@ -347,6 +347,7 @@ start	Home::Button::New	PointingHand
 start	Home::Button::Open	PointingHand	
 start	Home::Button::Settings	PointingHand	
 start	Home::Device	PointingHand	
+start	Home::Remote::Add	PointingHand	
 start	Home::Row	PointingHand	
 start	Home::Search	IBeam	
 start	None	Arrow	

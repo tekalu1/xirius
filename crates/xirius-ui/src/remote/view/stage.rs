@@ -60,7 +60,6 @@ pub fn sample_songs() -> Vec<SongRow> {
 /// Remote control as a script sets it.
 #[derive(Default)]
 pub struct Stage {
-    pub available: bool,
     pub accepting: bool,
     /// The open code, and how long it says it stays good (fixed, so the picture is the same).
     pub code: Option<(String, Duration)>,
@@ -98,14 +97,6 @@ pub fn operator(n: usize, name: &str) -> Operator {
 }
 
 impl Stage {
-    /// On, with nothing registered.
-    pub fn on() -> Stage {
-        Stage {
-            available: true,
-            ..Stage::default()
-        }
-    }
-
     /// A link to host `id` in `state`.
     pub fn linked(&mut self, id: DeviceId, state: LinkState) {
         self.link = Some(LinkView {
@@ -121,9 +112,6 @@ impl Stage {
 }
 
 impl Source for Stage {
-    fn available(&self) -> bool {
-        self.available
-    }
     fn failure(&self) -> Option<String> {
         self.failure.clone()
     }

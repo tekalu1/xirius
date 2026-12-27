@@ -169,6 +169,17 @@ impl Store {
         write_list(&self.dir, &self.dir.join(ACCEPTING_FILE), &Accepting { on })
     }
 
+    /// What was left of the remote link when Xirius last closed, for deciding whether it opens
+    /// again as Xirius starts. Reads only: a folder that is not there is not made. It waits for
+    /// the disk: not for the screen's thread.
+    pub fn kept(&self) -> Kept {
+        Kept {
+            accepting: self.accepting(),
+            // A list that cannot be read is one somebody uses: opening the link says why.
+            hosts: self.hosts().map_or(true, |l| !l.peers().is_empty()),
+        }
+    }
+
     /// Leaves the note an update asked from another device reads as Xirius starts again
     /// (ARC-066).
     pub fn save_resume(&self, note: &Resume) -> io::Result<()> {
@@ -211,6 +222,23 @@ impl Store {
             Err(fs::TryLockError::WouldBlock) => Ok(None),
             Err(fs::TryLockError::Error(e)) => Err(e),
         }
+    }
+}
+
+/// What [`Store::kept`] found.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Kept {
+    /// Registered devices may connect.
+    pub accepting: bool,
+    /// A host this device may operate is registered (or the list cannot be read).
+    pub hosts: bool,
+}
+
+impl Kept {
+    /// Whether the remote link opens as Xirius starts. The devices allowed do not count: with
+    /// accepting off none of them may connect.
+    pub fn used(self) -> bool {
+        self.accepting || self.hosts
     }
 }
 

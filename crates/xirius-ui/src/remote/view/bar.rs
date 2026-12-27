@@ -350,9 +350,6 @@ impl Studio {
 
     /// The card that covers the screen now, if one does.
     pub fn remote_card(&self) -> Option<Card> {
-        if !self.remote_shown() {
-            return None;
-        }
         // The host: another PC operates the song.
         if let Some(who) = self.remote_src().operator() {
             return Some(Card::Using {
@@ -410,9 +407,6 @@ impl Studio {
     /// What remote control has at a point (body coordinates; the top bar is above 0). Before
     /// anything else: a card covers the screen, the menu takes a press anywhere.
     pub(crate) fn remote_hit(&self, g: &Geometry, x: f32, y: f32) -> Option<Hit> {
-        if !self.remote_shown() {
-            return None;
-        }
         if let Some(card) = self.remote_card() {
             let host = matches!(card, Card::Using { host: true, .. });
             let (_, buttons) = card_rects(g, &card);
@@ -570,9 +564,6 @@ impl Studio {
     /// The keys while a card covers the screen (all of them: the song cannot be edited), or the
     /// mark's menu is open (Esc closes it, Enter cuts). True when they were taken.
     pub(crate) fn remote_bar_key(&mut self, key: &str) -> bool {
-        if !self.remote_shown() {
-            return false;
-        }
         if let Some(card) = self.remote_card() {
             let buttons = card.buttons();
             let n = buttons.len().max(1);
@@ -676,9 +667,6 @@ fn hovered(s: &Studio) -> Option<Spot> {
 
 /// The card that stops the screen, over everything (the settings too).
 pub fn paint_cards(pen: &mut Pen, s: &Studio, g: &Geometry) {
-    if !s.remote_shown() {
-        return;
-    }
     if let Some(card) = s.remote_card() {
         paint_card(pen, s, g, &card, hovered(s));
     }
@@ -686,7 +674,7 @@ pub fn paint_cards(pen: &mut Pen, s: &Studio, g: &Geometry) {
 
 /// The mark's menu and the narrow mark's tip, over the body; nothing while a card shows.
 pub fn paint(pen: &mut Pen, s: &Studio, g: &Geometry) {
-    if !s.remote_shown() || s.remote_card().is_some() {
+    if s.remote_card().is_some() {
         return;
     }
     let c = pen.c;
@@ -847,9 +835,6 @@ fn paint_card(pen: &mut Pen, s: &Studio, g: &Geometry, card: &Card, hover: Optio
 /// the menu, and the card as a dialog with its buttons.
 pub fn marks(s: &Studio, g: &Geometry) -> Vec<crate::a11y::Mark> {
     use gpui::accesskit;
-    if !s.remote_shown() {
-        return Vec::new();
-    }
     let mark = |key: &str, role, label: String, r: Rect, spot: Option<Spot>| {
         let mut node = accesskit::Node::new(role);
         node.set_label(label);

@@ -19,8 +19,10 @@
 //! - [`update`]: while the versions differ, the device may ask the host to update itself from
 //!   its own release feed; nothing else passes until they match.
 //!
-//! With `remote.preview` off ([`net::Settings::enabled`]), [`device::Device::start`] returns
-//! before making a key, a folder or a socket.
+//! Nothing is made (no key, no folder, no socket) before [`device::Device::start`]. Xirius calls
+//! it as it starts only where the remote link is used ([`store::Store::kept`]: devices may
+//! connect, or a host is registered), and otherwise once the person lets devices connect or
+//! adds a host.
 
 pub mod code;
 pub mod device;
@@ -45,7 +47,7 @@ pub use host::{GateCounts, Host, HostEvent};
 pub use net::{CloseCode, LinkError, Network, Options, RelayChoice, Settings, SettingsError};
 pub use session::{BulkReceiver, Closed, Inbound, LatestReceiver, LatestSender, Link, Session};
 pub use state::{LinkState, OfflineReason};
-pub use store::{Peer, PeerList, Resume, Standing, Store};
+pub use store::{Kept, Peer, PeerList, Resume, Standing, Store};
 
 /// Re-exported so the next work names keys without depending on iroh itself.
 pub use iroh::{PublicKey, RelayUrl};

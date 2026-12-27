@@ -1,10 +1,10 @@
-//! The remote control screens (UI-391): off, nothing changes; on, the keys, the paste, the cards
-//! and what a screen reader is told.
+//! The remote control screens (UI-391): with no other PC, what everybody sees; with one, the
+//! keys, the paste, the cards and what a screen reader is told.
 
 use super::bar::{Button, Card, Spot};
 use super::home::Part;
 use super::stage::{self, LAPTOP, STUDIO, Stage};
-use crate::home::{Focus, HomeLayout};
+use crate::home::{Button as HomeButton, Focus};
 use crate::interaction::ImeTarget;
 use crate::remote::LinkState;
 use crate::settings::Section;
@@ -18,14 +18,14 @@ fn geometry(s: &Studio) -> Geometry {
     )
 }
 
-/// The start screen with this PC's songs; remote control on with the studio PC when `on`.
+/// The start screen with this PC's songs, and the studio PC registered when `on`.
 fn start(on: bool) -> (crate::shot::TestFolder, Studio, Geometry) {
     let folder = crate::shot::TestFolder::lent("xirius-startup-shots-");
     let mut s = Studio::new(Song::empty());
     let g = geometry(&s);
     crate::startup_shots::home(&mut s, &g, crate::startup_shots::RIG, true);
     if on {
-        let mut st = Stage::on();
+        let mut st = Stage::default();
         st.hosts.push(stage::sample_peer(0, STUDIO, Some(0)));
         st.songs = stage::sample_songs();
         s.remote_view.stage = Some(st);
@@ -43,7 +43,7 @@ fn editing() -> (Studio, Geometry) {
     let mut s = Studio::sample();
     let g = geometry(&s);
     s.resized(&g);
-    let mut st = Stage::on();
+    let mut st = Stage::default();
     st.hosts.push(stage::sample_peer(0, STUDIO, Some(0)));
     st.linked(stage::sample_id(0), LinkState::Ready);
     s.remote_view.stage = Some(st);
@@ -51,31 +51,39 @@ fn editing() -> (Studio, Geometry) {
     (s, g)
 }
 
-/// Off (the default): the start screen, the settings and the top bar are the ones without
-/// remote control, and nothing of it takes a press or a key.
+/// With no other PC: the start screen has 「ほかの PC を追加…」 over 設定 and nothing more (no
+/// switch, no card, every button and row this PC's), the settings the section with the switches
+/// off, and the top bar is as without other PCs.
 #[test]
-fn off_nothing_is_added_and_nothing_is_taken() {
+fn with_no_other_pc_only_the_way_to_add_one_and_the_switches_show() {
     let (_folder, mut s, g) = start(false);
-    assert!(!s.remote_shown());
     let l = s.home_layout(&g).unwrap();
-    assert!(l.remote.is_none() && l.shown.is_none());
-    let plain = HomeLayout::of(s.home.as_ref().unwrap(), &g, !s.has_audio_device());
-    assert_eq!(l.buttons, plain.buttons);
-    assert_eq!(l.rows, plain.rows);
-    assert_eq!(l.search, plain.search);
+    assert!(l.remote.pcs.is_empty() && l.remote.message.is_empty() && l.remote.card.is_none());
+    assert_eq!(l.remote.tray, crate::studio::Rect::default());
+    let (add, dawproject, settings) = (
+        l.remote.add,
+        l.button(HomeButton::Dawproject),
+        l.button(HomeButton::Settings),
+    );
+    assert!(dawproject.bottom() < add.y && add.bottom() < settings.y);
     assert!(l.offs.iter().all(Option::is_none));
+    assert!(!l.rows.is_empty() && l.search.is_some());
     assert!(!s.remote_tick());
     assert_eq!(s.remote_hit(&g, 10.0, 10.0), None);
     assert!(!s.remote_bar_key("enter"));
-    assert!(
-        crate::a11y::marks(&s, &g)
-            .iter()
-            .all(|m| !m.key.starts_with("remote"))
-    );
+    let told: Vec<_> = crate::a11y::marks(&s, &g)
+        .into_iter()
+        .map(|m| m.key)
+        .filter(|key| key.starts_with("remote"))
+        .collect();
+    assert_eq!(told.len(), 1, "{told:?}");
     s.open_settings(Section::General);
     let scene = s.settings_scene(&g);
-    assert!(!scene.has_text(super::settings::HEADING));
-    assert!(!scene.has_text(super::settings::LOGIN));
+    assert!(scene.has_text(super::settings::HEADING));
+    assert!(scene.has_text(super::settings::ALLOW));
+    assert!(scene.has_text(super::settings::LOGIN));
+    assert!(!scene.has_text(super::settings::CODE));
+    assert!(!scene.has_text(super::settings::ALLOWED));
     let (mut song, g) = editing();
     song.remote_view.stage = None;
     let w = g.size.0;
@@ -101,7 +109,7 @@ fn a_code_used_is_told_apart_from_one_run_out() {
     let (_folder, mut s, g) = start(true);
     stage(&mut s).accepting = true;
     s.open_settings(Section::General);
-    let section = |s: &Studio| super::settings::Section::of(s, std::time::Instant::now()).unwrap();
+    let section = |s: &Studio| super::settings::Section::of(s, std::time::Instant::now());
     s.remote_settings_do(Act::MakeCode);
     assert!(section(&s).code.is_some());
     assert_eq!(section(&s).ended, None);
@@ -358,7 +366,7 @@ fn an_audio_clip_opened_while_operated_gets_its_wave_on_this_screen_too() {
     let mut s = Studio::new(song);
     let g = geometry(&s);
     s.resized(&g);
-    let mut st = Stage::on();
+    let mut st = Stage::default();
     st.hosts.push(stage::sample_peer(0, STUDIO, Some(0)));
     s.remote_view.stage = Some(st);
     operated(&mut s);
@@ -507,7 +515,7 @@ fn of_two_pcs_with_one_name_only_the_one_connected_is_marked() {
     let (_folder, mut s, _g) = start(true);
     stage(&mut s).devices = vec![one, two];
     stage(&mut s).operator = Some(by_id);
-    let section = super::settings::Section::of(&s, std::time::Instant::now()).unwrap();
+    let section = super::settings::Section::of(&s, std::time::Instant::now());
     let live: Vec<_> = section
         .peers
         .iter()
