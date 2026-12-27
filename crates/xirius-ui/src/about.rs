@@ -3197,6 +3197,34 @@ used {} {}
         assert_eq!(s.error, None);
     }
 
+    /// UI-262: what changed is said without the marks of the release's page, as a press on the
+    /// logo shows it.
+    #[test]
+    fn what_changed_is_shown_without_the_marks_of_the_page() {
+        let tmp = scratch("marks");
+        let mut s = Studio::sample();
+        s.song.load_settings(tmp.path());
+        let g = s.geometry(1600.0, 900.0);
+        let answer = serde_json::json!({
+            "tag_name": format!("v{}", newer_version()),
+            "html_url": newer_url(),
+            "body": "## Fixed
+
+- **新規** と `project.save`
+",
+        });
+        let (fetch, _) = stub(Ok(&answer.to_string()));
+        ask(&mut s, tmp.path(), fetch);
+        s.press(&g, Hit::Bar(BarButton::Logo));
+        let cells = cells_of(&s, &g);
+        let bullets: Vec<&str> = cells
+            .iter()
+            .filter(|c| matches!(c.look, Look::About(AboutLook::Note { head: false, .. })))
+            .map(|c| c.text.as_str())
+            .collect();
+        assert_eq!(bullets, ["新規 と project.save"]);
+    }
+
     /// UI-262: when GitHub cannot be reached, nothing is said and nothing changes.
     #[test]
     fn a_failed_asking_says_nothing() {
