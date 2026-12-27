@@ -429,6 +429,9 @@ impl Studio {
                     return;
                 };
                 let taken = shadow.take(session, m, now);
+                if shadow.take_saved() {
+                    self.far_saved();
+                }
                 self.near_dropped(link);
                 if taken.is_err() {
                     // The copy went its own way: the host sends the song whole.
@@ -518,9 +521,13 @@ impl Studio {
         if !shadow.waits() && matches!(link.opening, Some(Opening::Extras { .. })) {
             link.opening = None;
         }
+        let saved = shadow.take_saved();
         match taken {
             Ok(()) => self.remote.wholes += u64::from(whole),
             Err(e) => self.error = Some(e.message),
+        }
+        if saved {
+            self.far_saved();
         }
         self.near_dropped(link);
         self.after_edit();

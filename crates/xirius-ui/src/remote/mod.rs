@@ -233,6 +233,9 @@ pub struct Remote {
     pub(crate) first_save: Option<std::path::PathBuf>,
     /// Where such a song was saved, until the other device is told.
     pub(crate) saved: Option<std::path::PathBuf>,
+    /// When the save refused last was said, if it still was as the host was asked to save its
+    /// song ([`Studio::far_saved`](crate::studio::Studio::far_saved)).
+    pub(crate) refused_before: Option<Instant>,
     /// Updates other devices asked of this one ([`update`]).
     pub(crate) serving: update::host::Serving,
     /// The update this device asked of a host, followed ([`update`]).

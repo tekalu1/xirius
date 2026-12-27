@@ -27,6 +27,7 @@ const CTRL_SHIFT: Mods = Mods {
 };
 const NOT_OPENED: &str = "ほかの PC の曲を操作している間は、この PC の曲は開けません";
 const NOT_SAVED: &str = "ほかの PC の曲を操作している間は、この PC には保存できません";
+const NOT_RECORDED: &str = "ほかの PC の曲を操作している間は、録音はできません";
 
 /// Both PCs, the near side's window at its start screen with the host chosen on it.
 struct Two {
@@ -763,6 +764,46 @@ impl Two {
         let bound = xirius_remote::Options::default().attempt_timeout + Duration::from_secs(3);
         assert!(took < bound, "{what}: {took:?}");
     }
+}
+
+/// 「別名で保存…」 refused, then the song saved with Ctrl+S: once the save is done, nothing is left
+/// that says it could not be saved. What was said of something else stays, and so does a
+/// refusal said after the save was asked for.
+#[test]
+fn a_save_that_is_done_takes_away_what_was_said_of_a_save_refused_before() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut t = Two::on_a_new_song(folder.path());
+    // The first save says where it went, in the place of anything said before.
+    t.key("s", CTRL);
+    t.until("saved", |h, n| h.song.dir().is_some() && n.toast.is_some());
+    let said = |t: &Two| t.near.toast.as_ref().map(|t| t.text.clone());
+    let cases = [
+        ("s", CTRL_SHIFT, NOT_SAVED, None),
+        ("o", CTRL, NOT_OPENED, Some(NOT_OPENED)),
+        ("r", Mods::NONE, NOT_RECORDED, Some(NOT_RECORDED)),
+    ];
+    for (key, mods, why, left) in cases {
+        t.near.toast = None;
+        t.add_track();
+        t.key(key, mods);
+        assert_eq!(said(&t).as_deref(), Some(why));
+        t.key("s", CTRL);
+        assert_eq!(said(&t).as_deref(), Some(why), "not before it is saved");
+        t.until("saved again", all_saved);
+        assert_eq!(said(&t).as_deref(), left, "{why}");
+    }
+    // Refused while the save is on its way: that is still to be read.
+    t.near.toast = None;
+    t.add_track();
+    t.key("s", CTRL);
+    t.song_menu(&Action::SaveAs);
+    t.until("saved again", all_saved);
+    assert_eq!(said(&t).as_deref(), Some(NOT_SAVED));
+}
+
+/// The host's song is saved, and the near side has heard so.
+fn all_saved(h: &mut Studio, n: &mut Studio) -> bool {
+    !h.song.unsaved() && !h.busy() && n.song.shadow().unwrap().waiting() == 0
 }
 
 /// The documents are said as the system calls them, any other folder by its last name.

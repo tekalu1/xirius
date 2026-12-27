@@ -263,10 +263,29 @@ impl Studio {
         }
     }
 
+    /// When it was said that a song of another PC cannot be saved on this one, while that is
+    /// still said.
+    fn refused_save(&self) -> Option<std::time::Instant> {
+        let said = format!("{}{NOT_SAVED_HERE}", crate::remote::link::OPERATING);
+        let toast = self.toast.as_ref().filter(|t| t.alert && t.text == said);
+        toast.map(|t| t.since)
+    }
+
+    /// The host's song was saved there as asked from here: a save refused before that was
+    /// asked for is said no more, as it would look as if this one was not done. Anything else
+    /// said stays, a save refused since too.
+    pub(crate) fn far_saved(&mut self) {
+        let before = self.remote.refused_before.take();
+        if before.is_some() && before == self.refused_save() {
+            self.toast = None;
+        }
+    }
+
     pub fn start_save(&mut self) -> bool {
         if self.input_blocked() {
             return false;
         }
+        self.remote.refused_before = self.refused_save();
         // A host's song is saved there.
         if self.far_command("project.save", serde_json::Map::new()) {
             return true;
