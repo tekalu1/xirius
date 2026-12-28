@@ -1785,19 +1785,42 @@ pub(crate) fn loopback_with(
     folder: &std::path::Path,
     mut host: Studio,
 ) -> (Studio, Studio, super::DeviceId) {
-    use xirius_remote::{Settings, Store};
     let mut near = Studio::sample();
-    let start = |name: &str| {
-        let store = Store::new(folder.join(name));
-        Box::new(super::net::Net::start(Settings::loopback(), store, name.into()).unwrap())
-    };
-    host.remote.net = Some(start("host"));
-    near.remote.net = Some(start("near"));
+    net_at(&mut host, folder, "host");
+    net_at(&mut near, folder, "near");
+    let hosted = register(&mut host, &mut near);
+    near.home = Some(crate::home::Home::default());
+    near.remote_choose(Some(hosted));
+    // Linked, and the host's list of songs has come: nothing else has changed on either side.
     until_net(&mut host, &mut near, |h, n| {
+        h.remote.host.is_some()
+            && n.remote
+                .link()
+                .is_some_and(|l| l.state == super::LinkState::Ready)
+            && n.remote.near.as_ref().is_some_and(|l| l.heard > 0)
+    });
+    assert_eq!(
+        near.remote.link().unwrap().route,
+        Some(super::Route::Direct)
+    );
+    (host, near, hosted)
+}
+
+/// Remote control of `s` on this machine only, its keys in the folder `name` of `folder`.
+pub(crate) fn net_at(s: &mut Studio, folder: &std::path::Path, name: &str) {
+    use xirius_remote::{Settings, Store};
+    let store = Store::new(folder.join(name));
+    let net = super::net::Net::start(Settings::loopback(), store, name.into()).unwrap();
+    s.remote.net = Some(Box::new(net));
+}
+
+/// `near` is registered with `host` by its code, and may operate it from then on.
+pub(crate) fn register(host: &mut Studio, near: &mut Studio) -> super::DeviceId {
+    until_net(host, near, |h, n| {
         h.remote.available() && n.remote.available()
     });
     host.remote.set_accepting(true).unwrap();
-    accepting_saved(&mut host, &mut near).unwrap();
+    accepting_saved(host, near).unwrap();
     host.remote.open_code().unwrap();
     let code = host.remote.code().unwrap().text().to_string();
     assert!(!format!("{:?}", host.remote.code().unwrap()).contains(&code));
@@ -1811,32 +1834,16 @@ pub(crate) fn loopback_with(
     }
     near.remote.pair(&code).unwrap();
     let mut paired = None;
-    until_net(&mut host, &mut near, |_, n| {
+    until_net(host, near, |_, n| {
         paired = n.remote.take_paired();
         paired.is_some()
     });
     let hosted = paired.unwrap().unwrap();
     assert_eq!(near.remote.hosts().len(), 1);
-    until_net(&mut host, &mut near, |h, _| {
-        !h.remote.take_new_devices().is_empty()
-    });
+    until_net(host, near, |h, _| !h.remote.take_new_devices().is_empty());
     assert_eq!(host.remote.devices().len(), 1);
     assert!(host.remote.code().is_none(), "the code is used up");
-    near.home = Some(crate::home::Home::default());
-    near.remote_choose(Some(hosted.id));
-    // Linked, and the host's list of songs has come: nothing else has changed on either side.
-    until_net(&mut host, &mut near, |h, n| {
-        h.remote.host.is_some()
-            && n.remote
-                .link()
-                .is_some_and(|l| l.state == super::LinkState::Ready)
-            && n.remote.near.as_ref().is_some_and(|l| l.heard > 0)
-    });
-    assert_eq!(
-        near.remote.link().unwrap().route,
-        Some(super::Route::Direct)
-    );
-    (host, near, hosted.id)
+    hosted.id
 }
 
 /// A code that ran out stays until the screen closes it, with no time left: the screen says

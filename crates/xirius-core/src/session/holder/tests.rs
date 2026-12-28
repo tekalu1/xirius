@@ -291,6 +291,30 @@ fn a_list_of_the_pcs_that_is_slow_to_come_is_waited_for() {
 }
 
 #[test]
+fn a_song_handed_over_the_network_is_not_asked_about_until_its_mark_comes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("song");
+    let mut b = song(&dir);
+    let opening = b.opening().unwrap().to_string();
+    let mark = dir.join(pc(1).id.folder()).join(MARK);
+    let still_open = std::fs::read_to_string(&mark).unwrap();
+    let asked = |me: u8| open_elsewhere(&dir, pc(me).id).unwrap().map(|m| m.pc);
+    assert_eq!((asked(1), asked(2)), (None, Some(pc(1).id)));
+    let left = b.leave(crate::session::Leaving::Asked).unwrap();
+    assert_eq!(asked(2), None, "handed over");
+
+    // Its mark as it was before, which is all a service has brought here so far.
+    std::fs::write(&mark, &still_open).unwrap();
+    assert_eq!(asked(2), Some(pc(1).id));
+    crate::session::keep_received(&dir, pc(2).id, &opening, &left).unwrap();
+    assert_eq!(asked(2), None, "the song is here");
+    assert_eq!(asked(3), Some(pc(1).id), "it was handed to one PC");
+    // Opened there again since: that is another opening.
+    std::fs::write(&mark, still_open.replace(&opening, "0123456789abcdef")).unwrap();
+    assert_eq!(asked(2), Some(pc(1).id));
+}
+
+#[test]
 fn the_mark_waits_for_the_song_to_be_in_the_history_here() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().join("song");

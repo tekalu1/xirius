@@ -11,7 +11,8 @@ use xirius_core::store::{Store, VersionKind};
 use super::*;
 use crate::keep::Keep;
 use crate::opening::Request;
-use crate::remote::tests::{loopback_with, until_net};
+use crate::remote::Opening as FarOpening;
+use crate::remote::tests::{loopback_with, net_at, register, until_net};
 use crate::song::Song;
 use crate::studio::FileRequest;
 use crate::unsaved::{After, CANCEL, said};
@@ -382,4 +383,194 @@ fn an_open_called_off_after_the_song_was_handed_over_goes_on_from_it_the_next_ti
     assert_eq!(tracks(&laptop), ["保存した", "まだの"]);
     assert!(laptop.song.session().unsaved());
     assert!(!received.exists());
+}
+
+// ---- a song of the PC operated from here ----------------------------------------
+
+/// The laptop operates the PC in the living room (`host`), which has the song among its recent
+/// ones, closed. The studio's PC has it open, with a track since the save.
+struct Far {
+    _tmp: crate::shot::TestFolder,
+    studio: Studio,
+    host: Studio,
+    laptop: Studio,
+    dir: PathBuf,
+}
+
+const LIVING: &str = "居間の PC";
+
+impl Far {
+    /// `device` is what the studio's PC says of itself in its mark, given the laptop and it.
+    /// `reached`: the PC in the living room may operate the studio's.
+    fn new(tag: &str, reached: bool, device: fn(&Studio, &Studio) -> Option<String>) -> Far {
+        let tmp = crate::shot::TestFolder::new(&format!("xirius-ui-elsewhere-{tag}-"));
+        let dir = tmp.path().join("夜の散歩");
+        let (host, laptop, _) = loopback_with(tmp.path(), Studio::new(Song::empty()));
+        let mut host = on(host, 3, LIVING, tmp.path());
+        let laptop = on(laptop, 2, LAPTOP, tmp.path());
+        let mut studio = on(Studio::new(Song::empty()), 1, STUDIO, tmp.path());
+
+        let session = host.song.session_mut();
+        session.amend(|p| p.name = "夜の散歩".into()).unwrap();
+        add(&mut host, "保存した");
+        host.finish_file_request_sync(FileRequest::SaveAs, &dir);
+        assert!(host.close_to_home());
+        until(&mut host, "closed", |s| s.home_shown());
+
+        if reached {
+            net_at(&mut studio, tmp.path(), "studio");
+            register(&mut studio, &mut host);
+        }
+        set_device(device(&laptop, &studio));
+        assert!(studio.request_open(Request::File(FileRequest::Open, dir.clone())));
+        opened(&mut studio);
+        assert!(studio.unsaved.is_none(), "it was closed there");
+        add(&mut studio, "まだの");
+        studio.song.flush_writes();
+        Far {
+            _tmp: tmp,
+            studio,
+            host,
+            laptop,
+            dir,
+        }
+    }
+
+    fn until(&mut self, what: &str, mut done: impl FnMut(&mut Far) -> bool) {
+        let end = Instant::now() + Duration::from_secs(60);
+        while !done(self) {
+            assert!(Instant::now() < end, "{what}: not in a minute");
+            for s in [&mut self.studio, &mut self.host, &mut self.laptop] {
+                s.remote_step(Instant::now(), false);
+                s.idle();
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// The laptop opens the song in the list of the PC in the living room, and is asked.
+    fn ask(&mut self) {
+        self.until("the list", |f| !f.laptop.remote.songs().is_empty());
+        let number = self.laptop.remote.songs()[0].number;
+        self.laptop.remote.open_song(number).unwrap();
+        self.asked();
+        assert!(self.host.elsewhere_question().is_some(), "it waits there");
+        assert!(self.host.song.dir().is_none());
+    }
+
+    fn asked(&mut self) {
+        self.until("the question", |f| f.laptop.elsewhere_question().is_some());
+    }
+
+    /// 「やめる」 leaves everything as it was.
+    fn stays(&mut self) {
+        assert!(self.laptop.unsaved_key("escape"));
+        self.until("given up", |f| {
+            f.laptop.remote.opening() == Some(FarOpening::Failed) && f.host.unsaved.is_none()
+        });
+        assert!(self.laptop.unsaved.is_none());
+        assert!(self.laptop.song.shadow().is_none());
+        assert!(self.host.opening.is_none() && self.host.home_shown());
+        assert_eq!(tracks(&self.studio), ["保存した", "まだの"]);
+        assert_eq!(mark_of(&self.studio, &self.dir).state, Opened::Open);
+        assert_eq!(mark_of(&self.host, &self.dir).state, Opened::Closed);
+    }
+
+    /// The song shows on the laptop, open in the living room.
+    fn shown(&mut self) {
+        self.until("shown", |f| f.laptop.song.shadow().is_some());
+        assert_eq!(self.host.song.dir(), Some(self.dir.clone()));
+        assert!(self.host.song.session().unsaved());
+        for s in [&self.host, &self.laptop] {
+            assert_eq!(tracks(s), ["保存した", "まだの"]);
+        }
+        assert!(self.laptop.unsaved.is_none() && self.host.unsaved.is_none());
+    }
+}
+
+#[test]
+fn a_song_opened_on_a_pc_operated_from_here_is_asked_about_here() {
+    let mut f = Far::new("far", false, |_, _| None);
+    f.ask();
+    let (title, buttons) = words(&f.laptop);
+    assert_eq!(
+        title,
+        format!(
+            "「夜の散歩」は{STUDIO} で開いたままです。{STUDIO} で曲を閉じ、編集の続きから開きます"
+        )
+    );
+    assert_eq!(buttons, [CANCEL, CLOSE_AND_OPEN]);
+    assert_eq!(f.laptop.unsaved.as_ref().unwrap().focus, 1);
+    f.stays();
+
+    // It can be asked for again. That PC is not reached: what is in the folder is what opens.
+    f.ask();
+    assert!(f.laptop.unsaved_key("enter"));
+    f.shown();
+    f.until("told", |f| f.laptop.toast.is_some());
+    let said = warned(&f.laptop);
+    assert!(
+        said.ends_with(" の下書きから開きました。最新とは限りません"),
+        "{said}"
+    );
+    f.until("let go", |f| f.studio.home_shown());
+    assert_eq!(
+        warned(&f.studio),
+        format!("「夜の散歩」は{LIVING} で開いたため、閉じました")
+    );
+}
+
+#[test]
+fn a_song_open_on_the_pc_that_operates_another_is_said_to_be_open_on_this_pc() {
+    let mut f = Far::new("this", false, |laptop, _| {
+        Some(device_mark(&laptop.remote.device().unwrap().id()))
+    });
+    f.ask();
+    let (title, _) = words(&f.laptop);
+    assert_eq!(
+        title,
+        "「夜の散歩」はこの PC で開いたままです。この PC で曲を閉じ、編集の続きから開きます"
+    );
+    // The PC in the living room says its name to whoever is there.
+    assert!(words(&f.host).0.contains(STUDIO));
+    f.stays();
+}
+
+fn of_the_studio(_: &Studio, studio: &Studio) -> Option<String> {
+    Some(device_mark(&studio.remote.device().unwrap().id()))
+}
+
+#[test]
+fn the_card_here_says_which_pc_the_one_operated_waits_for() {
+    let mut f = Far::new("far-waits", true, of_the_studio);
+    f.ask();
+    assert!(f.laptop.unsaved_key("enter"));
+    let mut waited = None;
+    f.until("shown", |f| {
+        waited = waited.take().or_else(|| f.laptop.remote_src().waits());
+        f.laptop.song.shadow().is_some()
+    });
+    assert_eq!(waited.map(|(pc, _)| pc), Some(STUDIO.to_string()));
+    f.shown();
+    assert!(f.host.song.session().arrival().unwrap().whole);
+    assert!(f.laptop.toast.is_none(), "all of it came: nothing to tell");
+    f.until("closed there", |f| f.studio.home_shown());
+    assert_eq!(mark_of(&f.studio, &f.dir).state, Opened::Handed);
+}
+
+#[test]
+fn a_pc_that_records_refuses_the_one_operated_from_here_too() {
+    let mut f = Far::new("far-refused", true, of_the_studio);
+    f.studio.transport.recording = true;
+    f.ask();
+    assert!(f.laptop.unsaved_key("enter"));
+    assert!(f.laptop.unsaved.is_none());
+    f.asked();
+    let (title, buttons) = words(&f.laptop);
+    assert_eq!(
+        title,
+        format!("「夜の散歩」は{STUDIO} で開いたままです。{RECORDING}")
+    );
+    assert_eq!(buttons, [CANCEL]);
+    f.stays();
 }
