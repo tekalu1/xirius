@@ -120,6 +120,30 @@ fn what_a_process_that_could_not_read_its_pc_s_mark_left_is_kept() {
     }
 }
 
+/// Two PCs that opened a song before either saw the other both write at the top. One of them that
+/// cannot read its own mark moves out as one that can does: with what it left there.
+#[test]
+fn what_a_pc_left_at_the_top_is_kept_as_it_moves_out_though_its_mark_cannot_be_read() {
+    for reads in [true, false] {
+        let (_tmp, a_dir) = known_to_another();
+        let mut a = open(&a_dir, A, None).unwrap();
+        add(&mut a, "X");
+        a.store().unwrap();
+        a.simulate_crash();
+        let theirs = a_dir.join(format!("pc-{}/open.json", pc(B).id));
+        let text = std::fs::read_to_string(&theirs).unwrap();
+        assert!(text.contains("\"own\""));
+        std::fs::write(&theirs, text.replace("\"own\"", "\"song\"")).unwrap();
+
+        let own = format!("pc-{}/open.json", pc(A).id);
+        let fails = (!reads).then(|| failing("read", &a_dir, move |f| f == own));
+        drop(open(&a_dir, A, None).unwrap());
+        drop(fails);
+        let a = open(&a_dir, A, None).unwrap();
+        assert_eq!(with(&a, "X"), 1, "reads {reads}");
+    }
+}
+
 /// Two processes of a PC are in one place, whichever of them cannot read the PC's mark.
 #[test]
 fn the_processes_of_a_pc_are_in_one_place_though_its_mark_cannot_be_read() {

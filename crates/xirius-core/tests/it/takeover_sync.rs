@@ -29,8 +29,9 @@ const FOUND_TWO: [u64; 1] = [3084];
 /// The same of three PCs whose reads fail at times: a song recovered beside a save was handed over
 /// without what was saved, and a draft was gone on from that did not hold what this PC saved. From
 /// 3348 on: a state of the history that is of another time than its list, one the song went back
-/// from, and an edit that took the number of the step saved.
-const FOUND_HARD: [u64; 9] = [3036, 3070, 3348, 3428, 3486, 3487, 3569, 3593, 3695];
+/// from, and an edit that took the number of the step saved. In 3719 a PC that could not read its
+/// own mark moved out of the top of the folder without what it had left there.
+const FOUND_HARD: [u64; 10] = [3036, 3070, 3348, 3428, 3486, 3487, 3569, 3593, 3695, 3719];
 /// The same with two processes on a PC: a save whose version was not written was counted as done,
 /// and a process that could not read its PC's mark once wrote where the other one does not. In 3314
 /// the second process opens a song handed over that does not hold what is saved ([`World::over`]).

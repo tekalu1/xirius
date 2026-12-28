@@ -83,6 +83,7 @@ pub(super) struct Unavailable {
 ///
 /// A PC whose own mark is not there while others' are goes to its own folder. The history at the
 /// top may be the one it wrote before there were marks, unless another PC says it writes there.
+/// When it has a folder, its mark cannot be read, and it may have written at the top as well.
 ///
 /// The processes of a PC that have the song open at once are in one place, also while its mark
 /// cannot be read. A lane held at the top may be another PC's, in a folder on a server: it is
@@ -107,9 +108,9 @@ fn place_for(dir: &Path, pc: &Pc, marks: &Marks) -> (Place, Option<Place>) {
         None if !shared && marks.pcs.contains(&pc.id) && held_here(dir, Place::Song) => {
             (Place::Song, None)
         }
-        None if has_history(own) => (own, None),
-        None if marks.pcs.iter().any(|&id| id != pc.id) => {
-            let left = !shared && has_history(Place::Song);
+        None if has_history(own) || marks.pcs.iter().any(|&id| id != pc.id) => {
+            let unread = marks.pcs.contains(&pc.id);
+            let left = (unread || !shared) && has_history(Place::Song);
             (own, left.then_some(Place::Song))
         }
         None => (Place::Song, None),
