@@ -9187,6 +9187,27 @@ tests = [
 ]
 
 [[item]]
+id = "PRJ-037"
+title = "保存した手の番号を別の編集が使い回しても、未保存と出し、編集を失わない"
+area = "PRJ"
+phase = "v1.1"
+source = "2026-12-28 の Issue #281（保存 → 元に戻す → 別の編集、の後に閉じると、聞かれずに編集が消える）"
+after = ["PRJ-032", "PRJ-033"]
+done_when = "保存した手より前に戻して別の編集をし、番号が保存した手と同じになっても、上の印は「未保存」になり、閉じるときに「変更を保存しますか」を聞く。AI の依頼を破棄して、その中で保存した手が履歴から消えた後も同じ。普通に閉じた後・落ちた後・前の版が「保存済み」として残した状態の 3 通りのどれで開いても、その編集が下書きか復元で残る。落ちた後の「保存した状態に戻す」は、いつも曲のファイルの中身に戻る。ディスクの形は変えない"
+status = "done"
+note = "保存した状態が履歴から消えるときに、保存した手を「無い」（saved_step = i64::MAX。TOML に入る値）にし、番号を使い回す手より先にディスクへ書く。前の版が残した状態は、開くときに見分ける: 保存した手が履歴の今の位置なのに、中身が曲のファイルとも、最近の 8 件の「保存」の版とも違えば「無い」とする。プラグインの状態と録音の待機は手を足さずに変わるので、この比べ方には入れない。ほかのプロセスの置き場所は、閉じるときに版として残るので見分けない"
+tests = [
+    "xirius-core::it recovery::an_edit_with_the_number_of_the_saved_step_is_not_saved",
+    "xirius-core::it recovery::an_edit_with_the_number_of_the_saved_step_is_kept_when_the_song_is_opened_again",
+    "xirius-core::it recovery::an_edit_with_the_number_of_the_saved_step_comes_back_after_a_crash",
+    "xirius-core::it recovery::what_an_older_xirius_called_saved_is_not_gone_back_to_after_a_crash",
+    "xirius-core::it recovery::an_edit_after_a_request_thrown_away_is_not_the_save_made_in_it",
+    "xirius-core::it recovery::an_edit_of_a_history_started_again_is_not_the_one_saved_before",
+    "xirius-core::it recovery::a_song_at_an_earlier_save_leaves_no_draft",
+    "xirius-ui unsaved::tests::an_edit_in_place_of_the_saved_step_is_marked_asked_about_and_kept",
+]
+
+[[item]]
 id = "AI-038"
 title = "コマンドラインと MCP も、人と同じく project.save のときだけ曲のファイルを書く"
 area = "AI"

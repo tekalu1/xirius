@@ -542,6 +542,9 @@ impl Session {
     /// Makes `n` the end of the history, dropping the steps after it.
     fn rewind_to(&mut self, n: u64) -> CmdResult<()> {
         let target = self.state_at(n)?;
+        if let Err(e) = self.let_go_of_saved_after(n) {
+            self.writer.keep_error(e);
+        }
         let old_last = self.hist.last();
         let rel = self.hist.rel(n);
         self.hist.states.truncate(rel + 1);

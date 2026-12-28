@@ -189,6 +189,65 @@ fn discard_leaves_the_file_as_saved_and_the_next_open_starts_there_with_a_draft(
     assert_eq!(names(&kept), ["Master", "later", "saved"]);
 }
 
+/// Undone past the save and edited again: the edit's step has the number of the one saved.
+#[test]
+fn an_edit_in_place_of_the_saved_step_is_marked_asked_about_and_kept() {
+    let names = |s: &Studio| {
+        let mut n: Vec<String> = s
+            .project()
+            .tracks
+            .values()
+            .map(|t| t.name.clone())
+            .collect();
+        n.sort();
+        n
+    };
+    let drafts = |s: &Studio| {
+        let all = s.song.session().versions().unwrap();
+        all.iter()
+            .filter(|v| v.name == xirius_core::session::DRAFT_NAME)
+            .count()
+    };
+    // Closed with 保存しない here, and closed without a question by an older Xirius.
+    for older in [false, true] {
+        let (_tmp, mut s, dir) = saved("in-place");
+        add(&mut s, "again");
+        assert!(s.start_save());
+        s.wait_for_save();
+        assert_eq!(mark(&s), SaveMark::Saved);
+        let at_save = file(&dir);
+        let step = s.song.session().cursor();
+        assert!(s.song.undo());
+        add(&mut s, "instead");
+        assert_eq!(s.song.session().cursor(), step);
+        assert_eq!(mark(&s), SaveMark::Unsaved);
+        assert!(!s.request_close(), "the window waits for an answer");
+        assert!(s.save_question().is_some(), "an unsaved song asks");
+        let g = s.geometry(1600.0, 1000.0);
+        let [_, discard, _] = save_buttons(&g);
+        let (x, y) = center(discard);
+        assert!(s.unsaved_press(&g, x, y));
+        close_all_the_way(&mut s);
+        assert_eq!(file(&dir), at_save);
+        drop(s);
+        if older {
+            let path = dir.join("manifest.toml");
+            let text = std::fs::read_to_string(&path).unwrap();
+            let old = text.lines().find(|l| l.starts_with("saved_step")).unwrap();
+            let text = text.replace(old, &format!("saved_step = {step}"));
+            std::fs::write(&path, text).unwrap();
+        }
+
+        let (_tmp, mut s, _root) = kept("in-place-again");
+        s.start_file_request(FileRequest::Open, &dir);
+        s.wait_for_open_for_test();
+        assert_eq!(s.song.dir(), Some(dir.clone()), "{:?}", s.error);
+        assert_eq!(names(&s), ["Master", "again", "saved"], "older: {older}");
+        assert_eq!(mark(&s), SaveMark::Saved);
+        assert_eq!(drafts(&s), 1, "older: {older}");
+    }
+}
+
 #[test]
 fn a_new_song_not_saved_goes_to_the_trash_and_off_the_list() {
     let (_tmp, mut s, root) = kept("trash");
