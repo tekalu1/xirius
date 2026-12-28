@@ -150,6 +150,8 @@ pub struct SongRow {
     pub name: String,
     /// When it was last saved, in seconds since the Unix epoch.
     pub saved: u64,
+    /// The host's mark of where it is kept.
+    pub(crate) place: u64,
 }
 
 /// How far opening a song of the host has come.
@@ -240,9 +242,9 @@ pub struct Remote {
     pub(crate) serving: update::host::Serving,
     /// The update this device asked of a host, followed ([`update`]).
     pub(crate) following: Option<update::near::Following>,
-    /// The song the host had open as it closed for its update, opened again once it is back,
-    /// and since when.
-    pub(crate) reopen: Option<(String, Instant)>,
+    /// The song to open again on the host, which started again (for its update, or after it
+    /// went down), and since when.
+    pub(crate) reopen: Option<(update::near::Wanted, Instant)>,
     /// How the device opens here ([`crate::studio::Studio::remote_start_tick`]); `None` in a
     /// script's window, which never opens it.
     opener: Option<Opener>,
@@ -600,6 +602,12 @@ impl Remote {
     /// Asks the host to open a new song.
     pub fn new_song(&mut self) -> Result<(), RemoteError> {
         self.ask(xirius_remote::proto::ToHost::New)
+    }
+
+    /// Asks the host, which has no song open, to open the one this device shows again: by its
+    /// number in the list, or a new one.
+    fn reopen_song(&mut self, number: Option<u32>) -> Result<(), RemoteError> {
+        self.ask(xirius_remote::proto::ToHost::Reopen { number })
     }
 
     fn ask(&mut self, ask: xirius_remote::proto::ToHost) -> Result<(), RemoteError> {
@@ -985,6 +993,8 @@ impl crate::studio::Studio {
         }
         if self.song.shadow().is_some() {
             link.again();
+            // The host says over this link whether the song is open there.
+            self.remote.reopen = None;
         }
         self.remote.near = Some(link);
     }
@@ -1126,6 +1136,13 @@ impl crate::studio::Studio {
         if self.song.shadow().is_none() {
             return;
         }
+        self.remote.reopen = None;
+        self.let_song_go(host);
+    }
+
+    /// The host's song is not shown here any more: this device's own song, sound and start
+    /// screen come back, the host chosen on it while there is a link to it.
+    fn let_song_go(&mut self, host: DeviceId) {
         self.song = crate::song::Song::empty_after(&self.song);
         self.transport.far = None;
         self.transport.playing = false;

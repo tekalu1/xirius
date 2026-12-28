@@ -6973,7 +6973,7 @@ title = "「最近の曲」をスタート画面に並べ、起動したとき�
 area = "UI"
 phase = "v1"
 source = "mockups/start.md § 04 最初の曲（UI-077・UI-078・PRJ-017） ; mockups/start-decisions.md"
-done_when = "起動は前回の曲を開かずスタート画面を出す（落ちた曲の復元だけは直接開く）。スタート画面の「最近の曲」は新しい順に 12 曲まで出て、サンプルの曲が最後に「サンプル」の印付きで並ぶ。はじめての起動はサンプルの曲だけが並ぶ"
+done_when = "起動は前回の曲を開かずスタート画面を出す（落ちた後も同じ）。スタート画面の「最近の曲」は新しい順に 12 曲まで出て、サンプルの曲が最後に「サンプル」の印付きで並ぶ。はじめての起動はサンプルの曲だけが並ぶ"
 status = "done"
 note = "2026-11-03 の利用者の決定（UI-350）で、起動は前回の曲を開かずスタート画面を出す。最近の曲とサンプルの曲はスタート画面の一覧へ移した。done_when も今の動きに書き換えた（UI-070 と同じ扱い）"
 
@@ -8654,12 +8654,14 @@ area = "UI"
 phase = "v1.1"
 source = "2026-11-03 の利用者の決定"
 after = ["UI-261", "PRJ-029"]
-done_when = "起動すると前回の曲を開かず、ロゴだけの帯の下に「新規 Ctrl+N」「開く… Ctrl+O」「DAWproject を開く…」と、検索付きの「最近の曲」の一覧（最後にサンプル）を出し、一番上の行が選ばれて Enter・クリックで開く。はじめての起動はサンプルだけで検索を出さず新規にフォーカス、落ちた後の復元は直接開く。Tab・↑↓・Home・End・Enter・文字入力・Ctrl+N・Ctrl+O が働き、中身 520 px 未満は 1 列。開くのを中止するとスタート画面に戻り中止した行が選ばれたまま。新しい曲の画面は入口の 3 つだけで、狭い窓では詰める。オーディオデバイスが無いときは両方の画面に「オーディオデバイスなし」（「再スキャン」「オーディオの設定…」）。テスト音は設定のオーディオの出力だけで、鳴らす間だけ L・R の 120×6 px のメーター。開く進捗の「中止 Esc」は中身の幅で保存の幕と同じ部品。曲の名前のメニューの「閉じる」（Ctrl+W）で曲を閉じてスタート画面へ戻り（未保存は既存の保存の確認）、終了は Ctrl+Q・Alt+F4 だけ。Studio Pro の配置の取り込みの Close も「閉じる」へ向く。窓を開かない試験と、両テーマ・広い窓と狭い窓の撮影で確かめる"
+done_when = "起動すると前回の曲を開かず、ロゴだけの帯の下に「新規 Ctrl+N」「開く… Ctrl+O」「DAWproject を開く…」と、検索付きの「最近の曲」の一覧（最後にサンプル）を出し、一番上の行が選ばれて Enter・クリックで開く。はじめての起動はサンプルだけで検索を出さず新規にフォーカス、落ちた後の起動も同じで、落ちた曲は一覧から選ぶと最後の操作まで戻る。Tab・↑↓・Home・End・Enter・文字入力・Ctrl+N・Ctrl+O が働き、中身 520 px 未満は 1 列。開くのを中止するとスタート画面に戻り中止した行が選ばれたまま。新しい曲の画面は入口の 3 つだけで、狭い窓では詰める。オーディオデバイスが無いときは両方の画面に「オーディオデバイスなし」（「再スキャン」「オーディオの設定…」）。テスト音は設定のオーディオの出力だけで、鳴らす間だけ L・R の 120×6 px のメーター。開く進捗の「中止 Esc」は中身の幅で保存の幕と同じ部品。曲の名前のメニューの「閉じる」（Ctrl+W）で曲を閉じてスタート画面へ戻り（未保存は既存の保存の確認）、終了は Ctrl+Q・Alt+F4 だけ。Studio Pro の配置の取り込みの Close も「閉じる」へ向く。窓を開かない試験と、両テーマ・広い窓と狭い窓の撮影で確かめる"
 status = "done"
-note = "曲の名前のメニューの「閉じる」（Ctrl+W）は、Mod+W が既定の配置で app.quit に割り当て済みだったため一度保留し、2026-11-03 の利用者の決定で、Ctrl+W を「閉じる」（project.close）に、終了を Ctrl+Q（Mod+Q）と Alt+F4（OS の窓を閉じる経路）だけにした。決定の文の「Mod+F4」は Windows では Ctrl+F4 になるので、同じ日の利用者の決定で Windows の慣例（Ctrl+F4 = 文書を閉じる、Alt+F4 = アプリを終わる）に合わせ、Ctrl+F4（Mod+F4）も「閉じる」（project.close）に割り当てた。Alt+F4 は OS の予約のまま窓を閉じる経路で終わる。PRJ-029 の、起動の採用前に中止したとき次回の起動先を保つ扱い（preserve_startup_open）は外した: 起動で前回の曲を開かなくなり、中止はスタート画面へ戻って中止した行を選んだままにするため、保つ先が無い。曲の中から始めた開くのを中止したときは、これまでどおり元の曲を保つ。行を開く操作は、2026-11-15 の利用者の決定でダブルクリックから 1 回のクリックに変えた（選ぶのは ↑↓・Home・End と右クリックだけ）"
+note = "曲の名前のメニューの「閉じる」（Ctrl+W）は、Mod+W が既定の配置で app.quit に割り当て済みだったため一度保留し、2026-11-03 の利用者の決定で、Ctrl+W を「閉じる」（project.close）に、終了を Ctrl+Q（Mod+Q）と Alt+F4（OS の窓を閉じる経路）だけにした。決定の文の「Mod+F4」は Windows では Ctrl+F4 になるので、同じ日の利用者の決定で Windows の慣例（Ctrl+F4 = 文書を閉じる、Alt+F4 = アプリを終わる）に合わせ、Ctrl+F4（Mod+F4）も「閉じる」（project.close）に割り当てた。Alt+F4 は OS の予約のまま窓を閉じる経路で終わる。PRJ-029 の、起動の採用前に中止したとき次回の起動先を保つ扱い（preserve_startup_open）は外した: 起動で前回の曲を開かなくなり、中止はスタート画面へ戻って中止した行を選んだままにするため、保つ先が無い。曲の中から始めた開くのを中止したときは、これまでどおり元の曲を保つ。行を開く操作は、2026-11-15 の利用者の決定でダブルクリックから 1 回のクリックに変えた（選ぶのは ↑↓・Home・End と右クリックだけ）。落ちた曲をスタート画面を通さず開く扱いは、2026-12-28 の利用者の決定で外した"
 tests = [
     "xirius-ui save_flow_tests::every_key_the_start_screen_shows_does_what_its_button_does",
     "xirius-ui save_flow_tests::a_click_on_a_row_of_the_start_screen_opens_that_song",
+    "xirius-ui opening::tests::a_start_opens_nothing_and_shows_the_start_screen_at_once",
+    "xirius-ui keep::tests::after_a_crash_the_start_screen_shows_and_the_song_chosen_there_comes_back_whole",
 ]
 
 [[item]]
@@ -9439,7 +9441,7 @@ area = "ARC"
 phase = "v1.1"
 source = "2026-12-25 の持ち主の依頼（離れた自分の PC からの操作）"
 after = ["UI-391"]
-done_when = "再生中・編集中・保存中に切っても、つなぎ直した後に両側の曲が一致し、同じコマンドが 2 回実行されない。切れている間は編集を断り、理由を画面に出す"
+done_when = "再生中・編集中・保存中に切っても、つなぎ直した後に両側の曲が一致し、同じコマンドが 2 回実行されない。切れている間は編集を断り、理由を画面に出す。ホストの Xirius が落ちて起動し直しても、同じ曲が手元から開き直され、続きから操作できる"
 status = "done"
 tests = [
     "xirius-ui remote::tests::resume::an_edit_and_a_save_cut_anywhere_on_their_way_run_once_when_the_link_is_back",
@@ -9452,6 +9454,12 @@ tests = [
     "xirius-ui remote::tests::resume::edits_kept_while_the_link_was_down_do_not_go_to_another_song_opened_on_the_host",
     "xirius-ui remote::tests::resume::an_edit_whose_answer_was_cut_is_not_sent_again_to_a_host_started_again",
     "xirius-ui remote::tests::resume::the_metronome_goes_on_as_it_was_unless_a_person_changed_it_on_the_host",
+    "xirius-ui remote::tests::press::the_song_edited_here_opens_again_on_a_host_that_went_down",
+    "xirius-ui remote::tests::press::a_song_opened_at_the_host_after_it_went_down_stays_open_there",
+    "xirius-ui remote::tests::press::a_song_that_does_not_open_again_leaves_the_host_s_songs_on_the_start_screen",
+    "xirius-ui remote::tests::resume::an_edit_cut_as_the_host_goes_down_is_said_once_its_song_is_open_again",
+    "xirius-ui remote::tests::resume::edits_waiting_for_a_song_that_does_not_open_again_are_said_too",
+    "xirius-ui remote::tests::resume::a_song_opened_at_the_host_while_this_side_asks_for_its_own_again_stays",
     "xirius-ui remote::tests::resume::edits_made_while_another_song_opens_on_the_host_do_not_land_on_it",
     "xirius-ui remote::tests::resume::a_host_that_says_nothing_for_seconds_is_said_not_to_answer_and_takes_no_new_edit",
     "xirius-ui remote::tests::resume::a_host_with_nothing_to_say_is_never_said_not_to_answer",

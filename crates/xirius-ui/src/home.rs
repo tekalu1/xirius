@@ -1,5 +1,6 @@
-//! The start screen (UI-350): what the window shows when it opens. A song from the last time
-//! does not open by itself; the song a crash interrupted does (PRJ-012).
+//! The start screen (UI-350): what the window shows when it opens. No song opens by itself:
+//! one a crash interrupted waits in the list like any other, and comes back whole once it is
+//! chosen (PRJ-012).
 //!
 //! Under the bar with only the logo: 「新規」「開く…」「DAWproject を開く…」 at the left, and
 //! 「最近の曲」 at the right, a [`PickList`] with its search, newest first, the sample last with

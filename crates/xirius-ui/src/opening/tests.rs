@@ -37,7 +37,6 @@ fn every_entry_returns_before_worker_io_and_blocks_input_before_the_veil() {
         "new",
         "sample",
         "dawproject",
-        "startup",
         "command",
         "version",
     ] {
@@ -78,14 +77,6 @@ fn every_entry_returns_before_worker_io_and_blocks_input_before_the_veil() {
         match entry {
             "new" => s.start_leaving(Leave::New),
             "sample" => s.start_leaving(Leave::Sample),
-            // The start opens only the song a crash interrupted (UI-350, PRJ-012).
-            "startup" => {
-                std::fs::write(target.join("session.lock"), u32::MAX.to_string()).unwrap();
-                let keep = crate::keep::Keep::at(tmp.path().join("keep"));
-                keep.remember(&target, "target", false, 1);
-                keep.settle_recent();
-                s.start_keeping(keep);
-            }
             "command" => {
                 assert!(s.run_command("project.open", json!({"path":target})));
             }
@@ -481,10 +472,16 @@ fn esc_during_retirement_has_no_cancel_control_or_cancellation_promise() {
     drop(observe);
 }
 
-/// Without a crash the start opens nothing, not even the song the last window had: the start
-/// screen stays, and nothing is said (UI-350).
+/// The start asks for no song at all, whether the last window closed on one or went down with
+/// it: the start screen shows at once, and nothing is said (UI-350, PRJ-012).
 #[test]
-fn a_startup_without_a_crash_stays_on_the_start_screen() {
+fn a_start_opens_nothing_and_shows_the_start_screen_at_once() {
+    for down in [false, true] {
+        start_on_the_start_screen(down);
+    }
+}
+
+fn start_on_the_start_screen(down: bool) {
     let tmp = crate::shot::TestFolder::new("xirius-ui-open-startup-");
     let path = tmp.path().join("song");
     let root = tmp.path().join("keep");
@@ -493,10 +490,15 @@ fn a_startup_without_a_crash_stays_on_the_start_screen() {
     drop(seed);
     let keep = crate::keep::Keep::at(root.clone());
     keep.remember(&path, "song", false, 1);
-    keep.closed_with(&crate::keep::LastOpen::Song(path.clone()));
+    if down {
+        std::fs::write(path.join("session.lock"), u32::MAX.to_string()).unwrap();
+    } else {
+        keep.closed_with(&crate::keep::LastOpen::Song(path.clone()));
+    }
     let mut s = Studio::new(Song::empty());
     keep.settle_recent();
     s.start_keeping(crate::keep::Keep::at(root));
+    assert!(s.opening.is_none() && !s.input_blocked(), "{down}");
     finish(&mut s);
     assert_eq!(s.song.dir(), None);
     assert!(s.home_shown());

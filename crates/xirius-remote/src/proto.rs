@@ -104,8 +104,12 @@ pub enum ToHost {
     /// the whole song when its own differs.
     Check { seen: u64, hash: String },
     /// The near side lost its copy (it reconnected): the whole song, please, the one open
-    /// there now.
+    /// there now. With none open, the answer is [`ToNear::NoSong`].
     Resend,
+    /// After [`ToNear::NoSong`]: opens the song the near side still shows, by its number in
+    /// [`ToNear::Songs`], or a new one again. A song somebody opened there meanwhile is used as
+    /// it is.
+    Reopen { number: Option<u32> },
     /// Nothing else to say: the near side is still there. Sent every [`HERE_EVERY`] that
     /// nothing else is; the host gives the song back after [`GONE_AFTER`] without a word.
     Here,
@@ -145,6 +149,8 @@ pub struct Head {
     pub unsaved: bool,
     /// The song's name.
     pub name: String,
+    /// The mark of where the song is kept ([`SongEntry::place`]); none for one not kept yet.
+    pub place: Option<u64>,
     /// What the host's top bar says of saving it, for the near side to say the same.
     pub mark: SaveState,
 }
@@ -207,6 +213,9 @@ pub enum ToNear {
     Playing(Playing),
     /// The recent songs: names, times and numbers, never their paths.
     Songs { songs: Vec<SongEntry> },
+    /// No song is open there (Xirius started again, and is on its start screen): there is
+    /// none to answer [`ToHost::Resend`] with.
+    NoSong,
     /// Opening a song: how far it has come.
     Opening { stage: Stage },
     /// The host's song has unsaved changes and would be replaced.
@@ -237,6 +246,9 @@ pub struct SongEntry {
     pub name: String,
     /// When it was last saved, in seconds since the Unix epoch.
     pub saved: u64,
+    /// The mark of where it is kept, never the path: the same each time Xirius starts there,
+    /// and another for each song, whatever its name.
+    pub place: u64,
 }
 
 /// How far opening a song has come on the host.
@@ -359,6 +371,7 @@ mod tests {
             },
             ToHost::Play(Play::Seek { at: 960 }),
             ToHost::Open { number: 2 },
+            ToHost::Reopen { number: None },
             ToHost::Answer {
                 choice: Answer::Discard,
             },
@@ -386,7 +399,9 @@ mod tests {
             result: Ok(serde_json::json!({"rows": []})),
         });
         assert_eq!(decode::<ToNear>(&encode(&more)).unwrap(), more);
-        assert_eq!(decode::<ToNear>(&encode(&ToNear::Here)), Ok(ToNear::Here));
+        for told in [ToNear::Here, ToNear::NoSong] {
+            assert_eq!(decode::<ToNear>(&encode(&told)), Ok(told));
+        }
         assert_eq!(
             decode::<ToHost>(br#"{"t":"more","m":"format_disk"}"#),
             Err(Malformed)

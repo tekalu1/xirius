@@ -53,6 +53,7 @@ pub fn sample_songs() -> Vec<SongRow> {
         number: i as u32,
         name: name.to_string(),
         saved: now.saturating_sub(ago),
+        place: i as u64,
     })
     .collect()
 }

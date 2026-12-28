@@ -2371,6 +2371,31 @@ fn start_again(s: &mut Studio, other: &mut Studio, folder: &std::path::Path, nam
     }
 }
 
+/// The host's Xirius goes down as a killed process does, its song's mark left, and starts again
+/// on what it kept in `keep`: on its start screen. Returns the one gone.
+fn go_down(host: &mut Studio, keep: std::path::PathBuf) -> Studio {
+    let empty = || Studio::new(crate::song::Song::empty());
+    let mut gone = std::mem::replace(host, empty());
+    gone.keep.settle_recent();
+    let dir = gone.song.record_dir();
+    let song = std::mem::replace(&mut gone.song, crate::song::Song::empty());
+    song.simulate_crash();
+    if let Some(dir) = dir {
+        std::fs::write(dir.join("session.lock"), u32::MAX.to_string()).unwrap();
+    }
+    host.start_keeping(crate::keep::Keep::at(keep));
+    host.wait_for_open_for_test();
+    assert!(host.home_shown(), "nothing opens by itself");
+    gone
+}
+
+/// Opens the song in `dir` on `s`, as the person there does.
+fn opens(s: &mut Studio, dir: &std::path::Path) {
+    s.finish_file_request_sync(crate::studio::FileRequest::Open, dir);
+    assert_eq!(s.error, None);
+    assert_eq!(s.song.record_dir().as_deref(), Some(dir));
+}
+
 /// Waits for the save of 「ほかの PC からの操作を許可」 to end, and returns how.
 fn accepting_saved(host: &mut Studio, near: &mut Studio) -> Result<(), super::RemoteError> {
     let mut saved = None;

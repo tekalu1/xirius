@@ -90,6 +90,11 @@ impl Button {
     }
 }
 
+/// Said of edits made here that the host never answered.
+pub(crate) fn unsent_text(unsent: usize) -> String {
+    format!("最後の変更 {unsent} 件は届いていないかもしれません")
+}
+
 /// What a card says.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Card {
@@ -152,9 +157,7 @@ impl Card {
             Card::Again { .. } => NO_EDIT.into(),
             Card::Silent { .. } => NO_EDIT_SILENT.into(),
             Card::Lost { unsent: 0, .. } => KEPT.into(),
-            Card::Lost { unsent, .. } => {
-                format!("最後の変更 {unsent} 件は届いていないかもしれません")
-            }
+            Card::Lost { unsent, .. } => unsent_text(*unsent),
             Card::Using { song, .. } => song.clone(),
         }
     }

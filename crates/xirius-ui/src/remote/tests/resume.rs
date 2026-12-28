@@ -876,3 +876,111 @@ fn a_link_cut_again_and_again_leaves_one_song_with_each_edit_once() {
         p.near.project().content_hash()
     );
 }
+
+/// As [`cuttable_saved`], the host's song in its list of recent ones, and before it a newer one
+/// of the same name.
+/// Returns the folder the host keeps things in, and the other song's.
+fn cuttable_kept(
+    folder: &std::path::Path,
+) -> (Pair, wire::TestWire, std::path::PathBuf, std::path::PathBuf) {
+    let (mut p, way) = cuttable_saved(folder);
+    let (keep, other) = (folder.join("keep"), folder.join("Other"));
+    let mut o = Studio::new(crate::song::Song::empty());
+    o.song.save_as(&other).unwrap();
+    drop(o);
+    p.host.keep = crate::keep::Keep::at(keep.clone());
+    let song = p.host.song.record_dir().unwrap();
+    for dir in [&song, &other] {
+        let now = xirius_core::store::now_ms();
+        p.host.keep.remember(dir, "Song", false, now);
+    }
+    p.host.keep.settle_recent();
+    (p, way, keep, other)
+}
+
+/// An edit cut on its way there or back as Xirius on the host goes down: the song opened again
+/// there has it once or not at all, it is not sent again, and it is said as before.
+#[test]
+fn an_edit_cut_as_the_host_goes_down_is_said_once_its_song_is_open_again() {
+    for at in [0, 5, 15] {
+        let folder = tempfile::tempdir().unwrap();
+        let (mut p, way, keep, _) = cuttable_kept(folder.path());
+        let song = p.host.song.record_dir();
+        p.near
+            .song
+            .run("track.add.audio", json!({"name": "Once"}))
+            .unwrap();
+        for _ in 0..at {
+            p.step();
+        }
+        let ran = named(&p.host, "Once");
+        assert_eq!(ran, usize::from(at == 15), "{at}");
+        cut(&mut p, &way);
+        super::go_down(&mut p.host, keep);
+        relink(&mut p);
+        p.until_heard(|p| resumed(p) && p.near.remote.opening().is_none());
+        assert_eq!(p.host.song.record_dir(), song, "{at}");
+        assert_eq!(dropped(&p), 1, "{at}");
+        assert_eq!(p.near.error, Some(crate::remote::link::reopened_text(1)));
+        p.settle();
+        assert_eq!(named(&p.host, "Once"), ran, "{at}: not run again");
+        assert_eq!(named(&p.near, "Once"), ran, "{at}");
+    }
+}
+
+/// Edits not answered as the host went down, and the song is gone from there: the start screen
+/// says both that it did not open and how many may not have reached it.
+#[test]
+fn edits_waiting_for_a_song_that_does_not_open_again_are_said_too() {
+    let folder = tempfile::tempdir().unwrap();
+    let (mut p, way, keep, _) = cuttable_kept(folder.path());
+    let song = p.host.song.record_dir().unwrap();
+    for _ in 0..2 {
+        p.near
+            .song
+            .run("track.add.audio", json!({"name": "Lost"}))
+            .unwrap();
+    }
+    cut(&mut p, &way);
+    super::go_down(&mut p.host, keep);
+    std::fs::remove_dir_all(&song).unwrap();
+    relink(&mut p);
+    p.until_heard(|p| p.near.home_shown());
+    assert!(p.near.song.shadow().is_none());
+    assert_eq!(
+        p.near.error.as_deref(),
+        Some("曲を開けませんでした。最後の変更 2 件は届いていないかもしれません")
+    );
+    assert_eq!(dropped(&p), 2);
+}
+
+/// Somebody at the host opens another song at any moment while this side finds the host on its
+/// start screen and asks for its own song again: theirs stays, and is the one shown here.
+#[test]
+fn a_song_opened_at_the_host_while_this_side_asks_for_its_own_again_stays() {
+    let mut late = 0;
+    for at in 0..=36 {
+        let folder = tempfile::tempdir().unwrap();
+        let (mut p, way, keep, other) = cuttable_kept(folder.path());
+        cut(&mut p, &way);
+        super::go_down(&mut p.host, keep);
+        relink(&mut p);
+        for _ in 0..at {
+            p.step();
+        }
+        if p.host.opening.is_some() || p.host.home.is_none() {
+            // This side's song was asked for first.
+            late += 1;
+            continue;
+        }
+        super::opens(&mut p.host, &other);
+        p.until_heard(|p| resumed(p) && p.near.remote.opening().is_none());
+        for _ in 0..60 {
+            p.step();
+        }
+        p.settle();
+        assert_eq!(p.host.song.record_dir().as_deref(), Some(&*other), "{at}");
+        assert_eq!(p.near.error, None, "{at}");
+    }
+    assert!((1..30).contains(&late), "both ways were tried: {late}");
+}
