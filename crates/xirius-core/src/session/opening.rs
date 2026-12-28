@@ -854,11 +854,14 @@ pub(crate) mod io {
         super::before("write", path.as_ref())?;
         std::fs::write(path, bytes)
     }
-    pub fn exists(path: &Path) -> bool {
-        metadata(path).is_ok()
-    }
-    pub fn is_file(path: &Path) -> bool {
-        metadata(path).is_ok_and(|m| m.is_file())
+    /// Whether `path` is there. An error when that cannot be told: a file a service holds, or on
+    /// a drive that does not answer, is not one that is gone.
+    pub fn there(path: &Path) -> std::io::Result<bool> {
+        match metadata(path) {
+            Ok(_) => Ok(true),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(e),
+        }
     }
 }
 

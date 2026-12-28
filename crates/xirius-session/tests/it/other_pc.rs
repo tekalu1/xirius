@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use xirius_core::command::Author;
 use xirius_core::model::Project;
-use xirius_core::session::holder::{Pc, PcId};
-use xirius_core::session::{RunOptions, RunResult, Session, keep_received};
+use xirius_core::session::holder::{self, Pc, PcId};
+use xirius_core::session::{Left, RunOptions, RunResult, Session, keep_received};
 use xirius_core::store::{Store, VersionKind};
 use xirius_session::cleanup::{self, Closed, Trash};
 use xirius_session::commands::{self, shared_registry};
@@ -163,6 +163,57 @@ fn a_song_another_pc_opened_is_not_cleaned_up_by_itself_once_it_is_closed() {
     assert!(!stray.exists());
 }
 
+/// A service brings the files of another PC in any order: its takes may come before its folder
+/// does. Their names say whose they are.
+#[test]
+fn a_take_of_another_pc_that_came_before_its_folder_is_not_cleaned_up_by_itself() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("song");
+    let mut s = Session::with_registry(Project::new("song"), shared_registry());
+    s.save_as(&dir).unwrap();
+    let project = Arc::new(s.project().clone());
+    drop(s);
+    assert!(!holder::shared(&dir), "no other PC's folder has come");
+    let takes = dir.join("Media/Recordings");
+    std::fs::create_dir_all(&takes).unwrap();
+    let mine = format!("Vocal-{}-1.wav", Pc::this().id.short());
+    let theirs = ["Vocal-b83e55-1 (2).wav", "Vocal-b83e55-1.wav"];
+    // No id: a take of the first PC of a song, and one a person named.
+    let plain = ["Vocal-1.wav", "b83e55-1.wav"];
+    for name in theirs.iter().chain(&plain).copied().chain([mine.as_str()]) {
+        std::fs::write(takes.join(name), b"RIFF").unwrap();
+    }
+    let paths = |names: &[&str]| {
+        let mut all: Vec<_> = names
+            .iter()
+            .map(|n| format!("Media/Recordings/{n}"))
+            .collect();
+        all.sort();
+        all
+    };
+
+    // As `xirius play` and the MCP server ask at the end, and as the app does.
+    let mut s = Session::open_with(&dir, shared_registry()).unwrap();
+    attach(&mut s, root.path());
+    let mut opts = RunOptions::human();
+    opts.dry_run = true;
+    let own = json!({ "own": true });
+    let own = own.as_object().unwrap();
+    let r = commands::run(&mut s, None, "project.cleanup", own, &opts).unwrap();
+    let gone = [plain[0], plain[1], mine.as_str()];
+    assert_eq!(r.data["files"], json!(paths(&gone)));
+    drop(s);
+    let closed = Closed::new(project, dir.clone(), bin(root.path()));
+    let out = closed.run(&AtomicBool::new(false)).unwrap();
+    assert_eq!(out.data["moved"], json!(paths(&gone)), "{}", out.message);
+    assert_eq!(out.data["kept"], json!(2));
+
+    // Asked for, they are listed.
+    let mut s = Session::open_with(&dir, shared_registry()).unwrap();
+    attach(&mut s, root.path());
+    assert_eq!(cleaned(&mut s, true), paths(&theirs));
+}
+
 /// The history of the first PC, a draft of it, and a song handed over that nobody has opened.
 #[test]
 fn a_recording_only_another_pc_s_files_name_stays_when_the_cleanup_is_asked_for() {
@@ -197,7 +248,13 @@ fn a_recording_only_another_pc_s_files_name_stays_when_the_cleanup_is_asked_for(
         .unwrap();
     let handed = "Media/Recordings/Handed-1.wav";
     let p = named(handed);
-    keep_received(&dir, pc(3).id, "0123", 1, &p).unwrap();
+    let left = Left {
+        song: Arc::new(p),
+        draft: None,
+        at_ms: 1,
+        aside: None,
+    };
+    keep_received(&dir, pc(3).id, "0123", &left).unwrap();
     std::fs::write(dir.join("Media/Recordings/stray.wav"), b"RIFF").unwrap();
 
     let mut s = open(&dir, root.path(), 2);

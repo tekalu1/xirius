@@ -24,7 +24,12 @@ use std::{
 use iroh::endpoint::{Connection, RecvStream, SendStream};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, watch};
-use xirius_core::{delta::SongDelta, model::Project, session::holder::song_hash, store};
+use xirius_core::{
+    delta::SongDelta,
+    model::Project,
+    session::{Left, holder::song_hash},
+    store,
+};
 
 use crate::{
     frame::{FrameError, FrameReader, FrameWriter, SESSION_LIMIT},
@@ -62,9 +67,12 @@ pub(crate) enum Step {
     /// That opening is not open there now.
     NotHere,
     /// Closed: the song as it was, its long texts left out and named in `later`. `at_ms` is
-    /// when its last edit was made there, to be shown.
+    /// when its last edit was made there, to be shown; `aside` the version that keeps there what
+    /// the song does not go on from.
     Song {
         at_ms: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        aside: Option<String>,
         sha256: String,
         song: SongDelta,
         later: Vec<String>,
@@ -81,7 +89,7 @@ const TAKEN_WAIT: Duration = Duration::from_secs(120);
 
 enum Out {
     Step(Step),
-    Song(Arc<Project>, u64),
+    Song(Handed),
 }
 
 /// A device's ask to close a song, on the host. Dropped without an answer, it tells the device
@@ -129,9 +137,9 @@ impl CloseLink {
     }
 
     /// Hands the song over. Called once the song is closed and its draft and its mark are on
-    /// this disk (`Session::leave`, whose `song` and `at_ms` these are).
-    pub fn hand(self, song: Arc<Project>, at_ms: u64) {
-        let _ = self.out.send(Out::Song(song, at_ms));
+    /// this disk (`Session::leave`).
+    pub fn hand(self, left: Left) {
+        let _ = self.out.send(Out::Song(left.into()));
     }
 
     /// Whether the link is gone (the device gave up, or was revoked). A song that is closing
@@ -181,7 +189,7 @@ async fn write_steps(
             }
             Some(Out::Step(last)) => tx.write_json(&last).await,
             None => tx.write_json(&Step::NotHere).await,
-            Some(Out::Song(song, at_ms)) => send_song(&mut tx, song, at_ms).await,
+            Some(Out::Song(handed)) => send_song(&mut tx, handed).await,
         };
         if sent.is_err() {
             // Too large for a frame, or the link is gone: the device finds it in the folder.
@@ -197,8 +205,7 @@ async fn write_steps(
 
 async fn send_song(
     tx: &mut FrameWriter<SendStream>,
-    song: Arc<Project>,
-    at_ms: u64,
+    Handed { song, at_ms, aside }: Handed,
 ) -> Result<(), FrameError> {
     // A song may be megabytes: not on the threads that carry the sound.
     let (body, texts) = tokio::task::spawn_blocking(move || {
@@ -206,6 +213,7 @@ async fn send_song(
         let texts = std::mem::take(&mut whole.blobs);
         let body = proto::encode(&Step::Song {
             at_ms,
+            aside,
             sha256: song_hash(&song),
             song: whole,
             later: texts.keys().cloned().collect(),
@@ -238,6 +246,30 @@ pub struct Handed {
     pub song: Arc<Project>,
     /// When its last edit was made, by that PC's clock.
     pub at_ms: u64,
+    /// The version that keeps what was not saved there, when `song` does not go on from it.
+    pub aside: Option<String>,
+}
+
+impl From<Left> for Handed {
+    fn from(left: Left) -> Handed {
+        Handed {
+            song: left.song,
+            at_ms: left.at_ms,
+            aside: left.aside,
+        }
+    }
+}
+
+/// As it is kept until the song is opened (`xirius_core::session::keep_received`).
+impl From<Handed> for Left {
+    fn from(handed: Handed) -> Left {
+        Left {
+            song: handed.song,
+            draft: None,
+            at_ms: handed.at_ms,
+            aside: handed.aside,
+        }
+    }
 }
 
 /// Why no song came. The device goes on with what is in the folder, whichever it was.
@@ -340,17 +372,18 @@ pub(crate) async fn take(
 ) -> CloseState {
     rx.set_limit(SESSION_LIMIT);
     let cut = CloseState::Without(Without::Cut);
-    let (at_ms, sha256, song, later) = loop {
+    let (at_ms, aside, sha256, song, later) = loop {
         match next(rx, quiet).await {
             Some(Step::Closing) => {}
             Some(Step::Refused { why }) => return CloseState::Refused { why },
             Some(Step::NotHere) => return CloseState::Without(Without::NotHere),
             Some(Step::Song {
                 at_ms,
+                aside,
                 sha256,
                 song,
                 later,
-            }) => break (at_ms, sha256, song, later),
+            }) => break (at_ms, aside, sha256, song, later),
             Some(Step::Texts { .. }) | None => return cut,
         }
     };
@@ -385,6 +418,7 @@ pub(crate) async fn take(
         Ok(Some(song)) => CloseState::Handed(Handed {
             song: Arc::new(song),
             at_ms,
+            aside,
         }),
         _ => cut,
     }
@@ -420,6 +454,7 @@ mod tests {
             Step::NotHere,
             Step::Song {
                 at_ms: 3,
+                aside: Some("v4-b83e55".into()),
                 sha256: "00".into(),
                 song: SongDelta::default(),
                 later: vec!["ff".into()],

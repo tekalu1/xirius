@@ -1513,7 +1513,7 @@ impl SessionExt {
     }
 
     /// `project.cleanup`, unless a recording or an AI's work copy may still need the files.
-    fn cleanup(&self, cx: &ExtContext<'_>, dry: bool) -> CmdResult<Output> {
+    fn cleanup(&self, cx: &ExtContext<'_>, args: &Args, dry: bool) -> CmdResult<Output> {
         let Some(dir) = cx.dir else {
             return Ok(Output::with(
                 "曲が保存されていないため、録音のファイルはありません",
@@ -1536,6 +1536,7 @@ impl SessionExt {
         let own = cleanup::Own {
             uses: Some(cx.uses),
             lane: cx.lane,
+            by_itself: args.flag("own"),
         };
         cleanup::run(cx.project, dir, dry, &self.trash, own)
     }
@@ -1975,7 +1976,7 @@ impl Extension for SessionExt {
                 "プラグインの編集の反映は `xirius play` の中で使用してください",
             )),
             n if RECORD.contains(&n) => self.recording(cx, n, args, dry),
-            CLEANUP => self.cleanup(cx, dry),
+            CLEANUP => self.cleanup(cx, args, dry),
             n if import::NAMES.contains(&n) => {
                 let plan = import::run(cx, args, dry)?;
                 self.pending.extend(plan.edits);

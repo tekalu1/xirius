@@ -401,7 +401,7 @@ fn failures_and_panics_return_lane_history_and_marker() {
 }
 
 #[test]
-fn successful_load_has_six_reads_and_retires_old_marker_before_handoff() {
+fn successful_load_has_seven_reads_and_retires_old_marker_before_handoff() {
     let tmp = tempfile::tempdir().unwrap();
     let a = tmp.path().join("a");
     let b = tmp.path().join("b");
@@ -427,11 +427,15 @@ fn successful_load_has_six_reads_and_retires_old_marker_before_handoff() {
     // This PC's own marks (PRJ-036): the opened song's before it is written, and the old one's.
     let (marks, song): (Vec<_>, Vec<_>) = reads.iter().partition(|p| p.ends_with("open.json"));
     assert_eq!(marks.len(), 2, "{marks:?}");
-    // view, manifest, project, history index, cursor state, versions index:
-    // six reads, down from seven with the second project hash read.
-    assert_eq!(song.len(), 6, "{song:?}");
+    // The mark of the song that closes says what is saved in it, whoever saved it: its project
+    // and its manifest.
+    let (closed, song): (Vec<_>, Vec<_>) = song.into_iter().partition(|p| p.starts_with(&a));
+    assert_eq!(closed.len(), 2, "{closed:?}");
+    // view, manifest, project, history index, cursor state, versions index, and that again for
+    // the mark, which says where this opening's versions begin: another process may add one.
+    assert_eq!(song.len(), 7, "{song:?}");
     assert_eq!(
-        reads.iter().filter(|p| p.ends_with("project.json")).count(),
+        song.iter().filter(|p| p.ends_with("project.json")).count(),
         1
     );
     assert_eq!(reads.len() as u64, job.progress.latest().unwrap().reads);

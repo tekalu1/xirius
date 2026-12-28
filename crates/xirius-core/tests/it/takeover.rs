@@ -6,17 +6,17 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde_json::json;
-use xirius_core::session::holder::{Mark, Opened, Pc};
+use xirius_core::session::holder::{Mark, Marks, Opened, Pc};
 use xirius_core::session::opening::{OpenId, OpenJob, OpenRequest};
 use xirius_core::session::{Leaving, RunOptions, Session, Source, TAKE_OVER, keep_received};
 use xirius_core::store::{Store, VersionKind};
-use xirius_core::{ErrorCode, Project, Registry};
+use xirius_core::{Author, ErrorCode, Project, Registry};
 
 use crate::cloud::{Cloud, files, pc};
 
-const A: u32 = 0xa;
-const B: u32 = 0xb;
-const C: u32 = 0xc;
+pub const A: u32 = 0xa;
+pub const B: u32 = 0xb;
+pub const C: u32 = 0xc;
 
 struct Case {
     _tmp: tempfile::TempDir,
@@ -66,7 +66,7 @@ fn each(f: impl Fn(&mut Case)) {
     }
 }
 
-fn add(s: &mut Session, name: &str) {
+pub fn add(s: &mut Session, name: &str) {
     s.run_value(
         "track.add.audio",
         json!({ "name": name }),
@@ -75,13 +75,13 @@ fn add(s: &mut Session, name: &str) {
     .unwrap();
 }
 
-fn open(dir: &Path, who: u32, agreed: Option<&str>) -> xirius_core::CmdResult<Session> {
+pub fn open(dir: &Path, who: u32, agreed: Option<&str>) -> xirius_core::CmdResult<Session> {
     Session::open_as(dir, Arc::new(Registry::standard()), pc(who), agreed)
 }
 
 /// Lets the song go, which another PC has taken. On a busy PC a look may take longer than it is
 /// waited for.
-fn go(s: &mut Session) {
+pub fn go(s: &mut Session) {
     let until = Instant::now() + Duration::from_secs(60);
     while !s.has_left() {
         assert!(Instant::now() < until, "it was not let go");
@@ -108,7 +108,7 @@ fn see(s: &Session) {
     }
 }
 
-fn names_of(p: &Project) -> Vec<String> {
+pub fn names_of(p: &Project) -> Vec<String> {
     p.tracks
         .values()
         .map(|t| t.name.clone())
@@ -116,17 +116,17 @@ fn names_of(p: &Project) -> Vec<String> {
         .collect()
 }
 
-fn names(s: &Session) -> Vec<String> {
+pub fn names(s: &Session) -> Vec<String> {
     names_of(s.project())
 }
 
-fn mark(dir: &Path, who: u32) -> Option<Mark> {
+pub fn mark(dir: &Path, who: u32) -> Option<Mark> {
     let path = dir.join(pc(who).id.folder()).join("open.json");
     serde_json::from_slice(&std::fs::read(path).ok()?).ok()
 }
 
 /// The songs the versions `s` lists as drafts hold.
-fn drafts(s: &Session) -> Vec<Vec<String>> {
+pub fn drafts(s: &Session) -> Vec<Vec<String>> {
     let store = s.store().unwrap();
     store
         .list_versions()
@@ -153,7 +153,7 @@ fn the_song_the_other_pc_hands_over_goes_on_here_unsaved() {
         assert!(left.draft.is_some());
         assert_eq!(mark(&c.b, B).unwrap().state, Opened::Handed);
         // Nothing of it has come yet but the song itself, over the network.
-        keep_received(&c.a, pc(A).id, &opening, left.at_ms, &left.song).unwrap();
+        keep_received(&c.a, pc(A).id, &opening, &left).unwrap();
         let mut a = open(&c.a, A, Some(&opening)).unwrap();
 
         assert_eq!(names(&a), ["saved", "not saved"]);
@@ -281,7 +281,7 @@ fn giving_up_after_the_other_pc_closed_leaves_the_song_to_go_on_from_later() {
         let opening = b.opening().unwrap().to_string();
         let left = b.leave(Leaving::Asked).unwrap();
         c.sync();
-        keep_received(&c.a, pc(A).id, &opening, left.at_ms, &left.song).unwrap();
+        keep_received(&c.a, pc(A).id, &opening, &left).unwrap();
         let before = files(&c.a);
 
         let id = OpenId {
@@ -865,7 +865,8 @@ fn a_look_reads_the_marks_only_when_they_change() {
         b.step_aside().unwrap();
     }
     let after = held(&b);
-    assert!(after.0 >= looks + 50);
+    // One that comes while another looks has what that one saw.
+    assert!(after.0 > looks + 20, "{looks} to {}", after.0);
     assert_eq!(after.1, reads, "nothing changed");
 }
 
@@ -1387,4 +1388,304 @@ fn a_person_is_told_of_edits_that_were_a_draft_already() {
         );
         assert_eq!(drafts(&s), [["saved", "1"]]);
     });
+}
+
+fn autosaves(s: &mut Session, n: usize) {
+    s.auto_interval_ms = 0;
+    for i in 0..n {
+        add(s, &format!("t{i}"));
+        s.autosave_if_due(u64::MAX).unwrap().unwrap();
+    }
+}
+
+#[test]
+fn edits_left_are_not_pushed_out_by_the_drafts_of_the_timer() {
+    each(|c| {
+        // The same whether the edits left were the timer's draft already.
+        for timed in [false, true] {
+            let mut b = match Marks::read(&c.b) {
+                Ok(m) if !m.pcs.is_empty() => {
+                    let taken = m.elsewhere(pc(B).id).map(|m| m.opening.clone());
+                    open(&c.b, B, taken.as_deref()).unwrap()
+                }
+                _ => c.opened_by_b(),
+            };
+            let late = format!("late {timed}");
+            add(&mut b, &late);
+            if timed {
+                b.auto_interval_ms = 0;
+                b.autosave_if_due(u64::MAX).unwrap().unwrap();
+            }
+            c.sync();
+            let a = open(&c.a, A, b.opening()).unwrap();
+            c.sync();
+            go(&mut b);
+            c.sync();
+            drop(a);
+            c.sync();
+            let mut b = open(&c.b, B, None).unwrap();
+            autosaves(&mut b, 25);
+            let all = b.store().unwrap().own_versions().unwrap();
+            let count = |left| {
+                let of = all.iter().filter(|v| v.kind == VersionKind::Auto);
+                of.filter(|v| v.left == left).count()
+            };
+            assert_eq!(count(false), xirius_core::session::AUTO_KEEP);
+            let kept = drafts(&b);
+            assert!(
+                kept.iter().any(|d| d.last() == Some(&late)),
+                "{late}: {kept:?}"
+            );
+            // The list while the drafts are still being written says the same.
+            assert_eq!(b.versions().unwrap().len(), kept_versions(&b));
+            b.save().unwrap();
+            drop(b);
+            c.sync();
+        }
+    });
+}
+
+fn kept_versions(s: &Session) -> usize {
+    s.store().unwrap().list_versions().unwrap().len()
+}
+
+#[test]
+fn no_more_edits_left_are_kept_than_drafts_of_the_timer() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut s = Session::new("Night Walk").on_pc(pc(B));
+    s.save_as(tmp.path().join("song")).unwrap();
+    autosaves(&mut s, 3);
+    let store = s.store().unwrap().clone();
+    let mut p = Project::new("Night Walk");
+    for n in 0..30 {
+        p.name = format!("{n}");
+        let v = store.keep_left(1, "下書き", &p).unwrap();
+        assert!(v.left);
+        assert_eq!(store.keep_left(1, "下書き", &p).unwrap().id, v.id);
+    }
+    store.prune_auto(20).unwrap();
+    let all = store.own_versions().unwrap();
+    assert_eq!(all.iter().filter(|v| v.left).count(), 20);
+    let timed = all
+        .iter()
+        .filter(|v| v.kind == VersionKind::Auto && !v.left);
+    assert_eq!(timed.count(), 3);
+    // An older Xirius does not know the field, and reads the list without it.
+    let text = std::fs::read_to_string(store.dir.join("versions/index.json")).unwrap();
+    assert_eq!(text.matches("\"left\"").count(), 20);
+}
+
+/// Brings the files of `from` that `which` names to `to`, and no others.
+pub fn bring(from: &Path, to: &Path, which: impl Fn(&str) -> bool) {
+    for (file, bytes) in files(from) {
+        if which(&file.to_string_lossy().replace('\\', "/")) {
+            let path = to.join(&file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, bytes).unwrap();
+        }
+    }
+}
+
+pub fn two_folders() -> (tempfile::TempDir, PathBuf, PathBuf) {
+    let tmp = tempfile::tempdir().unwrap();
+    let (a, b) = (tmp.path().join("a"), tmp.path().join("b"));
+    (tmp, a, b)
+}
+
+fn save_times(dir: &Path) -> Vec<u64> {
+    let all = Store::new(dir).own_versions().unwrap();
+    all.iter()
+        .filter(|v| v.kind == VersionKind::Named)
+        .map(|v| v.created_ms)
+        .collect()
+}
+
+#[test]
+fn a_song_whose_last_save_has_not_come_says_it_may_not_be_the_newest() {
+    // The mark alone has come of the save, and then the list of versions too.
+    for listed in [false, true] {
+        let (_tmp, a_dir, b_dir) = two_folders();
+        let mut b = Session::new("Night Walk").on_pc(pc(B));
+        add(&mut b, "saved");
+        b.save_as(&b_dir).unwrap();
+        bring(&b_dir, &a_dir, |_| true);
+        std::thread::sleep(Duration::from_millis(5));
+        add(&mut b, "newer");
+        b.save().unwrap();
+        drop(b);
+        let left = mark(&b_dir, B).unwrap().left.unwrap();
+        let hash = Store::new(&b_dir).project_hash().unwrap().unwrap();
+        assert_eq!(left.sha256, hash);
+        bring(&b_dir, &a_dir, |f| {
+            f.starts_with("pc-") || listed && f.starts_with("versions/")
+        });
+
+        let mut a = open(&a_dir, A, None).unwrap();
+        assert_eq!(names(&a), ["saved"]);
+        assert!(!a.unsaved() && a.steps().iter().all(|s| s.command != TAKE_OVER));
+        let arrival = a.arrival().unwrap().clone();
+        assert_eq!((arrival.source, arrival.whole), (Source::Saved, false));
+        let times = save_times(&b_dir);
+        assert_eq!(times.len(), 2);
+        assert_eq!(arrival.at_ms, times[0], "when what is open was saved");
+        assert_eq!(a.disk_changed().unwrap(), None);
+        // The save comes after all: it is a change by another program, as ever.
+        bring(&b_dir, &a_dir, |f| f == "project.json");
+        assert_eq!(a.disk_changed().unwrap(), Some(hash));
+        assert!(a.reload_from_disk(&Author::Human).unwrap().is_some());
+        assert_eq!(names(&a), ["saved", "newer"]);
+    }
+}
+
+#[test]
+fn a_mark_closed_after_another_pc_took_the_song_says_nothing_of_what_is_saved() {
+    each(|c| {
+        let mut b = c.opened_by_b();
+        let mut a = open(&c.a, A, b.opening()).unwrap();
+        c.sync();
+        go(&mut b);
+        let mine = mark(&c.b, B).unwrap();
+        assert_eq!((mine.state, mine.left), (Opened::Closed, None));
+        add(&mut a, "by A");
+        a.save().unwrap();
+        drop(a);
+        c.sync();
+        // The one that saved it says so, and the next to open it is told nothing.
+        assert!(mark(&c.a, A).unwrap().left.is_some());
+        let b = open(&c.b, B, None).unwrap();
+        assert_eq!(names(&b), ["saved", "by A"]);
+        assert!(b.arrival().is_none());
+    });
+}
+
+#[test]
+fn a_draft_that_came_before_the_history_it_is_ahead_of_is_gone_on_from() {
+    let drafts_only = |f: &str| f.starts_with("versions/");
+    let (_tmp, a_dir, b_dir) = two_folders();
+    let mut b = Session::new("Night Walk").on_pc(pc(B));
+    add(&mut b, "saved");
+    b.save_as(&b_dir).unwrap();
+    b.auto_interval_ms = 0;
+    add(&mut b, "1");
+    bring(&b_dir, &a_dir, |_| true);
+    std::thread::sleep(Duration::from_millis(5));
+    add(&mut b, "2");
+    b.autosave_if_due(u64::MAX).unwrap().unwrap();
+    add(&mut b, "3");
+    b.store().unwrap();
+    bring(&b_dir, &a_dir, drafts_only);
+    let a = open(&a_dir, A, b.opening()).unwrap();
+    assert_eq!(names(&a), ["saved", "1", "2"]);
+    assert!(a.unsaved());
+    let arrival = a.arrival().unwrap().clone();
+    assert_eq!((arrival.source, arrival.whole), (Source::Draft, false));
+    let listed = Store::new(&b_dir).own_versions().unwrap();
+    let draft = listed
+        .iter()
+        .rfind(|v| v.kind == VersionKind::Auto)
+        .unwrap();
+    assert_eq!(arrival.at_ms, draft.created_ms, "as the list has it");
+    // Where the history ended is kept.
+    assert!(drafts(&a).contains(&["saved", "1"].map(String::from).to_vec()));
+}
+
+#[test]
+fn a_draft_the_history_has_been_at_is_not_gone_back_to() {
+    // The history went on after it, or an undo went back from it.
+    for undo in [false, true] {
+        each(|c| {
+            let mut b = c.opened_by_b();
+            b.auto_interval_ms = 0;
+            add(&mut b, "1");
+            add(&mut b, "2");
+            b.autosave_if_due(u64::MAX).unwrap().unwrap();
+            let want: &[&str] = if undo {
+                b.undo(1).unwrap();
+                &["saved", "1"]
+            } else {
+                add(&mut b, "3");
+                &["saved", "1", "2", "3"]
+            };
+            c.sync();
+            let a = open(&c.a, A, b.opening()).unwrap();
+            assert_eq!(names(&a), want);
+            assert_eq!(a.arrival().unwrap().source, Source::History);
+        });
+    }
+}
+
+#[test]
+fn a_draft_from_before_a_save_that_came_alone_is_not_gone_back_to() {
+    let (_tmp, a_dir, b_dir) = two_folders();
+    let mut b = Session::new("Night Walk").on_pc(pc(B));
+    add(&mut b, "saved");
+    b.save_as(&b_dir).unwrap();
+    b.auto_interval_ms = 0;
+    add(&mut b, "1");
+    bring(&b_dir, &a_dir, |_| true);
+    add(&mut b, "2");
+    b.autosave_if_due(u64::MAX).unwrap().unwrap();
+    b.store().unwrap();
+    bring(&b_dir, &a_dir, |f| f.starts_with("versions/"));
+    add(&mut b, "3");
+    b.save().unwrap();
+    bring(&b_dir, &a_dir, |f| f == "project.json");
+    // With the history as it was then, and with none.
+    for history in [true, false] {
+        if !history {
+            std::fs::remove_file(a_dir.join("history/index.json")).unwrap();
+        }
+        let a = open(&a_dir, A, b.opening()).unwrap();
+        assert_eq!(names(&a), ["saved", "1", "2", "3"]);
+        assert_eq!(a.arrival().unwrap().source, Source::Saved);
+        drop(a);
+        std::fs::remove_dir_all(a_dir.join(pc(A).id.folder())).unwrap();
+    }
+}
+
+/// Two PCs had the song before either saw the other. Nothing says the draft of one goes on from
+/// what the other saved.
+#[test]
+fn a_draft_beside_what_this_pc_saved_is_not_gone_on_from() {
+    let (_tmp, a_dir, b_dir) = two_folders();
+    let mut a = Session::new("Night Walk").on_pc(pc(A));
+    add(&mut a, "saved");
+    a.save_as(&a_dir).unwrap();
+    bring(&a_dir, &b_dir, |_| true);
+    let mut b = open(&b_dir, B, a.opening()).unwrap();
+    b.auto_interval_ms = 0;
+    add(&mut b, "by B");
+    b.autosave_if_due(u64::MAX).unwrap().unwrap();
+    add(&mut a, "by A");
+    a.save().unwrap();
+    drop(a);
+    bring(&b_dir, &a_dir, |f| {
+        f.starts_with("pc-") && !f.contains("/history/")
+    });
+    let a = open(&a_dir, A, b.opening()).unwrap();
+    assert_eq!(names(&a), ["saved", "by A"]);
+    let arrival = a.arrival().unwrap();
+    assert_eq!((arrival.source, arrival.whole), (Source::Saved, false));
+}
+
+#[test]
+fn a_draft_of_an_opening_before_this_one_is_not_gone_on_from() {
+    let (_tmp, a_dir, b_dir) = two_folders();
+    let mut b = Session::new("Night Walk").on_pc(pc(B));
+    add(&mut b, "saved");
+    b.save_as(&b_dir).unwrap();
+    b.auto_interval_ms = 0;
+    add(&mut b, "given up");
+    b.autosave_if_due(u64::MAX).unwrap().unwrap();
+    drop(b);
+    std::thread::sleep(Duration::from_millis(5));
+    // A person opens it again: from what was saved.
+    let mut b = open(&b_dir, B, None).unwrap();
+    b.start_from_saved().unwrap();
+    assert_eq!(names(&b), ["saved"]);
+    b.store().unwrap();
+    bring(&b_dir, &a_dir, |f| !f.starts_with("history/"));
+    let a = open(&a_dir, A, b.opening()).unwrap();
+    assert_eq!(names(&a), ["saved"]);
+    assert_eq!(a.arrival().unwrap().source, Source::Saved);
 }

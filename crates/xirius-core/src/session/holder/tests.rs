@@ -79,7 +79,7 @@ fn until(done: impl Fn() -> bool) {
 }
 
 fn mark_of(who: &Pc, turn: u64) -> Mark {
-    Mark::opened(who, Place::Pc(who.id), turn)
+    Mark::opened(who, Place::Pc(who.id), turn, None)
 }
 
 /// A song PC 1 saved with the track "saved", with "not saved" added since.
@@ -100,6 +100,8 @@ fn a_mark_that_does_not_come_keeps_no_edit_and_no_save_waiting() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().join("song");
     let mut s = song(&dir);
+    // As the screen has it: how busy the disk is does not count.
+    s.write_in_background(true);
     for op in ["read", "metadata"] {
         let folder = pc(2).id.folder();
         let stuck = Stuck::on(op, &dir, move |f| f.starts_with(&folder));
@@ -113,9 +115,10 @@ fn a_mark_that_does_not_come_keeps_no_edit_and_no_save_waiting() {
         stuck.wait();
         let began = Instant::now();
         add(&mut s, op);
+        let took = began.elapsed();
         assert!(
-            began.elapsed() < LOOK_LIMIT / 2,
-            "an edit waits for nothing"
+            took < LOOK_LIMIT / 2,
+            "an edit waits for nothing, but {op}: {took:?}"
         );
         // The manifest, the song, the view and the versions each ask: together they wait for
         // the look that hangs no longer than one would.
@@ -296,7 +299,7 @@ fn the_mark_waits_for_the_song_to_be_in_the_history_here() {
         .unwrap();
     let opening = b.opening().unwrap().to_string();
     let left = b.leave(crate::session::Leaving::Asked).unwrap();
-    crate::session::keep_received(&dir, pc(2).id, &opening, left.at_ms, &left.song).unwrap();
+    crate::session::keep_received(&dir, pc(2).id, &opening, &left).unwrap();
     let folder = dir.join(pc(2).id.folder());
     let history = format!("{}/history", pc(2).id.folder());
 
@@ -368,7 +371,10 @@ fn the_mark_waits_for_the_song_to_be_in_the_history_here() {
     let a = open(&dir, 2, Some(&opening)).unwrap();
     assert!(named(a.project(), "again"));
     assert!(a.take_write_errors().is_empty());
-    assert_eq!(own_mark(&dir, pc(2).id).unwrap().state, Opened::Open);
+    assert_eq!(
+        own_mark(&dir, pc(2).id).unwrap().unwrap().state,
+        Opened::Open
+    );
 }
 
 #[test]

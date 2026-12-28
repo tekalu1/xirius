@@ -77,7 +77,13 @@ pub(super) enum Job {
         manifest: Manifest,
     },
     /// The blobs no kept state points to go (after a save).
-    Prune { store: Store, first: u64, last: u64 },
+    Prune {
+        store: Store,
+        first: u64,
+        last: u64,
+        /// The states below `first` stay: one of them is still to be read.
+        before: bool,
+    },
 }
 
 fn run(job: Job) -> CmdResult<()> {
@@ -145,9 +151,14 @@ fn run(job: Job) -> CmdResult<()> {
                 store.write_saved_step(manifest.saved_step)?;
             }
         }
-        Job::Prune { store, first, last } => {
+        Job::Prune {
+            store,
+            first,
+            last,
+            before,
+        } => {
             // Only clearing up: the next save tries again.
-            let _ = store.prune_blobs(first, last);
+            let _ = store.prune_blobs(first, last, before);
         }
     }
     Ok(())

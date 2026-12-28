@@ -221,7 +221,7 @@ const SONG_TAG: &str = "song";
 /// A version's ID: `v` and a number for one of this place, and `-` with the first digits of the
 /// PC's id (or [`SONG_TAG`]) after it for one of another. So it can only name a file in a
 /// `versions/` of the song.
-fn split_version_id(id: &str) -> Option<(u64, Option<&str>)> {
+pub(crate) fn split_version_id(id: &str) -> Option<(u64, Option<&str>)> {
     let rest = id.strip_prefix('v')?;
     let (number, tag) = match rest.split_once('-') {
         Some((n, t)) => (n, Some(t)),
@@ -296,6 +296,23 @@ pub struct VersionInfo {
     pub name: String,
     pub kind: VersionKind,
     pub created_ms: u64,
+    /// An automatic one of edits the song did not go on from: another PC took it, or it was
+    /// opened without them. These are counted apart from the ones the timer makes, which would
+    /// push them out within minutes (PRJ-036).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub left: bool,
+}
+
+/// The automatic ones of `all` (in the order they were made) beyond the newest `keep` of the
+/// timer's, and beyond the newest `keep` of those of edits left.
+pub(crate) fn drafts_over(all: &[VersionInfo], keep: usize) -> Vec<String> {
+    let mut over = Vec::new();
+    for left in [false, true] {
+        let of = |v: &&VersionInfo| v.kind == VersionKind::Auto && v.left == left;
+        let cut = all.iter().filter(of).count().saturating_sub(keep);
+        over.extend(all.iter().filter(of).take(cut).map(|v| v.id.clone()));
+    }
+    over
 }
 
 impl VersionInfo {
@@ -319,6 +336,18 @@ pub struct HistoryIndex {
     /// Highest id counter seen, so ids stay unique after an undo.
     #[serde(default)]
     pub id_floor: u64,
+    /// Where the histories before this one ended that could not be read as the song was opened:
+    /// numbers below `first`. The states below `first` stay until each of these is read and kept
+    /// as a version.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unread: Vec<u64>,
+}
+
+impl HistoryIndex {
+    /// The number of its last state.
+    pub fn last(&self) -> u64 {
+        self.first + self.steps.len() as u64
+    }
 }
 
 /// What [`Store::project_stamp`] reads of a file.
@@ -354,6 +383,15 @@ impl Place {
             Place::Song => dir.to_path_buf(),
             Place::Pc(id) => dir.join(id.folder()),
         }
+    }
+
+    /// The version `id` of this place as the others list it.
+    pub(crate) fn version_id(&self, id: &str) -> String {
+        let tag = match self {
+            Place::Song => SONG_TAG,
+            Place::Pc(pc) => pc.short(),
+        };
+        format!("{id}-{tag}")
     }
 }
 
@@ -412,18 +450,26 @@ pub fn open_lock(path: &Path) -> std::io::Result<File> {
         .open(path)
 }
 
+/// What is in `dir`: nothing when it is not there, an error when it cannot be told.
+pub(crate) fn list_dir(dir: &Path) -> CmdResult<Vec<fs::DirEntry>> {
+    let fail = |e: std::io::Error| {
+        CmdError::from(e).with_context(format!("{} の中を確かめられません", dir.display()))
+    };
+    match fs::read_dir(dir) {
+        Ok(entries) => entries.map(|e| e.map_err(fail)).collect(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(fail(e)),
+    }
+}
+
 /// The numbered state files (`<n>.json`) in `dir`.
-fn numbered_states(dir: &Path) -> Vec<(u64, PathBuf)> {
-    fs::read_dir(dir)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter_map(|entry| {
-            let name = entry.file_name().into_string().ok()?;
-            let n = name.strip_suffix(".json")?.parse::<u64>().ok()?;
-            Some((n, entry.path()))
-        })
-        .collect()
+fn numbered_states(dir: &Path) -> CmdResult<Vec<(u64, PathBuf)>> {
+    let numbered = |entry: fs::DirEntry| {
+        let name = entry.file_name().into_string().ok()?;
+        let n = name.strip_suffix(".json")?.parse::<u64>().ok()?;
+        Some((n, entry.path()))
+    };
+    Ok(list_dir(dir)?.into_iter().filter_map(numbered).collect())
 }
 
 #[derive(Serialize, Deserialize)]
@@ -433,11 +479,17 @@ struct LaneFile {
 
 impl Store {
     pub fn read_view(&self) -> CmdResult<crate::session::View> {
-        if !fs::is_file(&self.p("view.json")) {
+        if !self.there("view.json")? {
             return Ok(crate::session::View::default());
         }
         serde_json::from_slice(&self.read_bytes("view.json")?)
             .map_err(|e| Self::corrupt("view.json", e))
+    }
+
+    /// Whether the file `rel` of the song's folder is there; an error when that cannot be told.
+    fn there(&self, rel: &str) -> CmdResult<bool> {
+        fs::there(&self.p(rel))
+            .map_err(|e| CmdError::from(e).with_context(format!("{rel} を確かめられません")))
     }
 
     pub fn write_view(&self, view: &crate::session::View) -> CmdResult<()> {
@@ -478,28 +530,31 @@ impl Store {
     }
 
     /// Every place there is in the song's folder, the top first.
-    pub fn places(dir: &Path) -> Vec<Place> {
-        let mut all = vec![Place::Song];
-        all.extend(
-            holder::pcs(dir)
-                .unwrap_or_default()
-                .into_iter()
-                .map(Place::Pc),
-        );
-        all
+    pub fn places(dir: &Path) -> CmdResult<Vec<Place>> {
+        let pcs = match holder::pcs(dir) {
+            Ok(pcs) => pcs,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+            Err(e) => {
+                return Err(CmdError::from(e)
+                    .with_context(format!("{} の中を確かめられません", dir.display())));
+            }
+        };
+        let pcs = pcs.into_iter().map(Place::Pc);
+        Ok([Place::Song].into_iter().chain(pcs).collect())
     }
 
     /// Every history in the song's folder: each lane of each place.
-    pub fn histories(dir: &Path) -> Vec<Store> {
-        Store::places(dir)
-            .into_iter()
-            .flat_map(|place| {
-                Store::at(dir, LaneId { place, k: 0 })
-                    .lanes()
+    pub fn histories(dir: &Path) -> CmdResult<Vec<Store>> {
+        let mut all = Vec::new();
+        for place in Store::places(dir)? {
+            let lanes = Store::at(dir, LaneId { place, k: 0 }).lanes()?;
+            all.extend(
+                lanes
                     .into_iter()
-                    .map(move |k| Store::at(dir, LaneId { place, k }))
-            })
-            .collect()
+                    .map(|k| Store::at(dir, LaneId { place, k })),
+            );
+        }
+        Ok(all)
     }
 
     /// Whether this is lane 0 at the top, whose saved step is the manifest's.
@@ -525,7 +580,7 @@ impl Store {
     }
 
     pub fn is_song(dir: &Path) -> bool {
-        fs::is_file(&dir.join("manifest.toml"))
+        fs::metadata(dir.join("manifest.toml")).is_ok_and(|m| m.is_file())
     }
 
     fn p(&self, rel: &str) -> PathBuf {
@@ -575,11 +630,18 @@ impl Store {
         self.check_held()?;
         let _guard = self.lock_versions()?;
         let mut m = m.clone();
-        if let Ok(disk) = self.read_manifest() {
-            m.next_version = m.next_version.max(disk.next_version);
-            if !self.is_first() {
-                m.saved_step = disk.saved_step;
+        match self.read_manifest() {
+            Ok(disk) => {
+                m.next_version = m.next_version.max(disk.next_version);
+                if !self.is_first() {
+                    m.saved_step = disk.saved_step;
+                }
             }
+            // One that is there and cannot be read now is not written over.
+            Err(e) if e.io_kind.is_some_and(|k| k != std::io::ErrorKind::NotFound) => {
+                return Err(e);
+            }
+            Err(_) => {}
         }
         self.write_manifest(&m)
     }
@@ -711,7 +773,7 @@ impl Store {
     ) -> CmdResult<Overwrite> {
         let old = self.check_project(expected)?;
         let before = sha256_hex(&old);
-        let backup = self.backup_name();
+        let backup = self.backup_name()?;
         let backup_path = self.p(&backup);
         write(&backup_path, &old)?;
         if fs::read(&backup_path).map(|b| sha256_hex(&b)).ok() != Some(before.clone()) {
@@ -747,12 +809,12 @@ impl Store {
     }
 
     /// `backups/project-<ms>.json`, a millisecond later when that name is taken.
-    fn backup_name(&self) -> String {
+    fn backup_name(&self) -> CmdResult<String> {
         let mut ms = now_ms();
         loop {
             let rel = format!("backups/project-{ms:013}.json");
-            if !fs::exists(&self.p(&rel)) {
-                return rel;
+            if !self.there(&rel)? {
+                return Ok(rel);
             }
             ms += 1;
         }
@@ -888,7 +950,10 @@ impl Store {
                     let blob_rel = self.blob_rel(hash);
                     count_read();
                     let bytes = fs::read(self.p(&blob_rel)).map_err(|e| {
-                        Self::corrupt(rel, format!("{blob_rel} を読み込めません: {e}"))
+                        let text = format!("{blob_rel} を読み込めません: {e}");
+                        let mut fail = Self::corrupt(rel, text);
+                        fail.io_kind = Some(e.kind());
+                        fail
                     })?;
                     if sha256_hex(&bytes) != hash {
                         return Err(Self::corrupt(
@@ -916,10 +981,15 @@ impl Store {
 
     /// Removes this lane's state files outside `first..=last`, and the files in `history/blobs/`
     /// that neither a kept state of this lane nor any state file of another lane points to
-    /// (PRJ-021, PRJ-023), with the temporary files a crash left there.
-    pub fn prune_blobs(&self, first: u64, last: u64) -> CmdResult<usize> {
-        for (n, path) in numbered_states(&self.p(&self.history_rel())) {
-            if n < first || n > last {
+    /// (PRJ-021, PRJ-023), with the temporary files a crash left there. With `before`, the states
+    /// below `first` stay ([`HistoryIndex::unread`]) and what they point to: one that still
+    /// cannot be read ends it with an error before a blob goes.
+    pub fn prune_blobs(&self, first: u64, last: u64, before: bool) -> CmdResult<usize> {
+        let mut kept: Vec<u64> = (first..=last).collect();
+        for (n, path) in numbered_states(&self.p(&self.history_rel()))? {
+            if n < first && before {
+                kept.push(n);
+            } else if n < first || n > last {
                 let _ = fs::remove_file(path);
             }
         }
@@ -929,15 +999,15 @@ impl Store {
         }
         let _alone = self.lock(BLOBS_LOCK, true)?;
         let mut used = HashSet::new();
-        for abs in first..=last {
+        for abs in kept {
             let rel = self.state_rel(abs);
             Self::collect_state_refs(&rel, &self.read_bytes(&rel)?, &mut used)?;
         }
-        for lane in self.lanes() {
+        for lane in self.lanes()? {
             if lane == self.lane {
                 continue;
             }
-            for (_, path) in numbered_states(&self.p(&self.place.rel(&lane_rel(lane)))) {
+            for (_, path) in numbered_states(&self.p(&self.place.rel(&lane_rel(lane))))? {
                 match fs::read(&path) {
                     Ok(bytes) => {
                         Self::collect_state_refs(&path.display().to_string(), &bytes, &mut used)?
@@ -981,18 +1051,18 @@ impl Store {
 
     /// The history lanes of this place that have a folder: 0 (`history/`) and every
     /// `history/lanes/<k>/`.
-    pub fn lanes(&self) -> Vec<u32> {
-        let mut lanes: Vec<u32> = fs::read_dir(self.p(&self.place.rel(LANES)))
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
-            .filter_map(|e| e.file_name().into_string().ok()?.parse::<u32>().ok())
-            .filter(|&k| k != 0)
-            .collect();
+    pub fn lanes(&self) -> CmdResult<Vec<u32>> {
+        let mut lanes = vec![0];
+        for e in list_dir(&self.p(&self.place.rel(LANES)))? {
+            let k = e.file_name().to_str().and_then(|n| n.parse::<u32>().ok());
+            if let Some(k) = k.filter(|&k| k != 0)
+                && e.file_type()?.is_dir()
+            {
+                lanes.push(k);
+            }
+        }
         lanes.sort_unstable();
-        lanes.insert(0, 0);
-        lanes
+        Ok(lanes)
     }
 
     /// Takes the OS lock on `history/lanes/<name>`, waiting for it: alone, or shared with the
@@ -1006,15 +1076,20 @@ impl Store {
     }
 
     /// The step `project.json` was last written at by this lane. The first PC's lane 0 has it
-    /// in the manifest, the others in `lane.json`.
-    pub fn saved_step(&self) -> Option<u64> {
+    /// in the manifest, the others in `lane.json`. None when that does not say; an error when it
+    /// is there and cannot be read.
+    pub fn saved_step(&self) -> CmdResult<Option<u64>> {
         if self.is_first() {
-            return self.read_manifest().ok().map(|m| m.saved_step);
+            return self.read_manifest().map(|m| Some(m.saved_step));
         }
-        let bytes = fs::read(self.p(&format!("{}/lane.json", self.history_rel()))).ok()?;
-        serde_json::from_slice::<LaneFile>(&bytes)
-            .ok()
-            .map(|f| f.saved_step)
+        let rel = format!("{}/lane.json", self.history_rel());
+        match self.read_bytes(&rel) {
+            Ok(bytes) => Ok(serde_json::from_slice::<LaneFile>(&bytes)
+                .ok()
+                .map(|f| f.saved_step)),
+            Err(e) if e.io_kind == Some(std::io::ErrorKind::NotFound) => Ok(None),
+            Err(e) => Err(e),
+        }
     }
 
     /// Keeps [`Store::saved_step`] where [`Store::update_manifest`] does not.
@@ -1058,20 +1133,32 @@ impl Store {
             .map(|f| f.format_version)
     }
 
-    /// Are there state files in this lane outside `first..=last`?
-    pub fn has_states_outside(&self, first: u64, last: u64) -> bool {
-        numbered_states(&self.p(&self.history_rel()))
-            .iter()
-            .any(|&(n, _)| n < first || n > last)
+    /// The numbers of the state files in this lane, in order, whether or not its index names them.
+    pub fn states(&self) -> CmdResult<Vec<u64>> {
+        let all = numbered_states(&self.p(&self.history_rel()))?;
+        let mut all: Vec<u64> = all.into_iter().map(|(n, _)| n).collect();
+        all.sort_unstable();
+        Ok(all)
     }
 
-    /// Does this lane have a history index?
-    pub fn has_index(&self) -> bool {
-        fs::is_file(&self.p(&self.index_rel()))
+    /// Whether this lane has a history: an index, or states whose index is gone.
+    pub(crate) fn has_history(&self) -> CmdResult<bool> {
+        Ok(self.there(&self.index_rel())? || !self.states()?.is_empty())
     }
 
-    pub fn has_state(&self, abs: u64) -> bool {
-        fs::is_file(&self.p(&self.state_rel(abs)))
+    /// The states of this lane that may still be asked for, given its index: those it names, and
+    /// those before it that were not read yet ([`HistoryIndex::unread`]). All when it has none.
+    pub fn kept_states(&self, index: Option<&HistoryIndex>) -> CmdResult<Vec<u64>> {
+        let Some(index) = index else {
+            return self.states();
+        };
+        let mut all = Vec::new();
+        if !index.unread.is_empty() {
+            all = self.states()?;
+            all.retain(|&n| n < index.first);
+        }
+        all.extend(index.first..=index.last());
+        Ok(all)
     }
 
     pub fn remove_state(&self, abs: u64) {
@@ -1083,14 +1170,19 @@ impl Store {
         atomic_write(&self.p(&self.index_rel()), &bytes)
     }
 
-    /// Lets the history go: the next session in this lane starts one from the song.
-    pub(crate) fn remove_index(&self) {
-        let _ = fs::remove_file(self.p(&self.index_rel()));
+    /// Lets the history go whose states are `first..=last`: the next session in this lane starts
+    /// one from the song.
+    pub(crate) fn remove_history(&self, first: u64, last: u64) {
+        if fs::remove_file(self.p(&self.index_rel())).is_ok() {
+            for abs in first..=last {
+                self.remove_state(abs);
+            }
+        }
     }
 
     pub fn read_index(&self) -> CmdResult<Option<HistoryIndex>> {
         let rel = self.index_rel();
-        if !fs::is_file(&self.p(&rel)) {
+        if !self.there(&rel)? {
             return Ok(None);
         }
         let bytes = self.read_bytes(&rel)?;
@@ -1108,17 +1200,13 @@ impl Store {
         crate::io_test::before("store_version_list", &self.dir)?;
         let mut all = self.own_versions()?;
         let mut others = false;
-        for place in Store::places(&self.dir) {
+        for place in Store::places(&self.dir)? {
             if place == self.place {
                 continue;
             }
-            let tag = match &place {
-                Place::Song => SONG_TAG,
-                Place::Pc(id) => id.short(),
-            };
             let other = Store::at(&self.dir, LaneId { place, k: 0 });
             for mut v in other.own_versions().unwrap_or_default() {
-                v.id = format!("{}-{tag}", v.id);
+                v.id = place.version_id(&v.id);
                 all.push(v);
                 others = true;
             }
@@ -1133,7 +1221,7 @@ impl Store {
     /// The versions of this place alone. An error when its list cannot be read.
     pub fn own_versions(&self) -> CmdResult<Vec<VersionInfo>> {
         let rel = self.place.rel("versions/index.json");
-        if !fs::is_file(&self.p(&rel)) {
+        if !self.there(&rel)? {
             return Ok(Vec::new());
         }
         let bytes = self.read_bytes(&rel)?;
@@ -1150,7 +1238,7 @@ impl Store {
         let place = match tag {
             None => Some(self.place),
             Some(SONG_TAG) => Some(Place::Song),
-            Some(t) => Store::places(&self.dir)
+            Some(t) => Store::places(&self.dir)?
                 .into_iter()
                 .find(|p| matches!(p, Place::Pc(id) if id.short() == t)),
         };
@@ -1175,6 +1263,44 @@ impl Store {
         p: &Project,
     ) -> CmdResult<VersionInfo> {
         let _guard = self.lock_versions()?;
+        self.add(number, name, kind, false, p)
+    }
+
+    /// Keeps `p`, edits the song does not go on from, as a draft called `name`. When the newest
+    /// of the timer's or of the ones left holds it already, that one is it from now on.
+    pub fn keep_left(&self, number: u64, name: &str, p: &Project) -> CmdResult<VersionInfo> {
+        let _guard = self.lock_versions()?;
+        let mut all = self.own_versions()?;
+        for left in [false, true] {
+            let newest = all
+                .iter_mut()
+                .rfind(|v| v.kind == VersionKind::Auto && v.name == name && v.left == left);
+            let Some(v) = newest else { continue };
+            if !self
+                .read_listed_version(v)
+                .is_ok_and(|q| crate::session::alike(&q, p))
+            {
+                continue;
+            }
+            v.left = true;
+            let info = v.clone();
+            if !left {
+                self.write_versions(&all)?;
+            }
+            return Ok(info);
+        }
+        self.add(number, name, VersionKind::Auto, true, p)
+    }
+
+    /// Writes a version and lists it. The list is locked.
+    fn add(
+        &self,
+        number: u64,
+        name: &str,
+        kind: VersionKind,
+        left: bool,
+        p: &Project,
+    ) -> CmdResult<VersionInfo> {
         let mut all = self.own_versions()?;
         let number = all
             .iter()
@@ -1185,6 +1311,7 @@ impl Store {
             name: name.to_string(),
             kind,
             created_ms: now_ms(),
+            left,
         };
         self.write_project_file(&self.version_rel(&info.id)?, p, true)?;
         all.push(info.clone());
@@ -1219,44 +1346,36 @@ impl Store {
         Ok(self.read_project_file(&self.version_rel(&info.id)?)?.0)
     }
 
-    /// Keeps only the newest `keep` automatic versions.
+    /// Keeps only the newest `keep` automatic versions the timer made, and the newest `keep` of
+    /// edits left.
     pub fn prune_auto(&self, keep: usize) -> CmdResult<()> {
-        let _guard = self.lock_versions()?;
-        let all = self.own_versions()?;
-        let autos: Vec<&VersionInfo> = all.iter().filter(|v| v.kind == VersionKind::Auto).collect();
-        if autos.len() <= keep {
-            return Ok(());
-        }
-        let drop: Vec<String> = autos[..autos.len() - keep]
-            .iter()
-            .map(|v| v.id.clone())
-            .collect();
-        let rest: Vec<VersionInfo> = all.into_iter().filter(|v| !drop.contains(&v.id)).collect();
-        self.write_versions(&rest)?;
-        for id in drop {
-            let _ = fs::remove_file(self.p(&self.version_rel(&id)?));
-        }
-        Ok(())
+        self.prune(|all| drafts_over(all, keep))
     }
 
     /// Keeps only the newest `keep` named versions called `name` (the ones explicit saves
     /// leave, PRJ-032).
     pub fn prune_named(&self, name: &str, keep: usize) -> CmdResult<()> {
+        self.prune(|all| {
+            let of = |v: &&VersionInfo| v.kind == VersionKind::Named && v.name == name;
+            let cut = all.iter().filter(of).count().saturating_sub(keep);
+            all.iter()
+                .filter(of)
+                .take(cut)
+                .map(|v| v.id.clone())
+                .collect()
+        })
+    }
+
+    /// Drops the versions of this place `which` names.
+    fn prune(&self, which: impl Fn(&[VersionInfo]) -> Vec<String>) -> CmdResult<()> {
         let _guard = self.lock_versions()?;
-        let all = self.own_versions()?;
-        let named: Vec<&VersionInfo> = all
-            .iter()
-            .filter(|v| v.kind == VersionKind::Named && v.name == name)
-            .collect();
-        if named.len() <= keep {
+        let mut all = self.own_versions()?;
+        let drop = which(&all);
+        if drop.is_empty() {
             return Ok(());
         }
-        let drop: Vec<String> = named[..named.len() - keep]
-            .iter()
-            .map(|v| v.id.clone())
-            .collect();
-        let rest: Vec<VersionInfo> = all.into_iter().filter(|v| !drop.contains(&v.id)).collect();
-        self.write_versions(&rest)?;
+        all.retain(|v| !drop.contains(&v.id));
+        self.write_versions(&all)?;
         for id in drop {
             let _ = fs::remove_file(self.p(&self.version_rel(&id)?));
         }
@@ -1281,7 +1400,7 @@ impl Store {
                 to.id = format!("v{next}");
             }
             let from = self.p(&self.version_rel(&v.id)?);
-            if !own && !fs::is_file(&from) {
+            if !own && !fs::there(&from)? {
                 continue;
             }
             fs::create_dir_all(other.p(&other.place.rel("versions")))?;

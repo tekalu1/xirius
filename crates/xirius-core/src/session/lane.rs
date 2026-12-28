@@ -23,7 +23,7 @@ use std::path::{Path, PathBuf};
 
 use crate::error::{CmdError, CmdResult};
 use crate::session::LOCK;
-use crate::store::{LANES, LaneId, Place, Store, open_lock};
+use crate::store::{LANES, LaneId, Place, Store, list_dir, open_lock};
 
 /// Processes that may have one song open at the same time.
 pub const MAX_LANES: u32 = 16;
@@ -106,25 +106,31 @@ impl Lane {
 }
 
 /// Does a process other than the one holding `own` have the song in `dir` open? Only the lock
-/// files there are tried ([`lock_files`]): each may take a while on a slow drive.
+/// files there are tried ([`lock_files`]): each may take a while on a slow drive. When it cannot
+/// be told which there are, one may.
 pub fn others_open(dir: &Path, own: Option<LaneId>) -> bool {
-    others_open_among(dir, own, &lock_files(dir))
+    lock_files(dir).map_or(true, |lanes| others_open_among(dir, own, &lanes))
 }
 
 /// [`others_open`] for one place: the other processes of the PC whose place it is.
 pub(crate) fn others_here(dir: &Path, place: Place, own: Option<LaneId>) -> bool {
-    others_open_among(dir, own, &lock_files_of(dir, place))
+    lock_files_of(dir, place).map_or(true, |lanes| others_open_among(dir, own, &lanes))
 }
 
 /// Did a process go down in a lane of `place` with something not saved, and nobody has opened the
-/// lane since? Its marker is still there, and no process holds the lane.
+/// lane since? Its marker is still there, and no process holds the lane. What cannot be told
+/// counts as one that did.
 pub(crate) fn went_down(dir: &Path, place: Place) -> bool {
-    lock_files_of(dir, place).into_iter().any(|l| {
+    let Ok(lanes) = lock_files_of(dir, place) else {
+        return true;
+    };
+    lanes.into_iter().any(|l| {
         let store = Store::at(dir, l);
-        fs::exists(&marker(dir, l))
+        !matches!(fs::there(&marker(dir, l)), Ok(false))
             && !others_open_among(dir, None, &[l])
             && match store.read_index() {
-                Ok(index) => index.is_some_and(|i| store.saved_step() != Some(i.cursor)),
+                Ok(Some(i)) => !matches!(store.saved_step(), Ok(Some(n)) if n == i.cursor),
+                Ok(None) => false,
                 Err(_) => true,
             }
     })
@@ -133,18 +139,17 @@ pub(crate) fn went_down(dir: &Path, place: Place) -> bool {
 /// The lanes with a lock file in `dir`: a process holds a lane through its file, so those are
 /// all [`others_open_among`] has to try. A lane taken first after this has a file this did not
 /// see (and the folder `history/lanes` is changed).
-pub fn lock_files(dir: &Path) -> Vec<LaneId> {
-    Store::places(dir)
-        .into_iter()
-        .flat_map(|place| lock_files_of(dir, place))
-        .collect()
+pub fn lock_files(dir: &Path) -> CmdResult<Vec<LaneId>> {
+    let mut all = Vec::new();
+    for place in Store::places(dir)? {
+        all.extend(lock_files_of(dir, place)?);
+    }
+    Ok(all)
 }
 
-fn lock_files_of(dir: &Path, place: Place) -> Vec<LaneId> {
-    let mut lanes: Vec<u32> = fs::read_dir(place.base(dir).join(LANES))
+fn lock_files_of(dir: &Path, place: Place) -> CmdResult<Vec<LaneId>> {
+    let mut lanes: Vec<u32> = list_dir(&place.base(dir).join(LANES))?
         .into_iter()
-        .flatten()
-        .flatten()
         .filter_map(|e| {
             let name = e.file_name().into_string().ok()?;
             name.strip_suffix(".lock")?.parse::<u32>().ok()
@@ -152,7 +157,7 @@ fn lock_files_of(dir: &Path, place: Place) -> Vec<LaneId> {
         .filter(|&k| k < MAX_LANES)
         .collect();
     lanes.sort_unstable();
-    lanes.into_iter().map(|k| LaneId { place, k }).collect()
+    Ok(lanes.into_iter().map(|k| LaneId { place, k }).collect())
 }
 
 /// [`others_open`], trying the lock files of `lanes` ([`lock_files`] read before).
@@ -185,7 +190,7 @@ mod tests {
     fn another_process_is_looked_for_in_the_lock_files_there_are_only() {
         let dir = std::env::temp_dir().join(format!("xirius-lane-locks-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
-        assert!(lock_files(&dir).is_empty());
+        assert!(lock_files(&dir).unwrap().is_empty());
         let at = |k| LaneId {
             place: Place::Song,
             k,
@@ -193,7 +198,7 @@ mod tests {
         let held = try_hold(&dir, at(3)).unwrap().unwrap();
         drop(try_hold(&dir, at(0)).unwrap().unwrap());
         fs::write(dir.join(LANES).join("blobs.lock"), b"").unwrap();
-        let lanes = lock_files(&dir);
+        let lanes = lock_files(&dir).unwrap();
         assert_eq!(lanes, [at(0), at(3)]);
         let before = locks_tried();
         assert!(others_open_among(&dir, None, &lanes));

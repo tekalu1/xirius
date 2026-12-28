@@ -3,8 +3,8 @@
 //!
 //! The other PC's files come late, out of order and in part, and some are only brought when they
 //! are read. Each is read on a thread of its own for so long at most, and one that does not come
-//! gives way to the next: the song handed over the network, the last state of the history, the
-//! ones before it, the newest draft, and `project.json` itself. A person who gives up opening
+//! gives way to the next: the song handed over the network, the newest draft when the history does
+//! not reach it, the last state of the history, the ones before it, and `project.json` itself. A person who gives up opening
 //! the song waits for none of them.
 
 use std::path::Path;
@@ -16,7 +16,7 @@ use serde_json::json;
 use super::holder::{Apart, Mark, Opened, PcId, song_hash};
 use super::opening::io as fs;
 use super::renames::{self, Renames};
-use super::{DRAFT_NAME, SAVE_NAME};
+use super::{DRAFT_NAME, Left, SAVE_NAME};
 use crate::error::{CmdError, CmdResult};
 use crate::model::Project;
 use crate::store::{
@@ -28,6 +28,8 @@ const EACH: Duration = Duration::from_millis(if cfg!(test) { 500 } else { 5000 }
 const ALL: Duration = Duration::from_secs(30);
 /// How many states are compared with `project.json` to tell which came later.
 const COMPARED: usize = 64;
+/// How many of a place's saves are compared with `project.json`.
+const SAVES: usize = 8;
 /// The song another PC handed over the network, in the folder of the PC that got it.
 const RECEIVED: &str = "received.json";
 
@@ -62,6 +64,8 @@ pub(super) struct Found {
     pub(super) source: Source,
     pub(super) at_ms: u64,
     pub(super) whole: bool,
+    /// [`Left::aside`], of a song handed over.
+    pub(super) aside: Option<String>,
 }
 
 /// What the other PC's files say.
@@ -112,7 +116,7 @@ fn bare(p: &Project) -> Project {
 }
 
 /// Would a person take the two for the same song?
-pub(super) fn alike(a: &Project, b: &Project) -> bool {
+pub(crate) fn alike(a: &Project, b: &Project) -> bool {
     a == b || plain(a) == plain(b)
 }
 
@@ -148,7 +152,7 @@ impl Reader {
         let first = Store::at(dir, LaneId { place, k: 0 });
         let of = first.clone();
         // The first PC's own is there even when the list of the others does not come.
-        let lanes = self.get(move || Ok(of.lanes()))?.unwrap_or_else(|| vec![0]);
+        let lanes = self.get(move || of.lanes())?.unwrap_or_else(|| vec![0]);
         let mut out = Vec::new();
         for k in lanes {
             let store = Store::at(dir, LaneId { place, k });
@@ -163,13 +167,88 @@ impl Reader {
 
     fn saved_step(&self, store: &Store) -> CmdResult<Option<u64>> {
         let store = store.clone();
-        Ok(self.get(move || Ok(store.saved_step()))?.flatten())
+        Ok(self.get(move || store.saved_step())?.flatten())
     }
 
     /// Whether a history ends at what was not saved. The first lane's end is asked about in any
     /// case: its step is in a file every PC writes.
     fn may_be_unsaved(&self, store: &Store, index: &HistoryIndex) -> CmdResult<bool> {
         Ok(store.lane_id().k == 0 || self.saved_step(store)? != Some(index.cursor))
+    }
+
+    /// Whether one of the histories holds `p` at any of its states, those undone too. None when
+    /// one of the states it does not find it in could not be read: it may be that one.
+    fn reach(
+        &self,
+        histories: &[(Store, HistoryIndex)],
+        p: &Project,
+        made: u64,
+    ) -> CmdResult<Option<bool>> {
+        let p = bare(p);
+        let mut all = true;
+        for (store, index) in histories {
+            let last = index.first + index.steps.len() as u64;
+            // The state there was at the time is most likely it. The times only say where to look
+            // first.
+            let likely =
+                index.first + index.steps.iter().filter(|s| s.at_ms <= made).count() as u64;
+            for n in [likely].into_iter().chain((index.first..=last).rev()) {
+                match self.state(store, n)? {
+                    Some(q) if bare(&q) == p => return Ok(Some(true)),
+                    Some(_) => {}
+                    None => {
+                        all = false;
+                        break;
+                    }
+                }
+            }
+        }
+        Ok(all.then_some(false))
+    }
+
+    /// The newest draft the timer made after the last save the PC of `from` lists, in the opening
+    /// its mark tells of ([`Mark::first_version`]). The drafts of edits left
+    /// ([`VersionInfo::left`]) are not where the song went on.
+    fn draft(&self, first: &Store, from: &Mark) -> CmdResult<Option<Found>> {
+        let Some(begun) = from.first_version else {
+            return Ok(None);
+        };
+        // The versions are in the order they were made, so a save after a draft is the later.
+        for v in self.versions(first)?.iter().rev() {
+            if v.kind == VersionKind::Named && v.name == SAVE_NAME {
+                break;
+            }
+            let before = v.own_number().is_none_or(|n| n < begun);
+            if v.kind != VersionKind::Auto || v.name != DRAFT_NAME || v.left || before {
+                continue;
+            }
+            if let Some(song) = self.version(first, v)? {
+                return Ok(Some(Found {
+                    song,
+                    source: Source::Draft,
+                    at_ms: v.created_ms,
+                    whole: false,
+                    aside: None,
+                }));
+            }
+        }
+        Ok(None)
+    }
+
+    /// When the PC at `place` saved `p`; none when none of its saves holds it.
+    fn save_of(&self, dir: &Path, place: Place, p: &Project) -> CmdResult<Option<u64>> {
+        let store = Store::at(dir, LaneId { place, k: 0 });
+        let versions = self.versions(&store)?;
+        let saves = versions
+            .iter()
+            .rev()
+            .filter(|v| v.kind == VersionKind::Named && v.name == SAVE_NAME);
+        for v in saves.take(SAVES) {
+            if self.version(&store, v)?.is_some_and(|q| alike(&q, p)) {
+                return Ok(Some(v.created_ms));
+            }
+        }
+        Ok(None)
     }
 
     fn versions(&self, store: &Store) -> CmdResult<Vec<VersionInfo>> {
@@ -190,12 +269,20 @@ fn made_at(index: &HistoryIndex, n: u64, other: u64) -> u64 {
         .map_or(other, |s| s.at_ms)
 }
 
-/// Where the song goes on from after `from`, whose `project.json` is `saved`.
-pub(super) fn find(dir: &Path, from: &Mark, saved: &Project) -> CmdResult<Onward> {
+/// Where the song goes on from after `from`. `project.json` holds `saved`, and is the file of
+/// `saved_hash`.
+pub(super) fn find(
+    dir: &Path,
+    from: &Mark,
+    saved: &Project,
+    saved_hash: &str,
+) -> CmdResult<Onward> {
     if from.state == Opened::Closed {
-        // It closed the song as a person does: what was saved is the song (PRJ-032).
+        // It closed the song as a person does: what was saved is the song (PRJ-032). Its mark is
+        // small and may come before the save does. Another program may have written the file too,
+        // so nothing else is gone on from: it is only told.
         return Ok(Onward {
-            whole: true,
+            whole: from.left.as_ref().is_none_or(|l| l.sha256 == saved_hash),
             ..Onward::default()
         });
     }
@@ -221,6 +308,7 @@ pub(super) fn find(dir: &Path, from: &Mark, saved: &Project) -> CmdResult<Onward
                     source,
                     at_ms: last.at_ms,
                     whole: true,
+                    aside: None,
                 }),
                 ..Onward::default()
             });
@@ -230,24 +318,27 @@ pub(super) fn find(dir: &Path, from: &Mark, saved: &Project) -> CmdResult<Onward
     // of those that went on from what is saved: one PC's clock made all their times.
     let mut ahead: Vec<Found> = Vec::new();
     let mut aside = Vec::new();
-    let mut told = false;
-    for (store, index) in read.histories(dir, from.place())? {
-        if !read.may_be_unsaved(&store, &index)? {
+    let mut known = false;
+    let histories = read.histories(dir, from.place())?;
+    for (store, index) in &histories {
+        if !read.may_be_unsaved(store, index)? {
             continue;
         }
         for n in (index.first..=index.cursor).rev() {
-            let Some(song) = read.state(&store, n)? else {
+            let Some(song) = read.state(store, n)? else {
                 continue;
             };
-            told = true;
             if alike(&song, saved) {
                 // It ends at what was saved.
-            } else if passed(&read, &store, &index, n, &song, saved)? {
+                known = true;
+            } else if passed(&read, store, index, n, &song, saved)? {
+                known = true;
                 ahead.push(Found {
                     song,
                     source: Source::History,
-                    at_ms: made_at(&index, n, from.at_ms),
+                    at_ms: made_at(index, n, from.at_ms),
                     whole: false,
+                    aside: None,
                 });
             } else {
                 aside.push(song);
@@ -255,39 +346,31 @@ pub(super) fn find(dir: &Path, from: &Mark, saved: &Project) -> CmdResult<Onward
             break;
         }
     }
-    if told {
-        // The first of those edited at one time stays: the lanes are in order.
-        ahead.sort_by_key(|f| std::cmp::Reverse(f.at_ms));
-        let mut ahead = ahead.into_iter();
-        let next = ahead.next();
-        aside.extend(ahead.map(|f| f.song));
+    // The index of a history is written again at every step and may come later than a draft. The
+    // draft is then in no state of it. What is saved must be known to come before the draft: a
+    // save may have come without the list that names it, or be another PC's that had the song too.
+    let draft = read.draft(&first, from)?.filter(|d| !alike(&d.song, saved));
+    if let Some(d) = draft
+        && read.reach(&histories, &d.song, d.at_ms)? == Some(false)
+        && (known || read.save_of(dir, from.place(), saved)?.is_some())
+    {
+        aside.extend(ahead.into_iter().map(|f| f.song));
         return Ok(Onward {
-            next,
+            next: Some(d),
             aside,
             whole: false,
         });
     }
-    // The versions are in the order they were made, so a save after a draft is the later.
-    for v in read.versions(&first)?.iter().rev() {
-        if v.kind == VersionKind::Named && v.name == SAVE_NAME {
-            break;
-        }
-        if v.kind != VersionKind::Auto || v.name != DRAFT_NAME {
-            continue;
-        }
-        if let Some(song) = read.version(&first, v)? {
-            return Ok(Onward {
-                next: (!alike(&song, saved)).then_some(Found {
-                    song,
-                    source: Source::Draft,
-                    at_ms: v.created_ms,
-                    whole: false,
-                }),
-                ..Onward::default()
-            });
-        }
-    }
-    Ok(Onward::default())
+    // The first of those edited at one time stays: the lanes are in order.
+    ahead.sort_by_key(|f| std::cmp::Reverse(f.at_ms));
+    let mut ahead = ahead.into_iter();
+    let next = ahead.next();
+    aside.extend(ahead.map(|f| f.song));
+    Ok(Onward {
+        next,
+        aside,
+        whole: false,
+    })
 }
 
 /// The state whose hash is `sha256`, where the PC that left it may have it: at the end of a
@@ -347,7 +430,8 @@ fn passed(
 ///
 /// It is not when it was edited after this PC saved that (times of one clock), nor when it began
 /// at a state of the first lane's that came after what is saved. One whose saved step has fallen
-/// off it cannot tell.
+/// off it cannot tell. One whose saved step cannot be read counts as older: what it holds is then
+/// kept as a draft.
 pub(super) fn behind(
     store: &Store,
     index: &HistoryIndex,
@@ -359,10 +443,11 @@ pub(super) fn behind(
     }
     let read = Reader(Instant::now() + ALL);
     let last = index.first + index.steps.len() as u64;
-    let Some(step) = read
-        .saved_step(store)?
-        .filter(|n| (index.first..=last).contains(n))
-    else {
+    let of = store.clone();
+    let Some(step) = read.get(move || of.saved_step())? else {
+        return Ok(true);
+    };
+    let Some(step) = step.filter(|n| (index.first..=last).contains(n)) else {
         return Ok(false);
     };
     if position(&read, store, index, step, saved)?.is_some() {
@@ -411,16 +496,36 @@ fn position(
     Ok(None)
 }
 
-/// Where the histories at `place` end, as far as they can be read and were not saved.
+/// Where the histories at `place` end, which this PC leaves for good, as far as they were not
+/// saved. One that is broken is left out; an error when one cannot be read now, as nobody looks
+/// there again.
 pub(super) fn ends_of(dir: &Path, place: Place) -> CmdResult<Vec<Project>> {
-    let read = Reader(Instant::now() + ALL);
     let mut out = Vec::new();
-    for (store, index) in read.histories(dir, place)? {
-        if read.may_be_unsaved(&store, &index)? {
-            out.extend(read.state(&store, index.cursor)?);
+    for k in Store::at(dir, LaneId { place, k: 0 }).lanes()? {
+        super::opening::check()?;
+        let store = Store::at(dir, LaneId { place, k });
+        let Some(index) = unless_broken(store.read_index())?.flatten() else {
+            continue;
+        };
+        let mut ends = index.unread.clone();
+        if k == 0 || unless_broken(store.saved_step())?.flatten() != Some(index.cursor) {
+            ends.push(index.cursor);
+        }
+        for n in ends {
+            out.extend(unless_broken(store.read_state(n))?);
         }
     }
     Ok(out)
+}
+
+/// What was read; none for a file that is broken or gone, an error for one there that cannot be
+/// read now.
+fn unless_broken<T>(read: CmdResult<T>) -> CmdResult<Option<T>> {
+    match read {
+        Ok(v) => Ok(Some(v)),
+        Err(e) if e.io_kind.is_some_and(|k| k != std::io::ErrorKind::NotFound) => Err(e),
+        Err(_) => Ok(None),
+    }
 }
 
 /// The files the PC at `place` renamed since it saved the song, for each of its histories.
@@ -435,22 +540,31 @@ pub(super) fn renamed(dir: &Path, place: Place) -> CmdResult<Vec<Renames>> {
     Ok(out)
 }
 
-/// When the song `from` had was last saved, to be shown.
-pub(super) fn saved_at(dir: &Path, from: &Mark, manifest_ms: u64) -> CmdResult<u64> {
+/// When `saved`, which `project.json` holds, was saved, to be shown. The newest save in the list
+/// may be one that has not come: it is the one that holds `saved`. Without it the file's own time
+/// says it, or the manifest's.
+pub(super) fn saved_at(
+    dir: &Path,
+    from: &Mark,
+    saved: &Project,
+    manifest_ms: u64,
+) -> CmdResult<u64> {
     let read = Reader(Instant::now() + EACH);
-    let store = Store::at(
-        dir,
-        LaneId {
-            place: from.place(),
-            k: 0,
-        },
-    );
-    Ok(read
-        .versions(&store)?
-        .iter()
-        .rev()
-        .find(|v| v.kind == VersionKind::Named && v.name == SAVE_NAME)
-        .map_or(manifest_ms, |v| v.created_ms))
+    let at = dir.to_path_buf();
+    let others = read.get(move || Store::places(&at))?;
+    let others = others.into_iter().flatten().filter(|&x| x != from.place());
+    for place in [from.place()].into_iter().chain(others) {
+        if let Some(at) = read.save_of(dir, place, saved)? {
+            return Ok(at);
+        }
+    }
+    let store = Store::new(dir);
+    let file = || {
+        let made = store.project_stamp().ok()??.modified?;
+        let since = made.duration_since(std::time::UNIX_EPOCH).ok()?;
+        u64::try_from(since.as_millis()).ok()
+    };
+    Ok(file().unwrap_or(manifest_ms))
 }
 
 // ---- the song handed over the network --------------------------------------------
@@ -460,43 +574,45 @@ fn received_path(dir: &Path, pc: PcId) -> std::path::PathBuf {
 }
 
 /// Keeps the song the PC of `opening` handed to `pc`, until `pc` has opened it: giving up
-/// meanwhile loses nothing. `at_ms` is when its last edit was made.
-pub fn keep_received(
-    dir: &Path,
-    pc: PcId,
-    opening: &str,
-    at_ms: u64,
-    song: &Project,
-) -> CmdResult<()> {
+/// meanwhile loses nothing.
+pub fn keep_received(dir: &Path, pc: PcId, opening: &str, left: &Left) -> CmdResult<()> {
     let bytes = serde_json::to_vec(&json!({
         "format_version": FORMAT_VERSION,
         "opening": opening,
-        "at_ms": at_ms,
-        "project": song,
+        "at_ms": left.at_ms,
+        "aside": left.aside,
+        "project": left.song,
     }))
     .map_err(|e| CmdError::io(e.to_string()))?;
     atomic_write(&received_path(dir, pc), &bytes)
 }
 
-/// The song `pc` was handed for `opening`. One for another opening is not this one's.
-pub(super) fn received(dir: &Path, pc: PcId, opening: &str) -> Option<Found> {
+/// The song `pc` was handed for `opening`. One for another opening is not this one's, and one
+/// that is broken is none. An error when it cannot be read now.
+pub(super) fn received(dir: &Path, pc: PcId, opening: &str) -> CmdResult<Option<Found>> {
     #[derive(Deserialize)]
     struct Head {
         opening: String,
         at_ms: u64,
+        #[serde(default)]
+        aside: Option<String>,
     }
-    let bytes = fs::read(received_path(dir, pc)).ok()?;
-    let head: Head = serde_json::from_slice(&bytes).ok()?;
-    if head.opening != opening {
-        return None;
-    }
-    let (song, _) = Store::parse_project(RECEIVED, &bytes).ok()?;
-    Some(Found {
+    let read = fs::read(received_path(dir, pc)).map_err(CmdError::from);
+    let Some(bytes) = unless_broken(read)? else {
+        return Ok(None);
+    };
+    let head = serde_json::from_slice::<Head>(&bytes).ok();
+    let Some(head) = head.filter(|h| h.opening == opening) else {
+        return Ok(None);
+    };
+    let song = Store::parse_project(RECEIVED, &bytes).ok();
+    Ok(song.map(|(song, _)| Found {
         song,
         source: Source::Received,
         at_ms: head.at_ms,
         whole: true,
-    })
+        aside: head.aside,
+    }))
 }
 
 /// Every song handed over the network that waits in `dir` to be opened, for each PC.

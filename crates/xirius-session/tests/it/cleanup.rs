@@ -379,7 +379,7 @@ fn a_song_with_recordings_reads_each_state_and_version_once_and_no_blob() {
     // versions and each version, once.
     let all = Store::new(c.dir());
     let mut files = 2 + all.list_versions().unwrap().len() as u64;
-    for lane in all.lanes() {
+    for lane in all.lanes().unwrap() {
         let idx = Store::in_lane(c.dir(), lane).read_index().unwrap().unwrap();
         files += 1 + idx.steps.len() as u64 + 1;
     }
@@ -722,7 +722,7 @@ fn another_process_is_looked_for_in_the_lock_files_read_once() {
         std::fs::write(rec.join(format!("locks-stray-{i}.wav")), b"RIFF").unwrap();
     }
     let c = closed(s, &dir);
-    let locks = xirius_core::session::lock_files(c.dir()).len() as u64;
+    let locks = xirius_core::session::lock_files(c.dir()).unwrap().len() as u64;
     assert!(locks > 0, "the song's own");
 
     // Before it begins, and before each file moves: the files there are, not each lane's.

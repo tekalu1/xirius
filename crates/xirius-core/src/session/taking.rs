@@ -13,7 +13,7 @@ use super::lane::{Lane, marker, others_here, went_down};
 use super::onward::{self, Arrival, Found, Source, alike};
 use super::renames::{Renames, names_inside, that_moved, undo_in};
 use super::*;
-use crate::store::{LaneId, Place};
+use crate::store::{LaneId, Place, split_version_id};
 
 /// What an opened session has still to write once it is sure to be used.
 #[derive(Default)]
@@ -26,8 +26,14 @@ pub(super) struct Landing {
     pub(super) aside: Vec<Arc<Project>>,
     /// Renames of files made after the song was saved, which it does not go on from.
     pub(super) undo: Vec<Renames>,
+    /// The states of [`HistoryIndex::unread`] that can be read now.
+    pub(super) regained: Vec<(u64, Arc<Project>)>,
+    /// A song handed over the network is there and could not be read: it stays.
+    pub(super) received_unread: bool,
 }
 
+/// How many of a session's last states are looked through for what another process saved.
+const HOLDS: usize = 64;
 /// The name of the draft that keeps the AI's work copy.
 const AI_DRAFT_NAME: &str = "AI の下書き";
 
@@ -56,6 +62,9 @@ pub struct Left {
     pub draft: Option<VersionInfo>,
     /// When its last edit was made.
     pub at_ms: u64,
+    /// The version that keeps what was not saved when `song` does not go on from it, as the other
+    /// PCs list it.
+    pub aside: Option<String>,
 }
 
 /// Why a session takes no commands.
@@ -80,7 +89,11 @@ fn place_for(dir: &Path, pc: &Pc, marks: &Marks) -> (Place, Option<Place>) {
         .read
         .iter()
         .any(|m| m.pc != pc.id && m.place() == Place::Song);
-    let has_history = |place| Store::at(dir, LaneId { place, k: 0 }).has_index();
+    // One that cannot be told may be there.
+    let has_history = |place| {
+        let store = Store::at(dir, LaneId { place, k: 0 });
+        !matches!(store.has_history(), Ok(false))
+    };
     match marks.of(pc.id) {
         Some(m) if m.place() == own => (own, None),
         Some(_) if shared && !others_here(dir, Place::Song, None) => (own, Some(Place::Song)),
@@ -94,23 +107,13 @@ fn place_for(dir: &Path, pc: &Pc, marks: &Marks) -> (Place, Option<Place>) {
     }
 }
 
-/// Is `p` what the newest version called `name` holds?
-fn holds(store: &Store, name: &str, p: &Project) -> bool {
-    store
-        .own_versions()
-        .unwrap_or_default()
-        .iter()
-        .rfind(|v| v.name == name)
-        .and_then(|v| store.read_listed_version(v).ok())
-        .is_some_and(|q| q == *p)
-}
-
 /// What the marks in a song's folder say to `who` before anything is read or written.
 pub(super) struct Decided {
     pub(super) marks: Marks,
     /// The PC the song is taken from.
     pub(super) from: Option<Mark>,
     pub(super) received: Option<Found>,
+    pub(super) received_unread: bool,
     pub(super) place: Place,
     pub(super) moved_from: Option<Place>,
 }
@@ -121,7 +124,9 @@ pub(super) fn decide(dir: &Path, who: &Who) -> CmdResult<Decided> {
     let from = marks.elsewhere(who.pc.id).cloned();
     let received = from
         .as_ref()
-        .and_then(|m| onward::received(dir, who.pc.id, &m.opening));
+        .map(|m| onward::received(dir, who.pc.id, &m.opening));
+    let received_unread = matches!(received, Some(Err(_)));
+    let received = received.and_then(Result::ok).flatten();
     if let Some(m) = &from
         && m.state == Opened::Open
         && received.is_none()
@@ -134,8 +139,18 @@ pub(super) fn decide(dir: &Path, who: &Who) -> CmdResult<Decided> {
         marks,
         from,
         received,
+        received_unread,
         place,
         moved_from,
+    })
+}
+
+/// The song as it is saved, whichever process saved it.
+fn saved(store: &Store) -> Option<Last> {
+    Some(Last {
+        sha256: store.project_hash().ok()??,
+        at_ms: store.read_manifest().ok()?.saved_at_ms,
+        aside: None,
     })
 }
 
@@ -157,9 +172,11 @@ pub(super) fn let_go(store: &Store, lane: Lane, handed: Option<Last>, moves: boo
     };
     drop(lane);
     let mine = held.mine();
-    let on_disk = own_mark(&store.dir, mine.pc);
-    let Some(on_disk) = on_disk.or_else(|| held.claimed().then(|| mine.clone())) else {
-        return;
+    let on_disk = match own_mark(&store.dir, mine.pc) {
+        Ok(Some(m)) => m,
+        Ok(None) if held.claimed() => mine.clone(),
+        // One that cannot be read may say what another process handed over: it stays.
+        _ => return,
     };
     let last = !others_here(&store.dir, store.place, None);
     let mut mark = on_disk.clone();
@@ -169,7 +186,7 @@ pub(super) fn let_go(store: &Store, lane: Lane, handed: Option<Last>, moves: boo
             mark.left = handed;
         } else if last && !went_down(&store.dir, store.place) {
             mark.state = Opened::Closed;
-            mark.left = None;
+            mark.left = held.taken().is_none().then(|| saved(store)).flatten();
         }
     }
     if moves && last {
@@ -235,17 +252,24 @@ impl Session {
         decided: Decided,
         own_history: bool,
         manifest: &Manifest,
+        saved_hash: &str,
     ) -> CmdResult<()> {
         let store = self.store.clone().ok_or_else(no_store)?;
         let saved = self.saved.clone().ok_or_else(no_store)?;
         self.writer.hold();
+        let handed = decided.from.as_ref().filter(|m| m.state == Opened::Handed);
+        let put_aside = match &decided.received {
+            Some(got) => got.aside.clone(),
+            None => handed.and_then(|m| m.left.as_ref()?.aside.clone()),
+        };
+        let put_aside = put_aside.filter(|id| split_version_id(id).is_some());
         let onward = match (&decided.from, decided.received) {
             (Some(_), Some(got)) => onward::Onward {
                 next: (!alike(&got.song, &saved)).then_some(got),
                 whole: true,
                 ..onward::Onward::default()
             },
-            (Some(m), None) => onward::find(&store.dir, m, &saved)?,
+            (Some(m), None) => onward::find(&store.dir, m, &saved, saved_hash)?,
             (None, _) => onward::Onward::default(),
         };
         let from = decided.from.as_ref().map(Mark::place);
@@ -284,7 +308,7 @@ impl Session {
         for p in ends {
             let known = alike(&p, &saved)
                 || onward.next.as_ref().is_some_and(|n| alike(&p, &n.song))
-                || self.has_version_of(&store, &p);
+                || Session::saved_here(&store, &p);
             if !known {
                 aside.push(p);
             }
@@ -296,12 +320,13 @@ impl Session {
         }
         self.saved_step = self.hist.cursor;
         self.saved = Some(self.current.clone());
-        if let Some(m) = decided.from.filter(|m| m.state != Opened::Closed) {
+        let all = |m: &Mark| m.state == Opened::Closed && onward.whole;
+        if let Some(m) = decided.from.filter(|m| !all(m)) {
             let (source, at_ms, whole) = match &onward.next {
                 Some(n) => (n.source, n.at_ms, n.whole),
                 None => (
                     Source::Saved,
-                    onward::saved_at(&store.dir, &m, manifest.saved_at_ms)?,
+                    onward::saved_at(&store.dir, &m, &saved, manifest.saved_at_ms)?,
                     onward.whole,
                 ),
             };
@@ -315,6 +340,12 @@ impl Session {
                 }
                 self.push_state(n.song, TAKE_OVER, args);
             }
+            if let Some(id) = put_aside {
+                self.notices.push(format!(
+                    "ほかで保存された曲から始めました。{} に残っていた未保存の編集は、バージョン {id} に残しました",
+                    m.name
+                ));
+            }
             self.arrival = Some(Arrival {
                 from: m,
                 source,
@@ -327,6 +358,8 @@ impl Session {
             arriving: true,
             aside,
             undo,
+            received_unread: decided.received_unread,
+            ..Landing::default()
         });
         Ok(())
     }
@@ -338,17 +371,14 @@ impl Session {
         self.push_step(p, command, args, &Author::Human, changes.summary());
     }
 
-    /// Does the newest draft or save of this PC hold `p`?
-    fn has_version_of(&self, store: &Store, p: &Project) -> bool {
-        let all = store.own_versions().unwrap_or_default();
-        [
-            all.iter().rfind(|v| v.kind == VersionKind::Auto),
-            all.iter()
-                .rfind(|v| v.kind == VersionKind::Named && v.name == SAVE_NAME),
-        ]
-        .into_iter()
-        .flatten()
-        .any(|v| store.read_listed_version(v).is_ok_and(|q| alike(&q, p)))
+    /// Does the newest save of this PC hold `p`?
+    fn saved_here(store: &Store, p: &Project) -> bool {
+        store
+            .own_versions()
+            .unwrap_or_default()
+            .iter()
+            .rfind(|v| v.kind == VersionKind::Named && v.name == SAVE_NAME)
+            .is_some_and(|v| store.read_listed_version(v).is_ok_and(|q| alike(&q, p)))
     }
 
     /// The opened session is the one that is used: writes what opening it decided, and its PC's
@@ -361,13 +391,12 @@ impl Session {
             return;
         };
         for p in &landing.aside {
-            match store.add_version(self.next_version, DRAFT_NAME, VersionKind::Auto, p) {
-                Ok(v) => self.next_version = v.own_number().unwrap_or(0) + 1,
-                Err(e) => self
-                    .notices
-                    .push(format!("下書きを残せませんでした: {}", e.message)),
+            if let Err(e) = self.keep_left_in(&store, DRAFT_NAME, p) {
+                self.notices
+                    .push(format!("下書きを残せませんでした: {}", e.message));
             }
         }
+        let regained = self.keep_regained(&store, landing.regained);
         // The mark tells the PC that has the song to let it go, so it waits for the song to be
         // in the history here: a service may hold a file for a moment.
         let mut kept = self.writer.release();
@@ -384,14 +413,46 @@ impl Session {
         let held = Held::take(&store, &self.pc(), &landing.marks, kept);
         store.set_held(Some(held));
         self.store = Some(store);
+        if regained && kept {
+            self.persist_cursor();
+        }
         if !landing.arriving {
             return;
         }
+        self.received_unread = landing.received_unread;
         if kept {
             self.landed(&landing.undo);
         } else {
             self.undo_renames = landing.undo;
         }
+    }
+
+    /// Keeps the ends of this PC's histories that could not be read before as drafts. The states
+    /// of those histories may go once all are; true when one more is.
+    fn keep_regained(&mut self, store: &Store, regained: Vec<(u64, Arc<Project>)>) -> bool {
+        let mut any = false;
+        for (n, p) in regained {
+            let known = alike(&p, &self.current)
+                || self.saved.as_ref().is_some_and(|s| alike(&p, s))
+                || Session::saved_here(store, &p);
+            if !known {
+                match self.keep_left_in(store, DRAFT_NAME, &p) {
+                    Ok(info) => self.notices.push(format!(
+                        "前に読み込めなかった履歴の最後の状態を、バージョン {} に残しました",
+                        info.id
+                    )),
+                    Err(e) => {
+                        self.notices
+                            .push(format!("下書きを残せませんでした: {}", e.message));
+                        continue;
+                    }
+                }
+            }
+            self.hist.unread.retain(|&m| m != n);
+            any = true;
+        }
+        self.prune_due |= any;
+        any
     }
 
     /// The song that came from another PC is in this PC's history, and its mark may go in: writes
@@ -413,7 +474,7 @@ impl Session {
         }
         // The song handed over is in this PC's history now, and the next opening finds it there:
         // it goes by the mark.
-        if store.held().is_some_and(|h| h.written()) {
+        if !self.received_unread && store.held().is_some_and(|h| h.written()) {
             onward::drop_received(&store.dir, self.pc().id);
         }
     }
@@ -511,17 +572,25 @@ impl Session {
     /// place, the mark says how it went, and the session takes no more commands. Nothing the
     /// PCs share is written. The plugins' states are the caller's to collect first.
     ///
-    /// When the draft cannot be written, nothing changes.
+    /// What is handed over holds what is saved, as what is opened does: when another process of
+    /// this PC saved the song and this session has not taken that in, that is the song, and what
+    /// is not saved here is only kept as a draft.
+    ///
+    /// When the draft cannot be written, or the song that is saved cannot be read, nothing
+    /// changes.
     pub fn leave(&mut self, how: Leaving) -> CmdResult<Left> {
         self.check_available()?;
         let mut store = self.store.clone().ok_or_else(no_store)?;
         let taker = store.held().and_then(|h| h.taken());
         self.writer.flush();
+        let pc = self.pc();
+        // A PC that has taken the song has started from what is there, and may have saved it.
+        let gone = how == Leaving::Taken && taker.as_ref().is_some_and(|m| m.pc != pc.id);
+        let saved = if gone { None } else { self.saved_since()? };
         // The draft holds the song without the history too.
         let _ = self.settle_history(&store);
         // Two PCs that opened the song before either saw the other both write at the top of the
         // folder. The one that goes writes its draft where the other does not.
-        let pc = self.pc();
         let shared = store.place == Place::Song
             && taker
                 .as_ref()
@@ -529,30 +598,30 @@ impl Session {
         if shared {
             store.place = Place::Pc(pc.id);
         }
-        let song = self.current.clone();
-        let unsaved =
-            (self.unsaved() || self.is_dirty()) && (shared || !self.same_as_newest_draft(&song));
+        let mut song = self.current.clone();
         // The AI's work copy lives only here. Its draft goes in first, so that the song's is the
         // newest.
-        if let Some(work) = self.draft_project().filter(|p| !alike(p, &song))
-            && !holds(&store, AI_DRAFT_NAME, &work)
-        {
-            store.add_version(self.next_version, AI_DRAFT_NAME, VersionKind::Auto, &work)?;
+        if let Some(work) = self.draft_project().filter(|p| !alike(p, &song)) {
+            self.keep_left_in(&store, AI_DRAFT_NAME, &work)?;
         }
-        let draft = if unsaved {
-            Some(store.add_version(self.next_version, DRAFT_NAME, VersionKind::Auto, &song)?)
+        let draft = if self.unsaved() || self.is_dirty() {
+            Some(self.keep_left_in(&store, DRAFT_NAME, &song)?)
         } else {
             None
         };
-        let _ = store.prune_auto(AUTO_KEEP);
-        let at_ms = self
+        let mut at_ms = self
             .hist
             .rel(self.hist.cursor)
             .checked_sub(1)
             .and_then(|i| self.hist.steps.get(i))
             .map_or_else(now_ms, |s| s.at_ms);
-        let (handed, error) = match (how, &taker) {
-            (Leaving::Taken, Some(m)) if m.pc != pc.id => (
+        let mut aside = None;
+        if let Some(last) = saved {
+            aside = draft.as_ref().map(|v| store.place.version_id(&v.id));
+            (song, at_ms) = last;
+        }
+        let (handed, error) = match &taker {
+            Some(m) if gone => (
                 None,
                 if m.state == Opened::Open {
                     open_on(&m.name)
@@ -567,6 +636,7 @@ impl Session {
                 Some(Last {
                     sha256: song_hash(&song),
                     at_ms,
+                    aside: aside.clone(),
                 }),
                 CmdError::conflict("この曲はほかの PC に引き継ぐため、閉じました"),
             ),
@@ -578,11 +648,38 @@ impl Session {
             // there.
             let mine = old.held().map(|h| h.mine().opening.clone());
             if taker.is_some_and(|m| m.pc == pc.id && Some(m.opening) != mine) {
-                old.remove_index();
+                old.remove_history(self.hist.first, self.hist.last());
             }
             let_go(&old, lane, handed, shared);
         }
         self.unavailable = Some(Unavailable { error, left: true });
-        Ok(Left { song, draft, at_ms })
+        Ok(Left {
+            song,
+            draft,
+            at_ms,
+            aside,
+        })
+    }
+
+    /// The song as another process saved it since, when this session's does not go on from that,
+    /// and when it was saved. With nothing unsaved here it is taken in instead. One recovered
+    /// after a crash may have been beside what is saved from the start.
+    fn saved_since(&mut self) -> CmdResult<Option<(Arc<Project>, u64)>> {
+        if self.disk_changed()?.is_none() && self.recovery.is_none() {
+            return Ok(None);
+        }
+        if !self.unsaved() && !self.is_dirty() {
+            self.catch_up_with_disk()?;
+            return Ok(None);
+        }
+        let store = self.store.clone().ok_or_else(no_store)?;
+        let (saved, _, _) = store.read_project_hashed_report()?;
+        for n in (self.hist.first..=self.hist.cursor).rev().take(HOLDS) {
+            if alike(&*self.state_at(n)?, &saved) {
+                return Ok(None);
+            }
+        }
+        let at_ms = store.read_manifest()?.saved_at_ms;
+        Ok(Some((Arc::new(saved), at_ms)))
     }
 }

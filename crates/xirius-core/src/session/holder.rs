@@ -24,7 +24,7 @@ use serde::{Deserialize, Serialize};
 
 use super::opening::io as fs;
 use crate::error::{CmdError, CmdResult};
-use crate::store::{Place, Stamp, Store, now_ms, sha256_hex};
+use crate::store::{Place, Stamp, Store, VersionInfo, now_ms, sha256_hex};
 
 /// The mark's file, in the PC's folder.
 pub const MARK: &str = "open.json";
@@ -240,12 +240,18 @@ pub enum Opened {
     Handed,
 }
 
-/// The state a PC that handed the song over left it in.
+/// What a PC that let the song go left, which tells whether all of it has come.
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub struct Last {
-    /// The SHA-256 of the song ([`song_hash`]), which tells whether all of it has come.
+    /// The SHA-256 of the song handed over ([`song_hash`]). Of one closed, that of the file
+    /// `project.json`: what was saved.
     pub sha256: String,
+    /// When its last edit was made, or when it was saved.
     pub at_ms: u64,
+    /// The version that keeps what was not saved there when the song handed over does not go on
+    /// from it (another process had saved the song since), as the other PCs list it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aside: Option<String>,
 }
 
 /// `pc-<id>/open.json`.
@@ -261,8 +267,15 @@ pub struct Mark {
     /// This opening of the song, 128 random bits in hex.
     pub opening: String,
     pub state: Opened,
+    /// None while the song is open, and after it was closed for another PC had taken it: what is
+    /// saved may be that one's.
     #[serde(default)]
     pub left: Option<Last>,
+    /// The number of the first version this opening may make in its place. The song goes on from
+    /// a draft only when it is one of these: an older one is of an opening before, or was put
+    /// aside as this one began. None goes on from any when this is missing.
+    #[serde(default)]
+    pub first_version: Option<u64>,
     /// To be shown only: no two are compared.
     #[serde(default)]
     pub at_ms: u64,
@@ -286,7 +299,7 @@ impl Mark {
         }
     }
 
-    fn opened(pc: &Pc, place: Place, turn: u64) -> Mark {
+    fn opened(pc: &Pc, place: Place, turn: u64, first_version: Option<u64>) -> Mark {
         Mark {
             format: FORMAT,
             pc: pc.id,
@@ -301,6 +314,7 @@ impl Mark {
             opening: random_hex(),
             state: Opened::Open,
             left: None,
+            first_version,
             at_ms: now_ms(),
         }
     }
@@ -330,16 +344,22 @@ fn read_mark_well(dir: &Path, pc: PcId) -> Option<Mark> {
     let until = Instant::now() + AGAIN_FOR;
     loop {
         let mark = read_mark(dir, pc);
-        if mark.is_some() || Instant::now() >= until || !fs::exists(&mark_path(dir, pc)) {
+        let gone = || matches!(fs::there(&mark_path(dir, pc)), Ok(false));
+        if mark.is_some() || Instant::now() >= until || gone() {
             return mark;
         }
         std::thread::sleep(Duration::from_millis(50));
     }
 }
 
-/// The mark `pc` has on the disk, read here and now (its own, which no service brings).
-pub(super) fn own_mark(dir: &Path, pc: PcId) -> Option<Mark> {
-    read_mark(dir, pc)
+/// The mark `pc` has on the disk, read here and now (its own, which no service brings). An error
+/// when there is one that cannot be read.
+pub(super) fn own_mark(dir: &Path, pc: PcId) -> CmdResult<Option<Mark>> {
+    let mark = read_mark(dir, pc);
+    if mark.is_none() && fs::there(&mark_path(dir, pc))? {
+        return Err(CmdError::io("この PC の印を読み込めません"));
+    }
+    Ok(mark)
 }
 
 /// Writes `mark`. A service may have the old one open for a moment as it takes it up, which
@@ -578,7 +598,8 @@ impl Held {
     pub(super) fn take(store: &Store, pc: &Pc, marks: &Marks, claim: bool) -> Arc<Held> {
         let locked = store.lock_versions();
         // This PC's own mark as it is now: another of its processes may have written it.
-        let own = own_mark(&store.dir, pc.id).or_else(|| marks.of(pc.id).cloned());
+        let own = own_mark(&store.dir, pc.id).ok().flatten();
+        let own = own.or_else(|| marks.of(pc.id).cloned());
         let top = marks
             .read
             .iter()
@@ -593,7 +614,13 @@ impl Held {
         let mine = match joined {
             Some(m) => m.clone(),
             None => {
-                let mine = Mark::opened(pc, store.place, top.map_or(0, |t| t.turn) + 1);
+                // What the opening put aside is in the list by now.
+                let first = store.own_versions().ok().map(|all| {
+                    let numbers = all.iter().filter_map(VersionInfo::own_number);
+                    numbers.max().unwrap_or(0) + 1
+                });
+                let turn = top.map_or(0, |t| t.turn) + 1;
+                let mine = Mark::opened(pc, store.place, turn, first);
                 if claim && locked.is_ok() {
                     let _ = write_mark(&store.dir, &mine);
                 }
@@ -635,7 +662,7 @@ impl Held {
 
     /// Is this opening's mark the one on the disk?
     pub(super) fn written(&self) -> bool {
-        own_mark(&self.0.dir, self.0.mine.pc).is_some_and(|m| m.opening == self.0.mine.opening)
+        read_mark(&self.0.dir, self.0.mine.pc).is_some_and(|m| m.opening == self.0.mine.opening)
     }
 
     /// The mark of the opening that took the song from this one, as last seen. Reads nothing.

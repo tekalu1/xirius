@@ -612,6 +612,7 @@ pub fn argument(name: &str) -> &str {
         "y" => "Y の値",
         "axis" => "軸",
         "dry_run" => "プレビュー",
+        "own" => "この PC のファイルだけ",
         "failed" => "エラー",
         "groove-hits" | "hits" => "グルーヴのポイント",
         "groove-period" => "グルーヴの長さ",

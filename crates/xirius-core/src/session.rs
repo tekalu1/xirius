@@ -26,7 +26,7 @@ use crate::model::Project;
 use crate::recovery::Recovery;
 use crate::store::{
     FORMAT_VERSION, HISTORY_FORMAT_VERSION, HistoryIndex, LaneId, Manifest, Overwrite, Place,
-    Stamp, Store, VersionInfo, VersionKind, now_ms,
+    Stamp, Store, VersionInfo, VersionKind, drafts_over, now_ms,
 };
 use crate::time::Tick;
 
@@ -73,6 +73,7 @@ mod taking;
 use holder::{Held, Marks, Pc};
 use lane::Lane;
 pub use lane::{MAX_LANES, lock_files, locks_tried, others_open, others_open_among};
+pub(crate) use onward::alike;
 pub use onward::{Arrival, Source, keep_received, received_songs};
 use taking::{Landing, Unavailable, Who, let_go};
 pub use taking::{Leaving, Left};
@@ -369,6 +370,8 @@ struct History {
     states: Vec<Option<Arc<Project>>>,
     /// Highest `next_id` ever seen, so an id is never reused after an undo.
     id_floor: u64,
+    /// [`HistoryIndex::unread`].
+    unread: Vec<u64>,
 }
 
 impl History {
@@ -379,6 +382,19 @@ impl History {
             steps: Vec::new(),
             id_floor: base.next_id,
             states: vec![Some(base)],
+            unread: Vec::new(),
+        }
+    }
+
+    /// A history that starts at `base` where `store` has states already, whose ends `unread`
+    /// could not be read: its numbers begin after theirs, so none of them is written over.
+    fn after(base: Arc<Project>, last: u64, unread: Vec<u64>) -> History {
+        let first = last + 1;
+        History {
+            first,
+            cursor: first,
+            unread,
+            ..History::new(base)
         }
     }
 
@@ -396,6 +412,7 @@ impl History {
             cursor: self.cursor,
             steps: self.steps.clone(),
             id_floor: self.id_floor,
+            unread: self.unread.clone(),
         }
     }
 
@@ -527,6 +544,8 @@ pub struct Session {
     base_unwritten: bool,
     /// Renames of files to undo once the song that came from another PC is this one's (PRJ-036).
     undo_renames: Vec<renames::Renames>,
+    /// [`Landing::received_unread`].
+    received_unread: bool,
     /// When a song that is not this PC's yet was last tried to be made so.
     claim_tried: Option<Instant>,
     /// The files the states this session got to name, for the cleanup of a song closed
@@ -556,7 +575,7 @@ impl Drop for Session {
         }
         if let (Some(lane), Some(s)) = (self.lane.take(), &self.store) {
             // Another process's lane that holds no step has nothing to keep.
-            if lane.id.k != 0 && !s.has_index() {
+            if lane.id.k != 0 && matches!(s.has_history(), Ok(false)) {
                 let _ = s.remove_lane(lane.id.k);
             }
             let_go(s, lane, None, false);
@@ -650,6 +669,7 @@ impl Session {
             autos_sent: Vec::new(),
             base_unwritten: false,
             undo_renames: Vec::new(),
+            received_unread: false,
             claim_tried: None,
             uses: crate::in_use::Uses::default(),
         };
@@ -775,8 +795,11 @@ impl Session {
                         // A crash in the middle of a step, or an older Xirius that wrote its own
                         // history over this one, leaves states the index does not name: the
                         // next save clears them and the blobs only they pointed to.
-                        prune_due =
-                            store.has_states_outside(idx.first, idx.first + idx.steps.len() as u64);
+                        prune_due = store.states().is_ok_and(|all| {
+                            let before = idx.unread.is_empty();
+                            all.iter()
+                                .any(|&n| n > idx.last() || before && n < idx.first)
+                        });
                         let cur = Arc::new(cur);
                         let mut states = vec![None; idx.steps.len() + 1];
                         states[(idx.cursor - idx.first) as usize] = Some(cur.clone());
@@ -788,17 +811,26 @@ impl Session {
                                 steps: idx.steps,
                                 states,
                                 id_floor,
+                                unread: idx.unread,
                             },
                             cur,
                         )
                     }
-                    _ => {
+                    read => {
                         notices.push(
                             "履歴を読み込めなかったため、保存済みの曲から再開しました".to_string(),
                         );
                         prune_due = true;
                         base_unwritten = true;
-                        (History::new(saved.clone()), saved.clone())
+                        let there = store.states().unwrap_or_default();
+                        let last = there.last().map_or(idx.last(), |&n| n.max(idx.last()));
+                        let mut unread = idx.unread;
+                        if read.is_err() {
+                            unread.push(idx.cursor);
+                        }
+                        let mut hist = History::after(saved.clone(), last, unread);
+                        hist.id_floor = hist.id_floor.max(idx.id_floor);
+                        (hist, saved.clone())
                     }
                 }
             }
@@ -825,7 +857,12 @@ impl Session {
                     }
                     _ => saved.clone(),
                 };
-                (History::new(base.clone()), base)
+                // States whose index is gone are a history all the same: the last is its end.
+                let hist = match store.states()?.last() {
+                    Some(&n) => History::after(base.clone(), n, vec![n]),
+                    None => History::new(base.clone()),
+                };
+                (hist, base)
             }
         };
         let behind = others
@@ -833,8 +870,10 @@ impl Session {
             && !reopened
             && !base_unwritten
             && onward::behind(&store, &hist.index(), &current, &saved)?;
-        let was_locked =
-            !reopened && !arriving && !behind && opening::io::exists(&lane::marker(dir, id));
+        let was_locked = !reopened
+            && !arriving
+            && !behind
+            && !matches!(opening::io::there(&lane::marker(dir, id)), Ok(false));
         // The repair count covers project.json and the history state alike:
         // the notice goes out only after `repairs` has both.
         if let Some(n) = Project::rack_notice(&repairs) {
@@ -847,9 +886,18 @@ impl Session {
         } else {
             store
                 .saved_step()
+                .ok()
+                .flatten()
                 .filter(|n| (hist.first..=hist.last()).contains(n))
                 .unwrap_or(hist.first)
         };
+
+        // Where the histories ended that could not be read before, as far as they can be now.
+        let regained: Vec<_> = hist
+            .unread
+            .iter()
+            .filter_map(|&n| Some((n, Arc::new(store.read_state(n).ok()?))))
+            .collect();
 
         let mut next_version = manifest.next_version.max(1);
         for n in store
@@ -898,6 +946,7 @@ impl Session {
             autos_sent: Vec::new(),
             base_unwritten,
             undo_renames: Vec::new(),
+            received_unread: false,
             claim_tried: None,
             uses: crate::in_use::Uses::default(),
         };
@@ -907,12 +956,15 @@ impl Session {
         }
         s.pc = Some(who.pc.clone());
         if arriving {
-            s.arrive(decided, own_history, &manifest)?;
+            s.arrive(decided, own_history, &manifest, &project_hash)?;
         } else {
             s.landing = Some(Landing {
                 marks: decided.marks,
                 ..Landing::default()
             });
+        }
+        if let Some(landing) = &mut s.landing {
+            landing.regained = regained;
         }
 
         if was_locked {
@@ -951,16 +1003,7 @@ impl Session {
         // it ended kept as a draft.
         if behind && s.unsaved() {
             let end = s.current.clone();
-            let id = if s.same_as_newest_draft(&end) {
-                let all = s.store().map(Store::own_versions).transpose()?;
-                let drafts = all.into_iter().flatten();
-                drafts
-                    .filter(|v| v.kind == VersionKind::Auto)
-                    .max_by_key(VersionInfo::own_number)
-                    .map_or_else(String::new, |v| v.id)
-            } else {
-                s.new_version(DRAFT_NAME, VersionKind::Auto, &end)?.id
-            };
+            let id = s.keep_left(&end)?.id;
             s.notices.push(format!(
                 "ほかで保存された曲から始めました。この PC に残っていた未保存の編集は、バージョン {id} に残しました"
             ));
@@ -1002,12 +1045,13 @@ impl Session {
 
     /// Closes the other processes' lanes no process holds any more (PRJ-023): where each got
     /// to is kept as a version when it differs from the song as it opens, and the lane goes.
-    /// A lane that cannot be read is left as it is.
+    /// A lane that cannot be read is left as it is, as is one whose states have no index.
     fn close_free_lanes(&mut self) -> CmdResult<()> {
         let Some(store) = self.store.clone() else {
             return Ok(());
         };
-        for k in store.lanes().into_iter().filter(|&k| k != 0) {
+        let lanes = store.lanes().unwrap_or_default();
+        for k in lanes.into_iter().filter(|&k| k != 0) {
             let id = LaneId {
                 place: store.place,
                 k,
@@ -1016,17 +1060,15 @@ impl Session {
                 continue;
             };
             let other = Store::at(&store.dir, id);
-            let end = match other.read_index() {
-                Ok(None) => None,
-                Ok(Some(idx)) => match other.read_state(idx.cursor) {
-                    Ok(p) => Some(p),
-                    Err(_) => continue,
-                },
-                Err(_) => continue,
+            let ends = match other.read_index() {
+                Ok(Some(idx)) => [idx.unread, vec![idx.cursor]].concat(),
+                Ok(None) if other.states().is_ok_and(|all| all.is_empty()) => Vec::new(),
+                _ => continue,
             };
-            if let Some(p) = end
-                && p != *self.current
-            {
+            let ends: CmdResult<Vec<_>> = ends.into_iter().map(|n| other.read_state(n)).collect();
+            let Ok(ends) = ends else { continue };
+            let current = self.current.clone();
+            for p in ends.into_iter().filter(|p| *p != *current) {
                 let info = self.new_version(
                     "ほかのプロセスで編集していた状態",
                     VersionKind::OtherProcess,
@@ -2234,7 +2276,7 @@ impl Session {
                 "現在と同じ場所には名前を付けて保存できません",
             ));
         }
-        if fs::exists(dir) && (!fs::metadata(dir)?.is_dir() || fs::read_dir(dir)?.next().is_some())
+        if fs::there(dir)? && (!fs::metadata(dir)?.is_dir() || fs::read_dir(dir)?.next().is_some())
         {
             return Err(CmdError::conflict(format!(
                 "{} は空のフォルダーではありません。空のフォルダーか、まだ無いフォルダーを指定してください",
@@ -2271,7 +2313,11 @@ impl Session {
         // Only the blobs the states point to were copied.
         self.prune_due = false;
         self.base_unwritten = false;
-        new.write_index(&self.hist.index())?;
+        // What could not be read stays with the old folder.
+        new.write_index(&HistoryIndex {
+            unread: Vec::new(),
+            ..self.hist.index()
+        })?;
         if let Some(o) = &old {
             o.copy_versions_to(&new)?;
         }
@@ -2291,6 +2337,7 @@ impl Session {
         new.write_view(&self.state.view)?;
         let old_lane = self.lane.replace(new_lane);
         self.store = Some(new.clone());
+        self.hist.unread.clear();
         self.arrival = None;
         let _ = fs::write(lane::marker(dir, new_id), std::process::id().to_string());
         if let (Some(o), Some(l)) = (&old, old_lane) {
@@ -2396,6 +2443,7 @@ impl Session {
                 store,
                 first: self.hist.first,
                 last: self.hist.last(),
+                before: !self.hist.unread.is_empty(),
             });
         }
     }
@@ -2489,8 +2537,8 @@ impl Session {
         };
         if self.unsaved() {
             let cur = self.current.clone();
-            if *cur != *saved && !self.same_as_newest_draft(&cur) {
-                self.new_version(DRAFT_NAME, VersionKind::Auto, &cur)?;
+            if *cur != *saved {
+                self.keep_left(&cur)?;
             }
         }
         self.go_to_saved(&saved)?;
@@ -2498,21 +2546,22 @@ impl Session {
         Ok(())
     }
 
-    /// Is `p` what the newest automatic version holds?
-    fn same_as_newest_draft(&mut self, p: &Project) -> bool {
-        let Some(store) = self.store().cloned() else {
-            return false;
-        };
-        store
-            .own_versions()
-            .ok()
-            .and_then(|all| {
-                all.into_iter()
-                    .filter(|v| v.kind == VersionKind::Auto)
-                    .max_by_key(VersionInfo::own_number)
-            })
-            .and_then(|v| store.read_listed_version(&v).ok())
-            .is_some_and(|newest| newest == *p)
+    /// Keeps `p`, edits the song does not go on from, as a draft that the timer's do not push out.
+    fn keep_left(&mut self, p: &Project) -> CmdResult<VersionInfo> {
+        let store = self.store().cloned().ok_or_else(no_store)?;
+        let info = self.keep_left_in(&store, DRAFT_NAME, p)?;
+        store.count_version(&self.manifest())?;
+        Ok(info)
+    }
+
+    /// [`Session::keep_left`] in the place of `store`, called `name`. The manifest is not
+    /// written.
+    fn keep_left_in(&mut self, store: &Store, name: &str, p: &Project) -> CmdResult<VersionInfo> {
+        let info = store.keep_left(self.next_version, name, p)?;
+        let next = info.own_number().unwrap_or(0) + 1;
+        self.next_version = self.next_version.max(next);
+        let _ = store.prune_auto(AUTO_KEEP);
+        Ok(info)
     }
 
     /// The recovery notice has been answered.
@@ -2536,6 +2585,7 @@ impl Session {
                 name: name.to_string(),
                 kind,
                 created_ms: now_ms(),
+                left: false,
             };
             let job = Job::Version {
                 store,
@@ -2581,17 +2631,11 @@ impl Session {
                 }
             }
             // Another PC's drafts are its own to drop.
-            let mut autos: Vec<u64> = all
-                .iter()
-                .filter(|v| v.kind == VersionKind::Auto)
-                .filter_map(VersionInfo::own_number)
-                .collect();
-            autos.sort_unstable();
-            let cut = autos.len().saturating_sub(AUTO_KEEP);
-            let dropped = &autos[..cut];
-            all.retain(|v| {
-                v.kind != VersionKind::Auto || v.own_number().is_none_or(|n| !dropped.contains(&n))
-            });
+            let mut own: Vec<VersionInfo> = all.clone();
+            own.retain(|v| v.own_number().is_some());
+            own.sort_by_key(VersionInfo::own_number);
+            let over = drafts_over(&own, AUTO_KEEP);
+            all.retain(|v| !over.contains(&v.id));
         }
         Ok(all)
     }

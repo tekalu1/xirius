@@ -3,17 +3,18 @@
 //! close, take the song over with and without a connection, and go down, as a seed has it.
 //!
 //! `XIRIUS_SYNC_SEEDS=0..5000` runs those seeds, with a second process (an AI's) on each PC when
-//! `XIRIUS_SYNC_TWO` is set; the failing ones are told by number.
+//! `XIRIUS_SYNC_TWO` is set, on three PCs with `XIRIUS_SYNC_THREE`, and with files that cannot be
+//! read or asked for now and then with `XIRIUS_SYNC_HARD`; the failing ones are told by number.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use serde_json::json;
 use xirius_core::session::holder::{Marks, Opened};
-use xirius_core::session::{Leaving, RunOptions, Session, keep_received};
+use xirius_core::session::{Leaving, RunOptions, Session, Source, keep_received};
 use xirius_core::store::{Place, Store};
 use xirius_core::{ErrorCode, Project, Registry};
 
@@ -22,6 +23,9 @@ use crate::cloud::{files, pc};
 /// Seeds that found something once: these, that on a busy PC the end came before the marks were
 /// read (a look gives up after a second), when two PCs may both still have the song.
 const FOUND: [u64; 6] = [1758, 1769, 2411, 2412, 2418, 2433];
+/// The same of three PCs whose reads fail at times: a song recovered beside a save was handed over
+/// without what was saved, and a draft was gone on from that did not hold what this PC saved.
+const FOUND_HARD: [u64; 2] = [3036, 3070];
 /// The seeds of an ordinary run.
 const SEEDS: u64 = 8;
 const STEPS: usize = 90;
@@ -41,6 +45,64 @@ impl Random {
     }
     fn one_in(&mut self, n: usize) -> bool {
         self.below(n) == 0
+    }
+}
+
+/// What a world has besides its seed.
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
+struct Kind {
+    /// A second process on each PC.
+    two: bool,
+    /// Three PCs whatever the seed says.
+    three: bool,
+    /// Files that are there cannot be read or asked for now and then.
+    hard: bool,
+}
+
+/// Files a service or a drive holds back for a moment: one in some, another at each step.
+struct Faults {
+    seed: u64,
+    root: PathBuf,
+    step: AtomicU64,
+    on: AtomicBool,
+    met: AtomicU64,
+}
+
+/// While this is kept the files are held back.
+struct Held<'a>(Option<&'a Faults>);
+
+impl Drop for Held<'_> {
+    fn drop(&mut self) {
+        if let Some(f) = self.0 {
+            f.on.store(false, Ordering::SeqCst);
+        }
+    }
+}
+
+impl Faults {
+    fn while_on(faults: &Option<Arc<Faults>>) -> Held<'_> {
+        if let Some(f) = faults {
+            f.on.store(true, Ordering::SeqCst);
+        }
+        Held(faults.as_deref())
+    }
+
+    #[cfg(feature = "test-io")]
+    fn meet(&self, op: &str, path: &Path) -> std::io::Result<()> {
+        use std::hash::{Hash, Hasher};
+        if !self.on.load(Ordering::SeqCst) || !matches!(op, "read" | "metadata" | "read_dir") {
+            return Ok(());
+        }
+        let Ok(file) = path.strip_prefix(&self.root) else {
+            return Ok(());
+        };
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (self.seed, self.step.load(Ordering::SeqCst), file).hash(&mut h);
+        if h.finish().is_multiple_of(20) {
+            self.met.fetch_add(1, Ordering::Relaxed);
+            return Err(std::io::ErrorKind::PermissionDenied.into());
+        }
+        Ok(())
     }
 }
 
@@ -161,27 +223,39 @@ struct World {
     edits: Vec<String>,
     /// Every `project.json` a save wrote.
     saved: BTreeSet<Vec<u8>>,
+    /// `project.json` as it was when each opening of the song was closed.
+    closed: BTreeMap<String, Vec<u8>>,
     log: Vec<String>,
+    faults: Option<Arc<Faults>>,
+    #[cfg(feature = "test-io")]
+    _observed: Option<xirius_core::io_test::Observation>,
 }
 
 fn names(p: &Project) -> BTreeSet<String> {
     p.tracks.values().map(|t| t.name.clone()).collect()
 }
 
+/// Nobody undoes here: a song that does not hold what is saved in `dir` has gone back from it.
+fn goes_on_from_saved(dir: &Path, song: &Project) {
+    let saved = names(&Store::new(dir).read_project().unwrap());
+    let now = names(song);
+    assert!(saved.is_subset(&now), "gone back from {saved:?} to {now:?}");
+}
+
 /// The tracks of every state and version in the song's folder that can be read.
 fn kept(dir: &Path) -> BTreeSet<String> {
     let mut all = BTreeSet::new();
-    for history in Store::histories(dir) {
-        let Ok(Some(index)) = history.read_index() else {
+    for history in Store::histories(dir).unwrap() {
+        let Ok(index) = history.read_index() else {
             continue;
         };
-        for n in index.first..=index.first + index.steps.len() as u64 {
+        for n in history.kept_states(index.as_ref()).unwrap() {
             if let Ok(p) = history.read_state(n) {
                 all.extend(names(&p));
             }
         }
     }
-    for place in Store::places(dir) {
+    for place in Store::places(dir).unwrap() {
         // Each place's own list: what one PC sees of another's is a copy of it.
         let store = Store::at(dir, xirius_core::store::LaneId { place, k: 0 });
         for v in store.list_versions().unwrap_or_default() {
@@ -196,9 +270,10 @@ fn kept(dir: &Path) -> BTreeSet<String> {
 }
 
 impl World {
-    fn new(root: &Path, seed: u64, two: bool) -> World {
+    fn new(root: &Path, seed: u64, kind: Kind) -> World {
         let mut random = Random(seed);
         let n = 2 + random.below(2);
+        let n = if kind.three { 3 } else { n };
         let desks: Vec<Desk> = (0..n)
             .map(|i| Desk {
                 dir: root.join(format!("{i}")).join("song"),
@@ -209,10 +284,26 @@ impl World {
             .collect();
         let mut first = Session::new("Night Walk").on_pc(pc(0));
         first.save_as(&desks[0].dir).unwrap();
+        let faults = kind.hard.then(|| {
+            Arc::new(Faults {
+                seed,
+                root: root.to_path_buf(),
+                step: AtomicU64::new(0),
+                on: AtomicBool::new(false),
+                met: AtomicU64::new(0),
+            })
+        });
         let mut w = World {
+            #[cfg(feature = "test-io")]
+            _observed: faults.clone().map(|f| {
+                xirius_core::io_test::observe(Arc::new(move |op: &str, path: &Path| {
+                    f.meet(op, path)
+                }))
+            }),
+            faults,
             seed,
             random,
-            seconds: two.then_some(Random(!seed)),
+            seconds: kind.two.then_some(Random(!seed)),
             service: Service {
                 known: vec![BTreeMap::new(); n],
                 ..Service::default()
@@ -220,6 +311,7 @@ impl World {
             desks,
             edits: Vec::new(),
             saved: BTreeSet::new(),
+            closed: BTreeMap::new(),
             log: Vec::new(),
         };
         w.desks[0].song = Some(first);
@@ -269,15 +361,23 @@ impl World {
         let Some(s) = song else {
             return;
         };
+        let held = Faults::while_on(&self.faults);
         s.run_value(
             "track.add.audio",
             json!({ "name": name }),
             &RunOptions::human(),
         )
         .unwrap();
+        drop(held);
         self.edits.push(name.clone());
         let who = if second { "'s second" } else { "" };
         self.note(format!("{i}{who} edits {name}"));
+    }
+
+    /// `e` is one of those a person is told and tries again after.
+    fn told(&mut self, i: usize, e: &xirius_core::CmdError) {
+        assert!(self.faults.is_some(), "{}", e.message);
+        self.note(format!("{i} is refused: {}", e.message));
     }
 
     /// `i` looks at the marks, as a window does every two seconds and the MCP server before a
@@ -286,8 +386,12 @@ impl World {
         let Some(s) = &mut self.desks[i].song else {
             return;
         };
-        s.step_aside().unwrap();
-        if s.dir().is_none() {
+        let held = Faults::while_on(&self.faults);
+        let done = s.step_aside();
+        drop(held);
+        if let Err(e) = done {
+            self.told(i, &e);
+        } else if s.dir().is_none() {
             self.desks[i].song = None;
             self.note(format!("{i} lets the song go"));
         }
@@ -298,14 +402,21 @@ impl World {
         let Some(s) = &mut self.desks[i].second else {
             return;
         };
-        s.step_aside().unwrap();
-        if s.dir().is_none() {
+        let held = Faults::while_on(&self.faults);
+        if let Err(e) = s.step_aside() {
+            drop(held);
+            self.told(i, &e);
+        } else if s.dir().is_none() {
+            drop(held);
             self.desks[i].second = None;
             self.note(format!("{i}'s second lets the song go"));
         } else if s.taken().is_none()
             && let Err(e) = s.catch_up_with_disk()
         {
-            assert_eq!(e.code, ErrorCode::Conflict, "{}", e.message);
+            drop(held);
+            if e.code != ErrorCode::Conflict {
+                self.told(i, &e);
+            }
         }
     }
 
@@ -317,12 +428,17 @@ impl World {
         if self.desks[i].second.is_none() {
             if what < 4 {
                 let dir = &self.desks[i].dir;
-                match Session::open_as(dir, Arc::new(Registry::standard()), pc(i as u32), None) {
+                let held = Faults::while_on(&self.faults);
+                let opened =
+                    Session::open_as(dir, Arc::new(Registry::standard()), pc(i as u32), None);
+                drop(held);
+                match opened {
                     Ok(s) => {
                         self.desks[i].second = Some(s);
                         self.note(format!("{i}'s second opens"));
                     }
-                    Err(e) => assert_eq!(e.code, ErrorCode::Conflict, "{}", e.message),
+                    Err(e) if e.code == ErrorCode::Conflict => {}
+                    Err(e) => self.told(i, &e),
                 }
             }
             return;
@@ -334,7 +450,11 @@ impl World {
             }
             7 | 8 => {
                 self.look_second(i);
-                let saved = self.desks[i].second.as_mut().is_some_and(save_over_none);
+                let hard = self.faults.is_some();
+                let held = Faults::while_on(&self.faults);
+                let second = self.desks[i].second.as_mut();
+                let saved = second.is_some_and(|s| save_over_none(s, hard));
+                drop(held);
                 if saved {
                     self.note(format!("{i}'s second saves"));
                 }
@@ -342,7 +462,10 @@ impl World {
             }
             9 => self.look_second(i),
             10 => {
+                let held = Faults::while_on(&self.faults);
                 self.desks[i].second = None;
+                drop(held);
+                self.note_closed(i);
                 self.note(format!("{i}'s second closes"));
             }
             _ => {
@@ -352,22 +475,94 @@ impl World {
         }
     }
 
+    /// The song goes on from what was said of it: one that was closed says when what it saved
+    /// last is not there, and one gone on from its history had no draft further on.
+    fn check_arrival(&self, dir: &Path, before: &Marks, me: usize, song: &Session) {
+        // What the other PC did not say is all of it goes on from what is saved here.
+        if song.arrival().is_some_and(|a| !a.whole) {
+            goes_on_from_saved(dir, song.project());
+        }
+        if self.faults.is_some() {
+            return;
+        }
+        let Some(from) = before.elsewhere(pc(me as u32).id) else {
+            assert!(song.arrival().is_none());
+            return;
+        };
+        let here = std::fs::read(dir.join("project.json")).unwrap();
+        if from.state == Opened::Closed {
+            if let Some(at_close) = self.closed.get(&from.opening) {
+                let missing = from.left.is_some() && *at_close != here;
+                assert_eq!(song.arrival().is_some_and(|a| !a.whole), missing);
+            }
+            return;
+        }
+        let source = song.arrival().unwrap().source;
+        let first = Store::at(
+            dir,
+            xirius_core::store::LaneId {
+                place: from.place(),
+                k: 0,
+            },
+        );
+        let whole = |h: &Store| {
+            h.read_index().is_ok_and(|x| {
+                x.is_none_or(|x| {
+                    (x.first..=x.first + x.steps.len() as u64).all(|n| h.read_state(n).is_ok())
+                })
+            })
+        };
+        if source != Source::History || !Store::histories(dir).unwrap().iter().all(whole) {
+            return;
+        }
+        let all = first.own_versions().unwrap_or_default();
+        let after = all.iter().rev().take_while(|v| v.name != "保存");
+        let draft = after
+            .filter(|v| v.name == "下書き" && !v.left && v.own_number() >= from.first_version)
+            .find_map(|v| first.read_listed_version(v).ok());
+        // Nobody undoes here: a song holds all it held before.
+        if let Some(d) = draft
+            && self.seconds.is_none()
+        {
+            assert!(names(&d).is_subset(&names(song.project())));
+        }
+    }
+
+    fn note_closed(&mut self, i: usize) {
+        let marks = Marks::read(&self.desks[i].dir).unwrap();
+        if let Some(m) = marks.of(pc(i as u32).id)
+            && m.state == Opened::Closed
+        {
+            let now = std::fs::read(self.desks[i].dir.join("project.json")).unwrap();
+            self.closed.entry(m.opening.clone()).or_insert(now);
+        }
+    }
+
     fn open(&mut self, i: usize) {
         let dir = self.desks[i].dir.clone();
+        let before = Marks::read(&dir).unwrap();
+        let faults = self.faults.clone();
         let open = |agreed: Option<&str>| {
+            let _held = Faults::while_on(&faults);
             Session::open_as(&dir, Arc::new(Registry::standard()), pc(i as u32), agreed)
         };
         let mut song = match open(None) {
             Ok(s) => s,
+            Err(e) if e.code != ErrorCode::Conflict => return self.told(i, &e),
             Err(e) => {
-                assert_eq!(e.code, ErrorCode::Conflict, "{}", e.message);
                 if self.random.one_in(3) {
                     self.note(format!("{i} is told: {}", e.message));
                     return;
                 }
                 let marks = Marks::read(&dir).unwrap();
-                let from = marks.elsewhere(pc(i as u32).id).unwrap().clone();
-                assert_eq!(from.state, Opened::Open);
+                let Some(from) = marks.elsewhere(pc(i as u32).id).cloned() else {
+                    // This PC's own mark could not be read when it was refused.
+                    return self.told(i, &e);
+                };
+                if from.state != Opened::Open {
+                    // The last mark could not be read when it was refused for an older one.
+                    return self.told(i, &e);
+                }
                 let other = (0..self.desks.len())
                     .find(|&j| pc(j as u32).id == from.pc)
                     .unwrap();
@@ -378,9 +573,15 @@ impl World {
                     && let Some(s) = &mut self.desks[other].song
                     && s.opening() == Some(&from.opening)
                 {
-                    let left = s.leave(Leaving::Asked).unwrap();
-                    keep_received(&dir, pc(i as u32).id, &from.opening, left.at_ms, &left.song)
-                        .unwrap();
+                    let held = Faults::while_on(&faults);
+                    let left = match s.leave(Leaving::Asked) {
+                        Ok(left) => left,
+                        Err(e) => return self.told(other, &e),
+                    };
+                    drop(held);
+                    // As its own process may have saved it since.
+                    goes_on_from_saved(&self.desks[other].dir, &left.song);
+                    keep_received(&dir, pc(i as u32).id, &from.opening, &left).unwrap();
                     handed = Some(names(&left.song));
                     self.desks[other].song = None;
                     self.note(format!("{other} hands the song to {i}"));
@@ -389,14 +590,24 @@ impl World {
                         return;
                     }
                 }
-                let s = open(Some(&from.opening)).unwrap();
-                if let Some(handed) = handed {
+                let s = match open(Some(&from.opening)) {
+                    Ok(s) => s,
+                    Err(e) => return self.told(i, &e),
+                };
+                if let Some(handed) = handed
+                    && (faults.is_none() || s.arrival().is_some_and(|a| a.whole))
+                {
                     assert_eq!(names(s.project()), handed);
                     assert!(s.arrival().unwrap().whole);
                 }
                 s
             }
         };
+        // One that goes on from this PC's own history may be ahead of what is saved or, once
+        // recovered, beside it.
+        if song.recovery().is_none() {
+            self.check_arrival(&dir, &before, i, &song);
+        }
         // As a person opens it.
         if song.arrival().is_none() {
             song.start_from_saved().unwrap();
@@ -417,6 +628,9 @@ impl World {
     }
 
     fn step(&mut self) {
+        if let Some(f) = &self.faults {
+            f.step.fetch_add(1, Ordering::SeqCst);
+        }
         if let Some(r) = &mut self.seconds {
             let (i, what) = (r.below(self.desks.len()), r.below(12));
             self.step_second(i, what);
@@ -461,24 +675,35 @@ impl World {
         match self.random.below(14) {
             0..=5 => self.edit(i, false),
             6 | 7 => {
+                let hard = self.faults.is_some();
+                let held = Faults::while_on(&self.faults);
                 let s = self.desks[i].song.as_mut().unwrap();
                 let done = if self.seconds.is_some() {
-                    save_over_none(s)
+                    save_over_none(s, hard)
                 } else {
-                    save(s)
+                    save(s, hard)
                 };
+                drop(held);
                 let how = if done { "saves" } else { "may not save" };
                 self.note(format!("{i} {how}"));
                 self.note_written(i, &before);
             }
             8 => {
+                let held = Faults::while_on(&self.faults);
                 let s = self.desks[i].song.as_mut().unwrap();
-                s.autosave_if_due(u64::MAX / 2).unwrap();
-                self.note(format!("{i} drafts"));
+                let done = s.autosave_if_due(u64::MAX / 2);
+                drop(held);
+                match done {
+                    Ok(_) => self.note(format!("{i} drafts")),
+                    Err(e) => self.told(i, &e),
+                }
             }
             9 | 10 => self.look(i),
             11 => {
+                let held = Faults::while_on(&self.faults);
                 self.desks[i].song = None;
+                drop(held);
+                self.note_closed(i);
                 self.note(format!("{i} closes"));
             }
             12 => {
@@ -516,6 +741,9 @@ impl World {
 
     /// The service catches up and everybody looks: one PC at most has the song.
     fn finish(&mut self) {
+        if let Some(f) = &self.faults {
+            assert!(f.met.load(Ordering::Relaxed) > 0, "no file was held back");
+        }
         for d in &mut self.desks {
             d.asleep = false;
         }
@@ -524,6 +752,9 @@ impl World {
         let mut looks = 0;
         let open = loop {
             self.settle();
+            if let Some(f) = &self.faults {
+                f.step.fetch_add(1, Ordering::SeqCst);
+            }
             for i in 0..self.desks.len() {
                 self.look(i);
                 self.look_second(i);
@@ -555,7 +786,7 @@ impl World {
             let all = kept(&d.dir);
             let lost: Vec<_> = self.edits.iter().filter(|e| !all.contains(*e)).collect();
             assert!(lost.is_empty(), "not come to {}: {lost:?}", d.dir.display());
-            assert!(Store::places(&d.dir).contains(&Place::Song));
+            assert!(Store::places(&d.dir).unwrap().contains(&Place::Song));
         }
         self.seen_by_a_person();
     }
@@ -598,15 +829,21 @@ impl World {
 }
 
 /// Saves the song unless another process has since: a person is asked then, and an AI refused.
-fn save_over_none(s: &mut Session) -> bool {
-    s.disk_changed().unwrap().is_none() && save(s)
+fn save_over_none(s: &mut Session, hard: bool) -> bool {
+    match s.disk_changed() {
+        Ok(changed) => changed.is_none() && save(s, hard),
+        Err(e) => {
+            assert!(hard, "{}", e.message);
+            false
+        }
+    }
 }
 
-fn save(s: &mut Session) -> bool {
+fn save(s: &mut Session, hard: bool) -> bool {
     match s.save() {
         Ok(()) => true,
         Err(e) => {
-            assert_eq!(e.code, ErrorCode::Conflict, "{}", e.message);
+            assert!(hard || e.code == ErrorCode::Conflict, "{}", e.message);
             false
         }
     }
@@ -637,9 +874,9 @@ fn count(log: &[String]) {
     }
 }
 
-fn run(seed: u64, two: bool) -> Result<(), String> {
+fn run(seed: u64, kind: Kind) -> Result<(), String> {
     let tmp = tempfile::tempdir().unwrap();
-    let world = std::sync::Mutex::new(World::new(tmp.path(), seed, two));
+    let world = std::sync::Mutex::new(World::new(tmp.path(), seed, kind));
     let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let mut w = world.lock().unwrap();
         for n in 0..STEPS {
@@ -658,8 +895,7 @@ fn run(seed: u64, two: bool) -> Result<(), String> {
             .cloned()
             .or_else(|| e.downcast_ref::<&str>().map(ToString::to_string))
             .unwrap_or_default();
-        let two = if two { " with two processes" } else { "" };
-        format!("seed {}{two}: {why}\n  {}", w.seed, w.log.join("\n  "))
+        format!("seed {} {kind:?}: {why}\n  {}", w.seed, w.log.join("\n  "))
     })
 }
 
@@ -669,14 +905,32 @@ fn no_edit_is_lost_whatever_order_the_files_come_in() {
         let (a, b) = s.split_once("..").expect("a..b");
         a.parse::<u64>().unwrap()..b.parse::<u64>().unwrap()
     });
-    let seeds: Vec<(u64, bool)> = match given {
+    let set = |name: &str| std::env::var_os(name).is_some();
+    let seeds: Vec<(u64, Kind)> = match given {
         Some(range) => {
-            let two = std::env::var_os("XIRIUS_SYNC_TWO").is_some();
-            range.map(|seed| (seed, two)).collect()
+            let kind = Kind {
+                two: set("XIRIUS_SYNC_TWO"),
+                three: set("XIRIUS_SYNC_THREE"),
+                hard: set("XIRIUS_SYNC_HARD"),
+            };
+            range.map(|seed| (seed, kind)).collect()
         }
         None => {
-            let one = FOUND.into_iter().chain(0..SEEDS).map(|seed| (seed, false));
-            one.chain((0..SEEDS).map(|seed| (seed, true))).collect()
+            let hard = Kind {
+                two: false,
+                three: true,
+                hard: cfg!(feature = "test-io"),
+            };
+            let found = FOUND.into_iter().map(|seed| (seed, Kind::default()));
+            let found = found.chain(FOUND_HARD.into_iter().map(|seed| (seed, hard)));
+            let kinds = [(false, false), (true, false), (false, true), (true, true)];
+            let kinds = kinds.into_iter().map(|(two, hard)| Kind {
+                two,
+                three: hard,
+                hard: hard && cfg!(feature = "test-io"),
+            });
+            let ordinary = kinds.flat_map(|kind| (0..SEEDS).map(move |seed| (seed, kind)));
+            found.chain(ordinary).collect()
         }
     };
     let next = AtomicU64::new(0);
@@ -685,10 +939,10 @@ fn no_edit_is_lost_whatever_order_the_files_come_in() {
     std::thread::scope(|s| {
         for _ in 0..threads {
             s.spawn(|| {
-                while let Some(&(seed, two)) =
+                while let Some(&(seed, kind)) =
                     seeds.get(next.fetch_add(1, Ordering::Relaxed) as usize)
                 {
-                    if let Err(e) = run(seed, two) {
+                    if let Err(e) = run(seed, kind) {
                         failed.lock().unwrap().push((seed, e));
                     }
                 }
@@ -701,8 +955,9 @@ fn no_edit_is_lost_whatever_order_the_files_come_in() {
     for (what, n) in HAPPENED.lock().unwrap().iter() {
         eprintln!("{n:6} {what}");
     }
-    if let Some((_, first)) = failed.first() {
-        let numbers: Vec<_> = failed.iter().map(|f| f.0).collect();
-        panic!("failed seeds {numbers:?}\n{first}");
+    for (_, e) in &failed {
+        eprintln!("{e}\n");
     }
+    let numbers: Vec<_> = failed.iter().map(|f| f.0).collect();
+    assert!(numbers.is_empty(), "failed seeds {numbers:?}");
 }

@@ -234,7 +234,8 @@ pub fn close(g: &Global, session: &mut Session) {
     }
     let mut opts = RunOptions::human();
     opts.dry_run = g.dry_run;
-    match commands::run(session, None, CLEANUP, &Map::new(), &opts) {
+    let own = Map::from_iter([("own".to_string(), true.into())]);
+    match commands::run(session, None, CLEANUP, &own, &opts) {
         Ok(r) if g.dry_run || r.data["moved"].as_array().is_some_and(|m| !m.is_empty()) => {
             eprintln!("{}", r.message);
         }

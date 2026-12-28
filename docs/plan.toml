@@ -9235,7 +9235,7 @@ area = "PRJ"
 phase = "v1.1"
 source = "2026-12-28 の持ち主の承認（Issue #275）"
 after = ["PRJ-023", "PRJ-032", "ARC-066"]
-done_when = "曲のフォルダーを同期のサービスで 2 台以上に置いても、別の PC で開いたままの曲を落ちた曲と見なさず、2 台が同じファイルを書かない。形は 3 つの規則で決める（2026-12-28）。(1) 曲の持ち主は番（turn）の一番大きい開き方。開くたびに見えている番の最大 + 1 を自分の印 pc-<id>/open.json に書き、同じ番は開き方の id（乱数 128 bit）で決める。PC の時計は比べない。印は消さない。(2) 履歴と版は PC ごとの置き場所に書く。最初の PC は今までの場所、ほかは pc-<id>/ の下で、ほかの PC の置き場所は読むだけ。(3) project.json・manifest.toml・view.json を書くのは持ち主だけで、書く直前に印を見る（1 秒で答えが無ければ最後に読めた印で決める）。session.lock は番号だけのまま、印の無い曲と 1 台だけの曲と同じ PC の中の動きは今までと同じ。自分より大きい番を見た PC は、下書きを自分の置き場所に残して曲を閉じる。録音中・書き出し中は終わってから、下書きを書けなければ閉じない。続きは、接続で受け取ったもの、前の PC の履歴の最後、版の下書き、保存した状態の順で、読めないものは次へ進み、保存した状態の上に 1 手（「ほかの PC の続き」）として積む。前の PC の 2 つ以上のプロセスに未保存の編集があれば、最後に編集したものを採り、ほかは下書きに残す。自分の履歴に保存した曲が無ければ、ほかで保存された後の古い履歴と見て、未保存の編集を下書きに残して知らせ、保存した曲から始める。印は続きを自分の履歴に書けてから書き、曲のフォルダーの一覧が読めないときは印なしと見なさずに開かない。保存していないファイル名の変更（file.rename）は、元に戻すか保存した状態から開くとディスクの名前も戻る。人が保存するまで project.json は変わらない。元に戻す履歴は PC をまたいで続かない。CLI・MCP は、別の PC が開いている曲にはその PC の名前と「Xirius の画面で開くと引き継げます」を返して何も書かず、開いたままの間に取られたら次の命令から同じ文を返す。直下を使わない PC の録音・バウンス・フリーズの名前に id の頭を入れ、ほかの PC も開いた曲は自動で片付けない。接続では、登録済みで接続を許した PC どうしで、開き方の id だけを送って閉じてもらい、曲を SHA-256 で確かめて受け取る（PROTOCOL_VERSION は 6 のまま）。画面では、開く前に「閉じてから開く」の窓を出し、前の PC では曲を閉じて知らせを残し、続きが最新と限らないときは時刻を知らせる。遅れ・順番の入れ替わり・途中までの到着をまねる試験で、どの途中でも曲が開けて編集が失われないことを確かめる"
+done_when = "曲のフォルダーを同期のサービスで 2 台以上に置いても、別の PC で開いたままの曲を落ちた曲と見なさず、2 台が同じファイルを書かない。形は 3 つの規則で決める（2026-12-28）。(1) 曲の持ち主は番（turn）の一番大きい開き方。開くたびに見えている番の最大 + 1 を自分の印 pc-<id>/open.json に書き、同じ番は開き方の id（乱数 128 bit）で決める。PC の時計は比べない。印は消さない。(2) 履歴と版は PC ごとの置き場所に書く。最初の PC は今までの場所、ほかは pc-<id>/ の下で、ほかの PC の置き場所は読むだけ。(3) project.json・manifest.toml・view.json を書くのは持ち主だけで、書く直前に印を見る（1 秒で答えが無ければ最後に読めた印で決める）。session.lock は番号だけのまま、印の無い曲と 1 台だけの曲と同じ PC の中の動きは今までと同じ。自分より大きい番を見た PC は、下書きを自分の置き場所に残して曲を閉じる。録音中・書き出し中は終わってから、下書きを書けなければ閉じない。続きは、接続で受け取ったもの、前の PC の履歴の最後、版の下書き、保存した状態の順で、読めないものは次へ進む。下書きの中身が、読めた履歴のどの状態にも無ければ、下書きのほうを採る。候補にする下書きは、前の PC が今の開き方の間に 30 秒ごとに残したものだけ（印の first_version と版の番号で決める）。続きは保存した状態の上に 1 手（「ほかの PC の続き」）として積む。前の PC の 2 つ以上のプロセスに未保存の編集があれば、最後に編集したものを採り、ほかは下書きに残す。自分の履歴に保存した曲が無ければ、ほかで保存された後の古い履歴と見て、未保存の編集を下書きに残して知らせ、保存した曲から始める。印は続きを自分の履歴に書けてから書き、曲のフォルダーの一覧が読めないときは印なしと見なさずに開かない。保存していないファイル名の変更（file.rename）は、元に戻すか保存した状態から開くとディスクの名前も戻る。人が保存するまで project.json は変わらない。元に戻す履歴は PC をまたいで続かない。CLI・MCP は、別の PC が開いている曲にはその PC の名前と「Xirius の画面で開くと引き継げます」を返して何も書かず、開いたままの間に取られたら次の命令から同じ文を返す。普通に閉じた印にも、保存されていた曲の SHA-256 と時刻を書き、開く側の project.json と違えば最新とは限らないと知らせる。離す側は、同じ PC のほかのプロセスが保存した曲を含まない状態を渡さず、保存された曲を渡して自分の編集は下書きに残す。続きにならなかった編集を残した下書きは、30 秒ごとの下書きと分けて 20 件まで残す。ファイルや一覧が「無い」と見なすのは NotFound のときだけにし、読めなかった自分の履歴は、読めて版に残すまで上書きも片付けもしない（1 台だけの曲も同じ）。直下を使わない PC の録音・バウンス・フリーズの名前に id の頭を入れ、ほかの PC も開いた曲は自動で片付けず、ほかの PC の id の頭が入った録音も自動では片付けない。接続では、登録済みで接続を許した PC どうしで、開き方の id だけを送って閉じてもらい、曲を SHA-256 で確かめて受け取る（PROTOCOL_VERSION は 6 のまま）。画面では、開く前に「閉じてから開く」の窓を出し、前の PC では曲を閉じて知らせを残し、続きが最新と限らないときは時刻を知らせる。遅れ・順番の入れ替わり・途中までの到着をまねる試験で、どの途中でも曲が開けて編集が失われないことを確かめる"
 status = "partial"
 remaining = "画面（xirius-ui）: 開く前の窓、前の PC の側で閉じて知らせる動き、接続の要求に答える側、最新とは限らない知らせ、遠隔で開くときの窓、届いた音声の組み直し。本物の 2 台と同期のサービスでの確認。コマンドラインと MCP、曲のファイルの形、接続の要求と受け渡しは済み"
 note = "PC の id は %LOCALAPPDATA%/Xirius/pc-id に 1 回だけ作る。設定のフォルダー（%APPDATA%・XIRIUS_CONFIG_DIR）は PC をまたぐことも、同じ PC の中で分けることもあるので使わない。試験で 1 台を 2 台にするときは XIRIUS_PC_ID で渡す。2 台とも、この直しの入った版にするまで効かない（古い版は印を知らず、開いたまま書き続ける）"
@@ -9268,6 +9268,16 @@ tests = [
     "xirius-remote::it close::a_song_closed_on_the_host_goes_on_where_it_was_asked_for_with_what_was_not_saved",
     "xirius-remote::it close::a_link_cut_or_silent_while_the_song_closes_ends_the_ask",
     "xirius-remote::it close::a_device_operating_the_host_goes_on_while_another_asks",
+    "xirius-core::it takeover_reads::where_a_history_that_cannot_be_read_ended_is_a_draft_once_it_can",
+    "xirius-core::it takeover_reads::a_song_another_process_saved_meanwhile_is_not_gone_back_from",
+    "xirius-core::it takeover_reads::a_draft_one_pc_put_aside_is_not_gone_on_from_by_the_next",
+    "xirius-core::it takeover_reads::versions_whose_list_cannot_be_asked_for_stay_in_it",
+    "xirius-core::it takeover_reads::a_song_recovered_beside_a_save_hands_over_what_is_saved",
+    "xirius-core::it takeover::a_draft_beside_what_this_pc_saved_is_not_gone_on_from",
+    "xirius-core::it takeover::a_song_whose_last_save_has_not_come_says_it_may_not_be_the_newest",
+    "xirius-core::it takeover::a_draft_that_came_before_the_history_it_is_ahead_of_is_gone_on_from",
+    "xirius-core::it takeover::edits_left_are_not_pushed_out_by_the_drafts_of_the_timer",
+    "xirius-session::it other_pc::a_take_of_another_pc_that_came_before_its_folder_is_not_cleaned_up_by_itself",
 ]
 
 [[item]]

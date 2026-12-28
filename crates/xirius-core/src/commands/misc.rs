@@ -924,7 +924,10 @@ fn session_commands() -> Vec<CommandDef> {
         session(
             "project.cleanup",
             "どのクリップにも履歴にもバージョンにも使われていない録音のファイルを、ごみ箱に移動します（dry_run で一覧だけを返します）",
-            vec![],
+            vec![ArgDef::flag(
+                "own",
+                "ほかの PC で録音したファイル（名前にその PC の番号が入るもの）を残す（曲を閉じるときの自動の片付けで使います）",
+            )],
             Risk::Destructive,
             false,
         ),

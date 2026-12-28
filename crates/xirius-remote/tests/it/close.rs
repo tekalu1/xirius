@@ -12,14 +12,14 @@ use tokio::time::timeout;
 use xirius_core::{
     Project, Registry, Session,
     session::{
-        Leaving, RunOptions, Source,
+        Leaving, Left, RunOptions, Source,
         holder::{Marks, Opened, Pc, PcId},
         keep_received,
     },
 };
 use xirius_remote::{
-    CloseCode, CloseHandle, CloseLink, CloseState, Closed, Device, Handed, Hello, HostEvent,
-    LinkState, Options, Without,
+    CloseCode, CloseHandle, CloseLink, CloseState, Closed, Device, Hello, HostEvent, LinkState,
+    Options, Without,
     frame::{FrameWriter, HANDSHAKE_LIMIT},
     net::REMOTE_ALPN,
 };
@@ -103,6 +103,15 @@ fn song(texts: usize) -> Project {
     p
 }
 
+fn left(song: impl Into<Arc<Project>>) -> Left {
+    Left {
+        song: song.into(),
+        draft: None,
+        at_ms: 7,
+        aside: None,
+    }
+}
+
 /// A device registered on a host, both on this machine.
 struct Two {
     host: Device,
@@ -158,14 +167,14 @@ async fn a_song_closed_on_the_host_goes_on_where_it_was_asked_for_with_what_was_
     link.closing();
     until(&h, |s| *s == CloseState::Closing).await;
     let left = s.leave(Leaving::Asked).unwrap();
-    link.hand(left.song, left.at_ms);
-    let CloseState::Handed(Handed { song, at_ms }) = end(&h).await else {
+    link.hand(left.clone());
+    let CloseState::Handed(handed) = end(&h).await else {
         panic!("{:?}", h.state());
     };
-    assert_eq!(at_ms, left.at_ms);
+    assert_eq!(handed, left.into());
 
     // Kept first, so that giving up now loses nothing; then opened.
-    keep_received(&here, pc(2).id, &opening, at_ms, &song).unwrap();
+    keep_received(&here, pc(2).id, &opening, &handed.into()).unwrap();
     let mine = Session::open_as(&here, Arc::new(Registry::standard()), pc(2), None).unwrap();
     assert_eq!(mine.arrival().unwrap().source, Source::Received);
     assert!(mine.arrival().unwrap().whole);
@@ -184,10 +193,13 @@ async fn a_song_closed_on_the_host_goes_on_where_it_was_asked_for_with_what_was_
 #[tokio::test(flavor = "multi_thread")]
 async fn a_song_of_many_long_texts_arrives_as_it_was() {
     let t = two(fast()).await;
-    let song = Arc::new(song(6));
+    let left = Left {
+        aside: Some("v4-b83e55".into()),
+        ..left(song(6))
+    };
     let h = t.guest.guest().close_song(t.host.id(), OPENING);
-    asked(&t.host).await.hand(song.clone(), 7);
-    assert_eq!(end(&h).await, CloseState::Handed(Handed { song, at_ms: 7 }));
+    asked(&t.host).await.hand(left.clone());
+    assert_eq!(end(&h).await, CloseState::Handed(left.into()));
     t.host.close().await;
 }
 
@@ -247,7 +259,7 @@ async fn a_link_cut_or_silent_while_the_song_closes_ends_the_ask() {
     .await
     .expect("the host sees the device gone");
     // The host may hand the song over all the same: nobody is there, and nothing breaks.
-    link.hand(Arc::new(song(1)), 1);
+    link.hand(left(song(1)));
 
     let h = t.guest.guest().close_song(t.host.id(), OPENING);
     let link = asked(&t.host).await;
@@ -359,7 +371,7 @@ async fn a_device_operating_the_host_goes_on_while_another_asks() {
     let got = timeout(WAIT, on_host.rx.read()).await.unwrap().unwrap();
     assert_eq!(got.unwrap(), b"{\"still\":1}");
     let song = Arc::new(song(1));
-    ask.hand(song, 1);
+    ask.hand(left(song));
     assert!(matches!(end(&h).await, CloseState::Handed(_)));
     assert_eq!(link.state(), LinkState::Ready);
     t.host.close().await;

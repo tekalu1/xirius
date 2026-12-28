@@ -386,6 +386,27 @@ pub(crate) fn unused(dir: &Path, base: &str, pc: Option<PcId>) -> PathBuf {
         .expect("some number is free")
 }
 
+/// Whether the file is named after another PC than `mine`, as [`unused`] names what is made in a
+/// place of its own. `<stem> (2)` is one put back beside another ([`crate::cleanup`]).
+pub(crate) fn of_another_pc(path: &Path, mine: PcId) -> bool {
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+    let digits = |n: &str| !n.is_empty() && n.bytes().all(|c| c.is_ascii_digit());
+    let stem = stem
+        .strip_suffix(')')
+        .and_then(|s| s.rsplit_once(" ("))
+        .filter(|(_, n)| digits(n))
+        .map_or(&*stem, |(s, _)| s);
+    let mut parts = stem.rsplitn(3, '-');
+    let (n, id, base) = (parts.next(), parts.next(), parts.next());
+    base.is_some()
+        && n.is_some_and(digits)
+        && id.is_some_and(|id| {
+            id.len() == mine.short().len()
+                && id.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
+                && id != mine.short()
+        })
+}
+
 /// `path` relative to the song's folder, with `/`, as a clip names it.
 fn relative(dir: Option<&Path>, path: &Path) -> String {
     match dir.and_then(|d| path.strip_prefix(d).ok()) {
