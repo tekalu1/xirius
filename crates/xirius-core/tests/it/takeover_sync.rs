@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use serde_json::json;
-use xirius_core::session::holder::{Marks, Opened};
+use xirius_core::session::holder::{Mark, Marks, Opened};
 use xirius_core::session::{Leaving, RunOptions, Session, Source, keep_received};
 use xirius_core::store::{Place, Store};
 use xirius_core::{ErrorCode, Project, Registry};
@@ -28,6 +28,9 @@ const FOUND: [u64; 6] = [1758, 1769, 2411, 2412, 2418, 2433];
 /// 3348 on: a state of the history that is of another time than its list, one the song went back
 /// from, and an edit that took the number of the step saved.
 const FOUND_HARD: [u64; 9] = [3036, 3070, 3348, 3428, 3486, 3487, 3569, 3593, 3695];
+/// The same with two processes on a PC: a save whose version was not written was counted as done,
+/// and a process that could not read its PC's mark once wrote where the other one does not.
+const FOUND_HARD_TWO: [u64; 4] = [3024, 3027, 3029, 3042];
 /// The seeds of an ordinary run.
 const SEEDS: u64 = 8;
 const STEPS: usize = 90;
@@ -771,7 +774,9 @@ impl World {
         for d in &mut self.desks {
             d.asleep = false;
         }
-        // A look that takes too long goes by what was read before, so it may take a few.
+        // A look that takes too long goes by what was read before, and one may meet a file that
+        // cannot be read, so it may take a few. The time alone does not end it: on a busy PC a
+        // single look can take many seconds.
         let until = Instant::now() + Duration::from_secs(60);
         let mut looks = 0;
         let open = loop {
@@ -793,14 +798,13 @@ impl World {
                 let m = marks.holder();
                 m.is_some_and(|m| m.pc == pc(i as u32).id && m.state == Opened::Open)
             });
-            if looks >= 3 && one || Instant::now() > until {
+            if looks >= 3 && one || looks >= 30 && Instant::now() > until {
                 break open;
             }
         };
         self.check();
         assert!(open.len() <= 1, "open on {open:?}");
-        let marks = Marks::read(&self.desks[0].dir).unwrap();
-        let holder = marks.holder().unwrap();
+        let holder = holder(&self.desks[0].dir);
         for i in open {
             assert_eq!(holder.pc, pc(i as u32).id);
             assert_eq!(holder.state, Opened::Open);
@@ -827,7 +831,7 @@ impl World {
                 }
                 self.settle();
                 let dir = self.desks[i].dir.clone();
-                let holder = Marks::read(&dir).unwrap().holder().unwrap().clone();
+                let holder = holder(&dir);
                 let agreed = (holder.state == Opened::Open).then_some(holder.opening);
                 let mut s = Session::open_as(
                     &dir,
@@ -849,6 +853,21 @@ impl World {
         }
         let lost: Vec<_> = self.edits.iter().filter(|e| !all.contains(*e)).collect();
         assert!(lost.is_empty(), "in no version: {lost:?}");
+    }
+}
+
+/// The mark that holds the song in `dir`, once every mark there is read: on a busy PC one may take
+/// longer than a read of them waits.
+fn holder(dir: &Path) -> Mark {
+    let until = Instant::now() + Duration::from_secs(60);
+    loop {
+        let there = files(dir).into_keys().filter(|f| f.ends_with("open.json"));
+        let marks = Marks::read(dir).unwrap();
+        if marks.read.len() == there.count() {
+            return marks.holder().expect("a PC that opened the song").clone();
+        }
+        eprintln!("{} marks read, of {:?}", marks.read.len(), marks.pcs);
+        assert!(Instant::now() < until, "the marks are not read");
     }
 }
 
@@ -940,13 +959,14 @@ fn no_edit_is_lost_whatever_order_the_files_come_in() {
             range.map(|seed| (seed, kind)).collect()
         }
         None => {
-            let hard = Kind {
-                two: false,
+            let hard = |two| Kind {
+                two,
                 three: true,
                 hard: cfg!(feature = "test-io"),
             };
             let found = FOUND.into_iter().map(|seed| (seed, Kind::default()));
-            let found = found.chain(FOUND_HARD.into_iter().map(|seed| (seed, hard)));
+            let found = found.chain(FOUND_HARD.into_iter().map(|seed| (seed, hard(false))));
+            let found = found.chain(FOUND_HARD_TWO.into_iter().map(|seed| (seed, hard(true))));
             let kinds = [(false, false), (true, false), (false, true), (true, true)];
             let kinds = kinds.into_iter().map(|(two, hard)| Kind {
                 two,
