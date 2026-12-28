@@ -551,7 +551,7 @@ pub(super) fn ends_of(dir: &Path, place: Place) -> CmdResult<Vec<Project>> {
 
 /// What was read; none for a file that is broken or gone, an error for one there that cannot be
 /// read now.
-fn unless_broken<T>(read: CmdResult<T>) -> CmdResult<Option<T>> {
+pub(super) fn unless_broken<T>(read: CmdResult<T>) -> CmdResult<Option<T>> {
     match read {
         Ok(v) => Ok(Some(v)),
         Err(e) if e.io_kind.is_some_and(|k| k != std::io::ErrorKind::NotFound) => Err(e),

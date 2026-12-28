@@ -26,8 +26,8 @@ pub(super) struct Landing {
     pub(super) aside: Vec<Arc<Project>>,
     /// Renames of files made after the song was saved, which it does not go on from.
     pub(super) undo: Vec<Renames>,
-    /// The states of [`HistoryIndex::unread`] that can be read now.
-    pub(super) regained: Vec<(u64, Arc<Project>)>,
+    /// The states of [`HistoryIndex::unread`] that can be read now; none for one that is broken.
+    pub(super) regained: Vec<(u64, Option<Arc<Project>>)>,
     /// A song handed over the network is there and could not be read: it stays.
     pub(super) received_unread: bool,
 }
@@ -428,15 +428,17 @@ impl Session {
         }
     }
 
-    /// Keeps the ends of this PC's histories that could not be read before as drafts. The states
-    /// of those histories may go once all are; true when one more is.
-    fn keep_regained(&mut self, store: &Store, regained: Vec<(u64, Arc<Project>)>) -> bool {
+    /// Keeps the ends of this PC's histories that could not be read before as drafts, but for the
+    /// broken ones. The states of those histories may go once none is left; true when one less is.
+    fn keep_regained(&mut self, store: &Store, regained: Vec<(u64, Option<Arc<Project>>)>) -> bool {
         let mut any = false;
         for (n, p) in regained {
-            let known = alike(&p, &self.current)
-                || self.saved.as_ref().is_some_and(|s| alike(&p, s))
-                || Session::saved_here(store, &p);
-            if !known {
+            let new = p.filter(|p| {
+                !alike(p, &self.current)
+                    && !self.saved.as_ref().is_some_and(|s| alike(p, s))
+                    && !Session::saved_here(store, p)
+            });
+            if let Some(p) = new {
                 match self.keep_left_in(store, DRAFT_NAME, &p) {
                     Ok(info) => self.notices.push(format!(
                         "前に読み込めなかった履歴の最後の状態を、バージョン {} に残しました",

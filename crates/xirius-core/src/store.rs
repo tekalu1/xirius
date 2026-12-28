@@ -339,7 +339,8 @@ pub struct HistoryIndex {
     /// Highest id counter seen, so ids stay unique after an undo.
     #[serde(default)]
     pub id_floor: u64,
-    /// Where the histories before this one ended that could not be read as the song was opened:
+    /// Where the histories before this one ended that could not be read as the song was opened,
+    /// though they are there and not broken:
     /// numbers below `first`. The states below `first` stay until each of these is read and kept
     /// as a version.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -930,10 +931,12 @@ impl Store {
         Ok(self.read_state_report(abs)?.0)
     }
 
-    /// State `abs` as `index` names it; none when the one there is of another time.
+    /// State `abs` as `index` names it; none when the one there is of another time. An older
+    /// Xirius writes a list, or a state, without the ids: the number alone names it then.
     pub fn read_state_of(&self, index: &HistoryIndex, abs: u64) -> CmdResult<Option<Project>> {
         let (p, _, id) = self.read_state_whole(abs)?;
-        Ok((id == index.id(abs)).then_some(p))
+        let named = index.id(abs);
+        Ok((id == named || id == 0 || named == 0).then_some(p))
     }
 
     /// A history state, repaired the way a song is read (PRJ-026), with the

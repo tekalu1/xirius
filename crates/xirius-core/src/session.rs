@@ -930,11 +930,13 @@ impl Session {
             }
         };
 
-        // Where the histories ended that could not be read before, as far as they can be now.
+        // Where the histories ended that could not be read before, as far as they can be now. One
+        // that is broken is never read: it is not waited for.
         let regained: Vec<_> = hist
             .unread
             .iter()
-            .filter_map(|&n| Some((n, Arc::new(store.read_state(n).ok()?))))
+            .filter_map(|&n| Some((n, onward::unless_broken(store.read_state(n)).ok()?)))
+            .map(|(n, end)| (n, end.map(Arc::new)))
             .collect();
 
         let mut next_version = manifest.next_version.max(1);
@@ -1094,15 +1096,19 @@ impl Session {
                 continue;
             };
             let other = Store::at(&store.dir, id);
-            let ends = match other.read_index() {
-                Ok(Some(idx)) => [idx.unread, vec![idx.cursor]].concat(),
-                Ok(None) if other.states().is_ok_and(|all| all.is_empty()) => Vec::new(),
+            let ends: CmdResult<Vec<Option<Project>>> = match other.read_index() {
+                Ok(Some(idx)) => {
+                    let before = idx.unread.iter();
+                    let before = before.map(|&n| onward::unless_broken(other.read_state(n)));
+                    let end = std::iter::once(other.read_state(idx.cursor).map(Some));
+                    before.chain(end).collect()
+                }
+                Ok(None) if other.states().is_ok_and(|all| all.is_empty()) => Ok(Vec::new()),
                 _ => continue,
             };
-            let ends: CmdResult<Vec<_>> = ends.into_iter().map(|n| other.read_state(n)).collect();
             let Ok(ends) = ends else { continue };
             let current = self.current.clone();
-            for p in ends.into_iter().filter(|p| *p != *current) {
+            for p in ends.into_iter().flatten().filter(|p| *p != *current) {
                 let info = self.new_version(
                     "ほかのプロセスで編集していた状態",
                     VersionKind::OtherProcess,

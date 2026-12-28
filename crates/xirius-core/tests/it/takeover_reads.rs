@@ -110,6 +110,88 @@ fn where_a_history_that_cannot_be_read_ended_is_a_draft_once_it_can() {
     }
 }
 
+/// The index of the song's first history, as JSON.
+fn index_of(dir: &Path) -> serde_json::Value {
+    let bytes = std::fs::read(dir.join("history/index.json")).unwrap();
+    serde_json::from_slice(&bytes).unwrap()
+}
+
+/// A file that is there and is no state is never read: nothing waits for it, so what the history
+/// left goes with the next save.
+#[test]
+fn where_a_history_ended_that_is_broken_is_not_waited_for() {
+    // Broken as the song is opened; broken once a service that held it let it go; with the index
+    // gone too.
+    for (held, index) in [(false, true), (true, true), (false, false)] {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("song");
+        let mut b = made(&dir, B);
+        add(&mut b, "X");
+        let end = b.cursor();
+        b.store().unwrap();
+        b.simulate_crash();
+        let state = format!("history/{end}.json");
+        if held {
+            let which = state.clone();
+            let fails = failing("read", &dir, move |f| f == which);
+            let mut b = open(&dir, B, None).unwrap();
+            add(&mut b, "between");
+            b.undo(1).unwrap();
+            drop(b);
+            drop(fails);
+            assert_eq!(index_of(&dir)["unread"], json!([end]));
+        }
+        std::fs::write(dir.join(&state), "{}").unwrap();
+        if !index {
+            std::fs::remove_file(dir.join("history/index.json")).unwrap();
+        }
+        let mut b = open(&dir, B, None).unwrap();
+        assert_eq!(names(&b), ["saved"]);
+        b.store().unwrap();
+        assert_eq!(index_of(&dir)["unread"], json!(null));
+        add(&mut b, "Y");
+        b.save().unwrap();
+        b.store().unwrap();
+        assert!(!dir.join(&state).exists(), "held: {held}, index: {index}");
+        assert!(drafts(&b).is_empty());
+        drop(b);
+        assert_eq!(names(&open(&dir, B, None).unwrap()), ["saved", "Y"]);
+    }
+}
+
+/// One of the two is broken, and the other is held for a moment: that one is waited for.
+#[test]
+fn a_broken_end_does_not_keep_one_that_comes_back_from_being_kept() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("song");
+    let mut b = made(&dir, B);
+    add(&mut b, "X");
+    let end = b.cursor();
+    b.store().unwrap();
+    b.simulate_crash();
+    let state = format!("history/{end}.json");
+    let which = state.clone();
+    let fails = failing("read", &dir, move |f| f == which);
+    let mut b = open(&dir, B, None).unwrap();
+    add(&mut b, "Y");
+    let second = b.cursor();
+    b.store().unwrap();
+    b.simulate_crash();
+    assert_eq!(index_of(&dir)["unread"], json!([end]));
+    std::fs::write(dir.join(format!("history/{second}.json")), "{}").unwrap();
+    let mut b = open(&dir, B, None).unwrap();
+    b.store().unwrap();
+    assert_eq!(index_of(&dir)["unread"], json!([end]));
+    add(&mut b, "Z");
+    b.save().unwrap();
+    b.store().unwrap();
+    assert!(dir.join(&state).exists());
+    drop(b);
+    drop(fails);
+    let b = open(&dir, B, None).unwrap();
+    assert!(drafts(&b).contains(&list(&["saved", "X"])));
+}
+
 #[test]
 fn a_history_whose_index_is_gone_is_not_written_over() {
     let tmp = tempfile::tempdir().unwrap();
@@ -475,6 +557,38 @@ fn states_of_two_times_are_not_taken_for_one_history() {
     let c = open(&c_dir, C, b.opening()).unwrap();
     assert_eq!(names(&c), ["saved", "Y"]);
     assert!(!c.arrival().unwrap().whole);
+}
+
+/// An older Xirius writes the list, or a state, without the ids it does not know.
+#[test]
+fn a_history_an_older_xirius_wrote_over_is_still_one() {
+    for of_the_list in [true, false] {
+        let (_tmp, a_dir, b_dir) = two_folders();
+        let mut b = made(&b_dir, B);
+        add(&mut b, "X");
+        add(&mut b, "Y");
+        let n = b.cursor();
+        b.store().unwrap();
+        bring(&b_dir, &a_dir, |_| true);
+        let file = if of_the_list {
+            a_dir.join("history/index.json")
+        } else {
+            a_dir.join(format!("history/{n}.json"))
+        };
+        let bytes = std::fs::read(&file).unwrap();
+        let mut v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        if of_the_list {
+            v.as_object_mut().unwrap().remove("first_id").unwrap();
+            for step in v["steps"].as_array_mut().unwrap() {
+                step.as_object_mut().unwrap().remove("id").unwrap();
+            }
+        } else {
+            v.as_object_mut().unwrap().remove("id").unwrap();
+        }
+        std::fs::write(&file, v.to_string()).unwrap();
+        let a = open(&a_dir, A, b.opening()).unwrap();
+        assert_eq!(names(&a), ["saved", "X", "Y"], "list: {of_the_list}");
+    }
 }
 
 /// B took in another file over X, which A had taken and saved meanwhile: X is in B's history, but
