@@ -728,7 +728,16 @@ impl Studio {
             seq,
             // A file of this PC is named by its last part alone, as in an error: a song never
             // saved is saved under a folder chosen here, and the answer would say which.
-            result: result.map(|r| scrub_value(r.data)).map_err(scrub),
+            result: result
+                .map(|r| {
+                    let left = crate::left_out::told_in(&r.events);
+                    let mut data = scrub_value(r.data);
+                    if let (Some(told), Some(data)) = (left, data.as_object_mut()) {
+                        data.insert(crate::left_out::FAR.into(), told.into());
+                    }
+                    data
+                })
+                .map_err(scrub),
             delta,
             head,
         }));
@@ -852,17 +861,6 @@ impl Studio {
                     new_song: ask.new_song,
                 }));
             }
-            return;
-        }
-        if self.asks_open_without_states() {
-            // The plug-ins' states could not be taken, and opening would lose them. Nobody
-            // may be here to say so: the song stays, and the other device is told why.
-            self.answer_unsaved(false);
-            refuse(
-                op,
-                "プラグインの状態を受け取れなかったため、曲を開きませんでした",
-            );
-            self.open_failed(op);
             return;
         }
         if self.busy() {

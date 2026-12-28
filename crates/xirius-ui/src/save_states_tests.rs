@@ -1,0 +1,710 @@
+//! A song is saved whatever its plug-ins answer (PRJ-035, PRJ-033), and a plug-in whose saved
+//! bytes change by themselves is not the person's edit (PRJ-035). Two plug-ins, each in a host
+//! process of its own: the test VST3, whose getState behaves as a file says, and the test CLAP,
+//! which always answers. No window on the screen and no sound device.
+
+use std::time::{Duration, Instant};
+
+use serde_json::json;
+use xirius_core::id::PluginId;
+use xirius_core::model::Project;
+
+use crate::context::key_more::WindowAsk;
+use crate::studio::{FileRequest, Studio};
+use crate::unsaved::Choice;
+
+/// The song of these tests, saved in its folder and playing silently.
+pub(crate) struct Desk {
+    pub s: Studio,
+    /// The plug-in whose answers the test spoils, and the one that always answers.
+    spoiled: PluginId,
+    sound: PluginId,
+    _records: crate::shot::CrashRecords,
+    root: crate::shot::TestFolder,
+}
+
+impl Desk {
+    pub fn new(name: &str) -> Self {
+        let root = crate::shot::TestFolder::new(name);
+        // nextest runs each test in a process of its own; the hosts inherit this.
+        unsafe {
+            std::env::set_var("XIRIUS_TEST_VST3_STATE_FILE", root.path().join("answers"));
+        }
+        let records = crate::shot::CrashRecords::new();
+        let mut s = crate::user_flow_tests::studio(root.path());
+        let track = crate::user_flow_tests::add_audio(&mut s, "Vocal");
+        crate::user_flow_tests::import_level(&mut s, root.path(), &track);
+        crate::plugin_reload_shots::prepare(&mut s, 0);
+        let spoiled = crate::plugin_reload_shots::id(&s);
+        let clap = crate::user_flow_tests::clap_fixture();
+        let clap = xirius_plugins::probe(&clap).unwrap().remove(0);
+        let vst3 = xirius_plugins::probe(&crate::plugin_fixture_shots::fixture_path()).unwrap();
+        let track = s
+            .project()
+            .tracks
+            .values()
+            .find(|t| t.name == "Vocal")
+            .unwrap()
+            .id;
+        assert!(s.run_command(
+            "plugin.add",
+            json!({ "track": track.to_string(), "name": clap.name, "kind": "effect",
+                "format": "clap", "uid": clap.uid })
+        ));
+        let sound = s.project().tracks[&track].inserts[1].id;
+        assert!(s.run_command(
+            "plugin.isolation.set",
+            json!({ "ids": [sound.to_string()], "mode": "dedicated" })
+        ));
+        s.use_plugins(xirius_plugins::Catalog {
+            entries: vec![vst3[0].clone(), clap],
+            failures: Vec::new(),
+        });
+        s.keep = crate::keep::Keep::at(root.path().join("keep"));
+        s.keep.sync(&s.song.project());
+        let g = s.geometry(1600.0, 1000.0);
+        s.resized(&g);
+        // As in the window: files and commands go to the workers.
+        s.transport.bind_window();
+        s.prepare_song();
+        let mut desk = Desk {
+            s,
+            spoiled,
+            sound,
+            _records: records,
+            root,
+        };
+        desk.frames("the sound", |s| {
+            s.preparing.is_none() && s.transport.has_player()
+        });
+        assert!(desk.s.toggle_play());
+        let both = [spoiled, sound];
+        desk.frames("the plug-ins", |s| {
+            s.transport.host().is_some_and(|host| {
+                !host.swap_pending()
+                    && host
+                        .plugins()
+                        .reports()
+                        .iter()
+                        .filter(|r| {
+                            both.contains(&r.id) && !r.status.crashed && r.status.wet_blocks > 0
+                        })
+                        .count()
+                        == 2
+            })
+        });
+        desk.frames("the window", |s| !s.input_blocked());
+        // The states of a song saved once with its plug-ins open.
+        desk.save();
+        assert!(!desk.s.song.unsaved(), "{:?}", desk.s.error);
+        desk
+    }
+
+    fn frames(&mut self, what: &str, done: impl Fn(&Studio) -> bool) {
+        let end = Instant::now() + Duration::from_secs(40);
+        while !done(&self.s) {
+            assert!(
+                Instant::now() < end,
+                "timed out: {what}: {:?}",
+                self.s.error
+            );
+            self.s.idle();
+            self.s.tick();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// How the spoiled plug-in answers from now on: `volatile`, `slow=<ms>`, `fail`.
+    fn answers(&self, how: &str) {
+        std::fs::write(self.root.path().join("answers"), how).unwrap();
+    }
+
+    fn save(&mut self) {
+        assert!(self.s.start_save(), "{:?}", self.s.error);
+        self.frames("the save", |s| s.saving.is_none());
+    }
+
+    /// What the song's file holds: what was saved, not the draft beside it.
+    pub fn file(&self) -> Project {
+        self.file_at(&self.root.path().join("song"))
+    }
+
+    fn file_at(&self, dir: &std::path::Path) -> Project {
+        // A copy: the folder is the window's while its song is open.
+        let copy = tempfile::tempdir().unwrap();
+        copy_dir(dir, copy.path());
+        let mut song = xirius_core::session::Session::open_with(
+            copy.path(),
+            xirius_session::commands::shared_registry(),
+        )
+        .unwrap();
+        song.start_from_saved().unwrap();
+        song.project().clone()
+    }
+
+    /// Asks the window to close and goes on until it closes (true) or asks something.
+    fn close(&mut self) -> bool {
+        let end = Instant::now() + Duration::from_secs(40);
+        self.s.window_ask = Some(WindowAsk::Quit);
+        loop {
+            self.s.idle();
+            self.s.tick();
+            if self.s.take_window_ask() == Some(WindowAsk::Quit) && self.s.close_now() {
+                return true;
+            }
+            if self.s.unsaved.is_some() {
+                return false;
+            }
+            assert!(Instant::now() < end, "the close neither ended nor asked");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// Goes on until the window may go (true) or asks something.
+    fn closes(&mut self) -> bool {
+        let end = Instant::now() + Duration::from_secs(40);
+        while self.s.unsaved.is_none() && Instant::now() < end {
+            self.s.idle();
+            self.s.tick();
+            if self.s.take_window_ask() == Some(WindowAsk::Quit) && self.s.close_now() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        false
+    }
+
+    /// `n` automatic drafts' worth of beats, 31 s apart by the song's clock.
+    fn beats(&mut self, mut now: u64, n: u32) -> u64 {
+        for _ in 0..n {
+            now += 31_000;
+            for _ in 0..40 {
+                self.s.keep_beat(now);
+                self.s.poll_saving();
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        now
+    }
+
+    fn question(&self) -> String {
+        let g = self.s.geometry(1600.0, 1000.0);
+        crate::unsaved::said(&self.s, &g).map_or_else(String::new, |q| {
+            format!(
+                "{} {:?}",
+                q.title,
+                q.buttons.iter().map(|b| b.0).collect::<Vec<_>>()
+            )
+        })
+    }
+}
+
+fn copy_dir(from: &std::path::Path, to: &std::path::Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let to = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_dir(&entry.path(), &to);
+        } else if entry.file_name() != "lock" {
+            std::fs::copy(entry.path(), to).unwrap();
+        }
+    }
+}
+
+fn state(p: &Project, id: PluginId) -> Option<String> {
+    p.tracks
+        .values()
+        .flat_map(|t| &t.inserts)
+        .find(|x| x.id == id)
+        .unwrap()
+        .state
+        .clone()
+}
+
+/// How the spoiled plug-in fails to say its state.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Trouble {
+    /// Longer than a draft waits, shorter than a save does.
+    Slow,
+    /// Longer than a save waits. The test's clock runs the wait out.
+    Late,
+    Fails,
+    HostGone,
+}
+use Trouble::*;
+
+impl Desk {
+    /// An edit of each kind that a save must keep: a track, and the other plug-in's patch,
+    /// changed with no step of the song's. The spoiled one's is changed too, then it is spoiled.
+    pub fn edited(&mut self, trouble: Trouble) {
+        assert!(
+            self.s
+                .run_command("track.add.audio", json!({ "name": "Kept" }))
+        );
+        self.turned(trouble);
+    }
+
+    /// The part of [`Desk::edited`] done in the plug-ins.
+    pub fn turned(&mut self, trouble: Trouble) {
+        self.turn(self.sound, "1", 0.25);
+        self.turn(self.spoiled, "Gain", 0.5);
+        // The parameters are with the plug-ins once some blocks have played.
+        let end = Instant::now() + Duration::from_millis(300);
+        self.frames("the blocks", |_| Instant::now() >= end);
+        self.spoil(trouble);
+    }
+
+    /// A parameter turned past the song, as in the plug-in's own window.
+    fn turn(&mut self, id: PluginId, key: &str, value: f64) {
+        let host = self.s.transport.host().unwrap();
+        let link = host.plugins().link(id).unwrap();
+        let server = host.plugins().server_of(id).unwrap();
+        server.set_param(&link, key, value);
+    }
+
+    fn spoil(&mut self, trouble: Trouble) {
+        match trouble {
+            Slow => self.answers("slow=2500"),
+            Late => self.answers("slow=11500"),
+            Fails => self.answers("fail"),
+            HostGone => {
+                let host = self.s.transport.host().unwrap();
+                let server = host.plugins().server_of(self.spoiled).unwrap();
+                server.kill();
+                assert!(server.wait_down(Duration::from_secs(5)));
+            }
+        }
+    }
+
+    /// The song in `file` has every edit, and of the spoiled plug-in the state it had before
+    /// unless it answered in the end.
+    pub fn kept(&self, file: &Project, before: &Project, trouble: Trouble) {
+        assert!(
+            file.tracks.values().any(|t| t.name == "Kept"),
+            "{trouble:?}: the track"
+        );
+        assert_ne!(
+            state(file, self.sound),
+            state(before, self.sound),
+            "{trouble:?}: the other plug-in's patch"
+        );
+        let same = state(file, self.spoiled) == state(before, self.spoiled);
+        // A host that is gone comes back by itself after a while, and then answers.
+        if trouble != HostGone {
+            assert_eq!(same, trouble != Slow, "{trouble:?}: the spoiled plug-in");
+        }
+        assert!(state(file, self.spoiled).is_some());
+    }
+
+    /// The AI's or the CLI's `project.save`, through the window.
+    fn ai_save(&mut self) -> xirius_core::session::RunResult {
+        use xirius_mcp::Host;
+        let (bridge, mut jobs) = xirius_mcp::bridge(xirius_session::commands::shared_registry());
+        let call = std::thread::spawn(move || {
+            let human = xirius_core::session::RunOptions::human();
+            bridge.run("project.save", &serde_json::Map::new(), &human, false)
+        });
+        let end = Instant::now() + Duration::from_secs(10);
+        let job = loop {
+            if let Ok(job) = jobs.try_recv() {
+                break job;
+            }
+            assert!(Instant::now() < end, "the command did not come");
+            std::thread::yield_now();
+        };
+        self.s.ai_job(job);
+        self.frames("the AI's save", |s| s.saving.is_none());
+        call.join().unwrap().unwrap()
+    }
+
+    fn told(&self) -> Option<String> {
+        self.s.toast.as_ref().map(|t| t.text.clone())
+    }
+
+    /// What a save says once it is done, `None` for a plug-in that answered.
+    pub fn says(&self, trouble: Trouble) -> Option<String> {
+        let name = "Xirius Test Latency";
+        match trouble {
+            Slow => None,
+            Late => Some(format!(
+                "「{name}」の最新の設定がまだ届いていないため、前の設定で保存しました。届くと未保存に戻ります"
+            )),
+            Fails | HostGone => Some(format!(
+                "「{name}」の最新の設定を取れないため、前の設定で保存しました"
+            )),
+        }
+    }
+}
+
+/// Ctrl+S: everything else is saved, the notice names the plug-in, and no mark is left.
+fn plain_save(trouble: Trouble) {
+    let mut d = Desk::new("xirius-ui-save-plain-");
+    let before = d.file();
+    d.edited(trouble);
+    d.save();
+    assert_eq!(d.told(), d.says(trouble), "{trouble:?}");
+    assert_eq!(d.s.error, None, "{trouble:?}");
+    assert!(d.s.keep.failed.is_none(), "{trouble:?}");
+    assert!(!d.s.song.unsaved(), "{trouble:?}");
+    d.kept(&d.file(), &before, trouble);
+    let noted = xirius_engine::crash::noted().join("\n");
+    assert_eq!(noted.contains("plugin state left out"), trouble != Slow);
+    // Nothing of the song's name or folder is in the log.
+    assert!(!noted.contains(&d.s.project().name) && !noted.contains("xirius-ui-save-plain-"));
+    match trouble {
+        // It comes after the save, and only that makes the song unsaved again.
+        Late => {
+            d.frames("the late state", |s| s.song.unsaved());
+            d.answers("");
+            d.save();
+            assert_ne!(state(&d.file(), d.spoiled), state(&before, d.spoiled));
+        }
+        // The next save asks again.
+        Fails => {
+            d.answers("");
+            d.save();
+            assert_ne!(state(&d.file(), d.spoiled), state(&before, d.spoiled));
+        }
+        Slow | HostGone => {}
+    }
+    d.s.transport.reset();
+}
+
+#[test]
+fn a_save_waits_for_a_plugin_slower_than_a_draft_does() {
+    plain_save(Slow);
+}
+#[test]
+fn a_save_keeps_everything_else_when_a_plugin_is_later_than_the_wait() {
+    plain_save(Late);
+}
+#[test]
+fn a_save_keeps_everything_else_when_a_plugin_cannot_say_its_state() {
+    plain_save(Fails);
+}
+#[test]
+fn a_save_keeps_everything_else_when_a_plugin_s_host_is_gone() {
+    plain_save(HostGone);
+}
+
+/// A knob turned while the save waits puts the answer on its way out of date: it is asked for
+/// again, and the file has the plug-in as it is after the turn.
+#[test]
+fn a_plugin_turned_while_a_save_waits_is_asked_again() {
+    for how in ["", "slow=2000"] {
+        let mut d = Desk::new("xirius-ui-save-stale-");
+        d.answers(how);
+        d.turn(d.spoiled, "Gain", 0.5);
+        assert!(d.s.start_save());
+        d.turn(d.spoiled, "Gain", 0.25);
+        d.frames("the save", |s| s.saving.is_none());
+        assert_eq!(d.told(), None, "{how}");
+        let file = state(&d.file(), d.spoiled).unwrap();
+        let state = xirius_plugins::decode_state(&file).unwrap();
+        assert_eq!(state.component[4..], 0.25f32.to_le_bytes(), "{how}");
+        d.s.transport.reset();
+    }
+}
+
+/// 閉じる: the usual question, saying which plug-in is saved as it was. 「保存」 saves and closes,
+/// at once: the wait is not run out twice.
+fn close_and_save(trouble: Trouble) {
+    let mut d = Desk::new("xirius-ui-save-close-");
+    let before = d.file();
+    d.edited(trouble);
+    assert!(!d.close(), "{trouble:?}: the close asks");
+    let ask = d.s.save_question().expect("the usual question");
+    let lines = crate::unsaved::save_lines(ask, |name, _| name.into());
+    let mut said = vec![crate::unsaved::SAVE_BODY.to_string()];
+    if trouble != Slow {
+        said.push("「Xirius Test Latency」の最新の設定を取れません。".into());
+        said.push("前の設定で保存します".into());
+    }
+    assert_eq!(lines, said, "{trouble:?}");
+    // 「やめる」 leaves nothing behind that holds the next close back.
+    d.s.answer_save(Choice::Cancel);
+    assert!(d.s.keep.failed.is_none());
+    assert!(!d.close());
+    assert!(
+        d.s.save_question().is_some(),
+        "{trouble:?}: {}",
+        d.question()
+    );
+    let since = Instant::now();
+    d.s.answer_save(Choice::Save);
+    assert!(d.closes(), "{trouble:?}: {}", d.question());
+    assert!(
+        since.elapsed() < Duration::from_secs(8),
+        "{trouble:?}: {:?}",
+        since.elapsed()
+    );
+    d.kept(&d.file(), &before, trouble);
+    d.s.transport.reset();
+}
+
+#[test]
+fn a_close_with_a_slow_plugin_asks_the_usual_question_and_saves() {
+    close_and_save(Slow);
+}
+#[test]
+fn a_close_with_a_plugin_later_than_the_wait_asks_the_usual_question_and_saves() {
+    close_and_save(Late);
+}
+#[test]
+fn a_close_with_a_plugin_that_fails_asks_the_usual_question_and_saves() {
+    close_and_save(Fails);
+}
+#[test]
+fn a_close_with_a_plugin_s_host_gone_asks_the_usual_question_and_saves() {
+    close_and_save(HostGone);
+}
+
+/// Another song opened, a new one, and an update's restart ask the same question, and
+/// 「保存」 goes on with each. 名前を付けて保存 and the AI's save are saves as Ctrl+S.
+fn every_other_way(trouble: Trouble) {
+    for way in ["open", "new", "update", "save-as", "ai"] {
+        let mut d = Desk::new("xirius-ui-save-ways-");
+        let before = d.file();
+        let other = d.root.path().join("other");
+        if way == "open" {
+            let mut o = crate::song::Song::empty();
+            o.save_as(&other).unwrap();
+        }
+        d.edited(trouble);
+        let mut saved = d.root.path().join("song");
+        match way {
+            "open" | "new" => {
+                if way == "open" {
+                    assert!(d.s.request_open_file(FileRequest::Open, &other));
+                } else {
+                    d.s.new_song();
+                }
+                d.frames("the question", |s| s.unsaved.is_some());
+                let ask = d.s.save_question().expect("the usual question");
+                assert_eq!(ask.left.is_empty(), trouble == Slow, "{way} {trouble:?}");
+                d.s.answer_save(Choice::Save);
+                d.frames("the other song", |s| {
+                    s.saving.is_none() && s.opening.is_none() && s.unsaved.is_none()
+                });
+                assert!(
+                    !d.s.project().tracks.values().any(|t| t.name == "Kept"),
+                    "{way} {trouble:?}: the other song is open"
+                );
+            }
+            "update" => {
+                let started = crate::about::tests::Started::default();
+                started.arm(&mut d.s, d.root.path());
+                assert!(!d.close());
+                assert!(d.s.update.pending.is_some(), "it waits for the answer");
+                d.s.answer_save(Choice::Save);
+                assert!(d.closes(), "{way} {trouble:?}");
+                assert_eq!(started.count(), 1, "the installer runs");
+            }
+            "save-as" => {
+                saved = d.root.path().join("another");
+                d.s.start_file_request(FileRequest::SaveAs, &saved);
+                d.frames("the save", |s| s.saving.is_none());
+                assert_eq!(d.told(), d.says(trouble));
+            }
+            "ai" => {
+                let result = d.ai_save();
+                let told = crate::left_out::told_in(&result.events);
+                assert_eq!(told, d.says(trouble), "{result:?}");
+                if let Some(told) = told {
+                    assert!(result.message.contains(&told), "{result:?}");
+                    let left = &result.events[0];
+                    assert_eq!(left["plugins"][0]["name"], "Xirius Test Latency");
+                }
+                assert!(!d.s.song.unsaved());
+            }
+            _ => unreachable!(),
+        }
+        d.kept(&d.file_at(&saved), &before, trouble);
+        d.s.transport.reset();
+    }
+}
+
+#[test]
+fn every_other_way_saves_the_song_with_a_slow_plugin() {
+    every_other_way(Slow);
+}
+#[test]
+fn every_other_way_saves_the_song_without_a_plugin_later_than_the_wait() {
+    every_other_way(Late);
+}
+#[test]
+fn every_other_way_saves_the_song_without_a_plugin_that_fails() {
+    every_other_way(Fails);
+}
+#[test]
+fn every_other_way_saves_the_song_without_a_plugin_whose_host_is_gone() {
+    every_other_way(HostGone);
+}
+
+/// 「中止」 while the plug-ins are waited for: nothing is written, and the next save starts over.
+#[test]
+fn a_save_and_a_close_can_be_called_off_while_a_plugin_is_awaited() {
+    let mut d = Desk::new("xirius-ui-save-cancel-");
+    d.edited(Late);
+    assert!(d.s.start_save());
+    d.frames("the veil", |s| s.saving.as_ref().unwrap().veil());
+    assert!(d.s.saving.as_ref().unwrap().cancellable());
+    assert!(d.s.saving_key("escape"));
+    d.frames("the end", |s| s.saving.is_none());
+    assert!(d.s.song.unsaved() && d.s.keep.failed.is_none());
+
+    d.s.window_ask = Some(WindowAsk::Quit);
+    assert_eq!(d.s.take_window_ask(), Some(WindowAsk::Quit));
+    assert!(!d.s.close_now());
+    assert!(d.s.saving.as_ref().unwrap().cancellable());
+    assert!(d.s.saving_key("escape"));
+    d.frames("the end", |s| s.saving.is_none());
+    assert!(
+        d.s.unsaved.is_none() && d.s.window_ask.is_none(),
+        "it stays"
+    );
+    d.s.transport.reset();
+}
+
+/// A plug-in that answers other bytes every time (PRJ-035): nobody edited it, so the song stays
+/// as saved, no draft is made of it, and the close asks nothing. A change of its own is still
+/// an edit: a parameter, or its window having been open.
+#[test]
+fn a_plugin_whose_bytes_change_by_themselves_makes_no_edit_and_no_draft() {
+    let mut d = Desk::new("xirius-ui-save-volatile-");
+    d.answers("volatile");
+    let now = d.beats(xirius_core::store::now_ms(), 6);
+    assert_eq!(d.s.keep.autosaves, 0, "no draft of nothing");
+    assert!(!d.s.song.unsaved());
+    let steps = d.s.song.steps();
+
+    // A save writes what it holds then, as no step, and the song is saved after it.
+    let before = d.file();
+    d.save();
+    assert_ne!(state(&d.file(), d.spoiled), state(&before, d.spoiled));
+    assert!(!d.s.song.unsaved());
+    assert_eq!(d.s.song.steps(), steps);
+    let now = d.beats(now, 3);
+    assert_eq!(d.s.keep.autosaves, 0);
+
+    // One edit is one draft, not one every 30 s from then on.
+    d.turn(d.spoiled, "Gain", 0.5);
+    let now = d.beats(now, 5);
+    assert!(d.s.song.unsaved(), "a parameter moved is an edit");
+    assert_eq!(d.s.keep.autosaves, 1);
+    d.save();
+
+    // What it says it changed itself (a gesture, as its editor sends) is one too.
+    {
+        let host = d.s.transport.host().unwrap();
+        let link = host.plugins().link(d.spoiled).unwrap();
+        let server = host.plugins().server_of(d.spoiled).unwrap();
+        server.simulate_edit(&link, xirius_test_vst3::GAIN_PARAMETER, &[0.25]);
+    }
+    let end = Instant::now() + Duration::from_millis(500);
+    d.frames("the gesture and its state", |_| Instant::now() >= end);
+    let now = d.beats(now, 3);
+    assert!(d.s.song.unsaved(), "it said a parameter moved");
+    assert_eq!(d.s.keep.autosaves, 2);
+    d.save();
+
+    // Its window open and shut without a word (PLG-057): what differs then is an edit.
+    {
+        let host = d.s.transport.host().unwrap();
+        let link = host.plugins().link(d.spoiled).unwrap();
+        let server = host.plugins().server_of(d.spoiled).unwrap();
+        // The record of its window alone: none comes on the screen.
+        server.open_editor_later(&link, "Test", None);
+        server.close_editor(&link);
+    }
+    d.beats(now, 3);
+    assert!(d.s.song.unsaved(), "its window was open");
+    assert_eq!(d.s.keep.autosaves, 3);
+    d.save();
+    assert!(d.close(), "the close asks nothing: {}", d.question());
+    d.s.transport.reset();
+}
+
+/// A write that failed before (UI-288) does not hold the close back either: the usual question
+/// comes, 「保存」 tries again, and closes once the disk takes it. While it does not, the window
+/// stays and says so each time, and 「保存しない」 asks once more, as the edits may be lost.
+#[test]
+fn a_close_after_a_failed_write_tries_the_disk_again() {
+    let root = crate::shot::TestFolder::new("xirius-ui-save-disk-");
+    let dir = root.path().join("song");
+    let mut s = Studio::new(crate::song::Song::empty());
+    s.song.save_as(&dir).unwrap();
+    s.transport.bind_window();
+    assert!(s.run_command("track.add.audio", json!({ "name": "Kept" })));
+    let full = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let (denied, on) = (dir.clone(), full.clone());
+    let _observe = xirius_core::io_test::observe(std::sync::Arc::new(move |op, path| {
+        if op == "write"
+            && path.starts_with(&denied)
+            && on.load(std::sync::atomic::Ordering::SeqCst)
+        {
+            return Err(std::io::ErrorKind::StorageFull.into());
+        }
+        Ok(())
+    }));
+    let close = |s: &mut Studio| {
+        s.window_ask = Some(WindowAsk::Quit);
+        let end = Instant::now() + Duration::from_secs(20);
+        loop {
+            assert!(Instant::now() < end, "the close neither ended nor asked");
+            s.idle();
+            s.poll_saving();
+            if s.take_window_ask() == Some(WindowAsk::Quit) && s.close_now() {
+                return true;
+            }
+            if s.unsaved.is_some() {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    for _ in 0..2 {
+        assert!(!close(&mut s));
+        assert!(s.save_question().is_some(), "the usual question");
+        s.answer_save(Choice::Save);
+        s.wait_for_save();
+        assert!(
+            s.keep.failed.is_some() && s.window_ask.is_none(),
+            "it stays"
+        );
+        assert!(s.toast.take().is_some_and(|t| t.alert), "and says so");
+    }
+    full.store(false, std::sync::atomic::Ordering::SeqCst);
+    assert!(!close(&mut s));
+    s.answer_save(Choice::Save);
+    s.wait_for_save();
+    assert!(close(&mut s), "saved, it closes");
+    assert!(s.keep.failed.is_none());
+}
+
+/// The answers came but could not go in the song: every plug-in asked is named, and may hold an
+/// edit the question before a close is for.
+#[test]
+fn answers_that_do_not_go_in_the_song_are_named() {
+    let mut d = Desk::new("xirius-ui-save-not-taken-");
+    d.turned(Trouble::Slow);
+    let mut pull = d.s.transport.host_mut().unwrap().begin_pull_states();
+    let end = Instant::now() + Duration::from_secs(10);
+    while (!pull.ready() || d.s.transport.host().unwrap().ask_stale_again(&mut pull))
+        && Instant::now() < end
+    {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let mut left = d.s.settle_states(&pull, Duration::ZERO);
+    assert!(left.is_empty(), "{left:?}");
+    let taken: xirius_core::CmdResult<()> = Err(xirius_core::error::CmdError::io("disk"));
+    left.taken(&pull, &taken, Duration::ZERO);
+    let told = left.told(true).unwrap();
+    assert!(
+        told.contains("「Xirius Test Latency」") && told.contains("最新の設定を取れない"),
+        "{told}"
+    );
+    assert!(left.may_hold_edits());
+    d.s.transport.reset();
+}

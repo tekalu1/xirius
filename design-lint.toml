@@ -74,6 +74,11 @@ count = 1
 reason = "プラグインを分ける設定が変わったとき、それを動かすプロセスを作り直す"
 
 [[host_only]]
+file = "crates/xirius-ui/src/left_out.rs"
+count = 2
+reason = "保存のとき、古くなったプラグインの状態を聞き直すことと、遅れて届いた状態を曲に取り込むこと"
+
+[[host_only]]
 file = "crates/xirius-ui/src/midi_watch.rs"
 count = 1
 reason = "抜けた MIDI の装置を、録音の入力から手放す"

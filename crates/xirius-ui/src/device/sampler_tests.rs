@@ -2584,7 +2584,7 @@ fn a_drag_held_by_a_question_puts_its_plan_out() {
     let (x, y) = s.instrument_center(&g, id, Part::Pad(36)).expect("A1");
     assert!(s.files_moved(&g, x, y, &two, false));
     assert!(s.instruments.preview.is_some());
-    s.ask_unsaved(crate::unsaved::Pending::Close);
+    s.ask_unsaved(crate::unsaved::Pending::CloseUnwritten);
     assert!(s.input_blocked());
     assert!(s.files_moved(&g, x, y, &two, false));
     assert!(s.instruments.preview.is_none());

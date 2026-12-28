@@ -44,7 +44,6 @@ pub(crate) enum Request {
 type AfterOpen = Box<dyn FnOnce(&mut Studio)>;
 
 pub(crate) struct Opening {
-    discard_states: bool,
     command: Option<PreparedOpen>,
     replace: bool,
     pub job: Option<OpenJob>,
@@ -327,7 +326,6 @@ impl Studio {
         };
         let now = crate::wait::now();
         self.opening = Some(Opening {
-            discard_states: false,
             command: None,
             replace,
             job: None,
@@ -520,72 +518,48 @@ impl Studio {
                 }
                 return true;
             }
-            if open.replace && !open.discard_states && self.keep.plugin_state_failed {
-                self.ask_state_open();
-                return true;
-            }
-            if let Some(pull) = &open.pull {
+            // PRJ-035: the plugins that fail or are late keep the state the song has for them;
+            // the wait is over the frames, never inside a callback.
+            let mut left = crate::left_out::Left::default();
+            if let Some(mut pull) = open.pull.take() {
+                let waited = crate::wait::now().saturating_duration_since(open.since);
                 pull.reconcile(&self.song.project());
-            }
-            if open.pull.as_ref().is_some_and(|p| !p.ready()) {
-                // Preserve the existing timeout, but never spend it inside a callback.
-                if crate::wait::now().saturating_duration_since(open.since)
-                    < xirius_session::host::PULL_WAIT
-                {
+                // The ARA plugins' archives come over the frames too (PLG-036).
+                let mut ara_late = false;
+                let waiting = self.states_awaited(&mut pull, waited) || {
+                    ara_late = self.transport.host().is_some_and(|h| h.take_ara_arrived());
+                    ara_late && waited < xirius_session::ara::STORE_WAIT
+                };
+                if waiting {
+                    self.opening.as_mut().unwrap().pull = Some(pull);
                     return true;
                 }
-                if let Some(pull) = &open.pull {
-                    pull.quarantine();
+                left = self.settle_states(&pull, waited);
+                left.ara = ara_late;
+                // At the cursor, as a close takes them (UI-354): a step of this capture's own
+                // is no edit to ask about.
+                if let Some(host) = self.transport.host_mut() {
+                    let taken = xirius_session::host::collect_pulled_in_place(
+                        self.song.session_mut(),
+                        host,
+                        &pull,
+                    );
+                    left.taken(&pull, &taken, waited);
                 }
-                self.ask_state_open();
-                return true;
-            }
-            if let Some(error) = open.pull.as_ref().and_then(|pull| pull.error()) {
-                self.error = Some(error);
-                self.ask_state_open();
-                return true;
-            }
-            // The ARA plugins' archives come over the frames, never waited for here (PLG-036).
-            if open.replace
-                && !open.discard_states
-                && open.pull.is_some()
-                && self.transport.host().is_some_and(|h| h.take_ara_arrived())
-            {
-                if crate::wait::now().saturating_duration_since(open.since)
-                    < xirius_session::ara::STORE_WAIT
-                {
-                    return true;
-                }
-                self.error = Some(crate::saving::ARA_LATE_LEAVING.into());
-                self.ask_state_open();
-                return true;
-            }
-            if open.replace
-                && !open.discard_states
-                && let Some(host) = self.transport.host_mut()
-                && let Some(pull) = &open.pull
-                && let Err(e) = xirius_session::host::collect_pulled_states(
-                    self.song.session_mut(),
-                    host,
-                    pull,
-                    &xirius_core::session::RunOptions::human(),
-                )
-            {
-                self.error = Some(e.to_string());
-                self.ask_state_open();
-                return true;
             }
             // PRJ-033: the person says whether an unsaved song is saved before another takes
-            // its place; a script's open (MCP, AI) never asks.
-            let may_ask = open.replace
-                && !open.asked
-                && !open.discard_states
-                && open.mcp.is_none()
-                && open.command.is_none();
-            if may_ask && let Some(new_song) = self.save_ask() {
-                let mut open = self.opening.take().unwrap();
-                open.pull = None;
-                self.ask_save(crate::unsaved::After::Open(Box::new(open)), new_song);
+            // its place; a script's open (MCP, AI) never asks. A plugin that may hold an edit it
+            // could not say is asked about too.
+            let open = self.opening.as_ref().unwrap();
+            let may_ask =
+                open.replace && !open.asked && open.mcp.is_none() && open.command.is_none();
+            if may_ask
+                && let Some(new_song) = self
+                    .save_ask()
+                    .or_else(|| left.may_hold_edits().then(|| self.song.dir().is_none()))
+            {
+                let open = self.opening.take().unwrap();
+                self.ask_save(crate::unsaved::After::Open(Box::new(open)), new_song, left);
                 return true;
             }
             let open = self.opening.as_mut().unwrap();
@@ -742,21 +716,6 @@ impl Studio {
             false
         }
     }
-    fn ask_state_open(&mut self) {
-        if let Some(mut open) = self.opening.take() {
-            if let Some(pull) = open.pull.take() {
-                pull.cancel();
-            }
-            self.ask_unsaved(crate::unsaved::Pending::Open(Box::new(open)));
-        }
-    }
-
-    pub(crate) fn resume_without_plugin_state(&mut self, mut open: Opening) {
-        open.discard_states = true;
-        open.pull = None;
-        self.opening = Some(open);
-    }
-
     /// 「保存しない」: the open goes on; the changes stay in the song's draft (PRJ-033).
     pub(crate) fn open_without_saving(&mut self, mut open: Opening) {
         open.asked = true;

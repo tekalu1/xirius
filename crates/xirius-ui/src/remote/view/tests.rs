@@ -490,7 +490,7 @@ fn the_ai_is_told_why_it_waits_for_the_hosts_song_or_a_question() {
         assert_eq!(refused.message, crate::opening::TITLE, "{name}");
     }
     let (mut s, _g) = editing();
-    s.ask_save(crate::unsaved::After::Close, false);
+    s.ask_save(crate::unsaved::After::Close, false, Default::default());
     assert!(s.unsaved.is_some());
     for name in ["track.list", "track.add.audio"] {
         let refused = ask(&mut s, name).expect_err(name);
@@ -559,7 +559,7 @@ fn the_hosts_unsaved_song_is_asked_here() {
     assert!(s.remote_tick());
     let ask = s.save_question().expect("the card shows");
     assert!(matches!(&ask.after, After::Remote { pc } if pc == STUDIO));
-    let lines = crate::unsaved::save_lines(ask);
+    let lines = crate::unsaved::save_lines(ask, |name, _| name.into());
     assert_eq!(
         lines[0],
         format!("{STUDIO}{}", crate::unsaved::FAR_SONG_TAIL)

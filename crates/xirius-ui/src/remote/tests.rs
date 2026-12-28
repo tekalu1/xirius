@@ -95,13 +95,21 @@ impl Pair {
         panic!("not done in a minute");
     }
 
-    /// Steps until nothing waits for an answer and both songs are the same.
+    /// Nothing waits for an answer and both songs are the same.
+    fn settled(&mut self) -> bool {
+        self.near.song.shadow().is_some_and(|s| s.waiting() == 0)
+            && self.host.remote.host.as_ref().is_some_and(|l| l.op.idle())
+            && self.host.project().content_hash() == self.near.project().content_hash()
+    }
+
+    /// Steps until [`Pair::settled`].
     fn settle(&mut self) {
-        self.until(|p| {
-            p.near.song.shadow().is_some_and(|s| s.waiting() == 0)
-                && p.host.remote.host.as_ref().is_some_and(|l| l.op.idle())
-                && p.host.project().content_hash() == p.near.project().content_hash()
-        });
+        self.until(Pair::settled);
+    }
+
+    /// [`Pair::settle`] where the host's player or a plug-in's process decides.
+    fn settle_heard(&mut self) {
+        self.until_heard(Pair::settled);
     }
 
     fn near_wire(&mut self) -> &mut dyn Wire {
@@ -599,6 +607,41 @@ fn the_save_mark_here_does_not_flicker_as_edits_and_saves_are_answered() {
         "saving, then saved: {seen:?}"
     );
     assert!(saved.contains(&p.host.save_mark()));
+}
+
+/// A save asked from the other PC keeps everything but the state a plug-in could not say
+/// (PRJ-035), and the PC it was asked from says which.
+#[test]
+fn a_save_from_the_other_pc_names_there_the_plugin_saved_as_it_was() {
+    use crate::save_states_tests::{Desk, Trouble};
+    let mut d = Desk::new("xirius-ui-remote-left-");
+    let before = d.file();
+    let host = std::mem::replace(&mut d.s, Studio::new(crate::song::Song::empty()));
+    let mut p = Pair::link_to(host, wire::pair(ROUND_TRIP / 2));
+    p.near.remote.ask(ToHost::Resend).unwrap();
+    p.until_heard(|p| p.near.song.shadow().is_some_and(|s| !s.is_offline()));
+    p.settle_heard();
+    // The host's plug-ins are opened again as the other PC begins to use it.
+    p.until_heard(|p| p.host.preparing.is_none() && p.host.transport.has_player());
+    p.near
+        .song
+        .run("track.add.audio", json!({"name": "Kept"}))
+        .unwrap();
+    p.settle_heard();
+    std::mem::swap(&mut d.s, &mut p.host);
+    d.turned(Trouble::Fails);
+    std::mem::swap(&mut d.s, &mut p.host);
+    p.settle_heard();
+    assert!(p.near.start_save());
+    p.until_heard(|p| p.near.toast.is_some());
+    assert_eq!(
+        p.near.toast.as_ref().map(|t| t.text.clone()),
+        d.says(Trouble::Fails)
+    );
+    assert_eq!(p.near.error, None);
+    assert!(!p.host.song.unsaved() && p.host.keep.failed.is_none());
+    d.kept(&d.file(), &before, Trouble::Fails);
+    p.host.transport.reset();
 }
 
 /// A host whose new song has a change not saved, and that saved a song in `folder/Songs`

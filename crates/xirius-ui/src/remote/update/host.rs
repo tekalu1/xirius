@@ -32,7 +32,7 @@ pub const CANNOT_ASKING: &str = "相手の PC に確認が出ているため、�
 pub const STOPPED: &str = "ダウンロードが途中で止まりました";
 pub const NOT_READY: &str = "更新の準備ができませんでした";
 pub const CALLED_OFF: &str = "更新を取りやめました";
-pub const PLUGIN_STATE: &str = "プラグインの状態を保存できないため、更新を取りやめました";
+pub const UNWRITTEN: &str = "曲の変更を保存できないため、更新を取りやめました";
 /// Read on the device that asked, as near.rs says it.
 pub const NOT_TAKEN: &str = super::near::NOT_TAKEN;
 
@@ -357,11 +357,11 @@ impl Studio {
                     let song = self.update_song();
                     self.update_tell(Step::Closing { song });
                 }
-                // The plug-ins' state could not be taken: going on would lose it, and only
+                // The song's record could not be written: going on would lose edits, and only
                 // the person at this PC could say so.
-                if self.close_state_question() {
+                if self.close_unwritten_question() {
                     self.answer_unsaved(false);
-                    return self.update_fail(PLUGIN_STATE.into());
+                    return self.update_fail(UNWRITTEN.into());
                 }
                 // Another question the person at this PC was asked meanwhile (another song to
                 // open, a draft to delete): it stays theirs, and the update stops.

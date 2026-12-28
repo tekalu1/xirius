@@ -366,13 +366,18 @@ impl Latency {
             STATE_AWAY.fetch_add(1, Ordering::Relaxed);
         }
         state_gate();
-        if STATE_FAIL.load(Ordering::Acquire) != 0 {
+        let asked = asked_state();
+        if let Some(ms) = asked.slow {
+            std::thread::sleep(std::time::Duration::from_millis(ms));
+        }
+        if asked.fail || STATE_FAIL.load(Ordering::Acquire) != 0 {
             return kResultFalse;
         }
         let Some(stream) = (unsafe { vst3::ComRef::from_raw(state) }) else {
             return kInvalidArgument;
         };
-        let volatile = STATE_VOLATILE.load(Ordering::Relaxed) != 0
+        let volatile = asked.volatile
+            || STATE_VOLATILE.load(Ordering::Relaxed) != 0
             || std::env::var_os("XIRIUS_FIXTURE_VOLATILE_STATE").as_deref()
                 == Some(std::ffi::OsStr::new("1"));
         let value = if volatile {
@@ -993,6 +998,33 @@ pub extern "system" fn FixtureStateFailure(fail: u32) {
 #[unsafe(no_mangle)]
 pub extern "system" fn FixtureVolatileState(arm: u32) {
     STATE_VOLATILE.store(arm, Ordering::Release);
+}
+
+/// How the file `XIRIUS_TEST_VST3_STATE_FILE` names says getState behaves, read at every call,
+/// so a test changes it while the plugin runs in a host process: the words `volatile` (other
+/// bytes every time it is asked), `slow=<ms>` (the answer takes that long) and `fail`.
+#[derive(Default)]
+struct AskedState {
+    volatile: bool,
+    slow: Option<u64>,
+    fail: bool,
+}
+
+fn asked_state() -> AskedState {
+    let mut asked = AskedState::default();
+    let Some(text) = std::env::var_os("XIRIUS_TEST_VST3_STATE_FILE")
+        .and_then(|path| std::fs::read_to_string(path).ok())
+    else {
+        return asked;
+    };
+    for word in text.split_whitespace() {
+        match word {
+            "volatile" => asked.volatile = true,
+            "fail" => asked.fail = true,
+            _ => asked.slow = word.strip_prefix("slow=").and_then(|ms| ms.parse().ok()),
+        }
+    }
+    asked
 }
 
 #[cfg(not(target_os = "windows"))]

@@ -96,7 +96,7 @@ impl Studio {
 
     /// A knob, a fader or another value is held with the pointer: a state collected now would
     /// land in the middle of the move.
-    fn knob_held(&self) -> bool {
+    pub(crate) fn knob_held(&self) -> bool {
         self.pointer_held
             || self.wheel_running
             || self.pan.is_some()

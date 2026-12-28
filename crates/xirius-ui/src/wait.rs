@@ -228,7 +228,7 @@ pub fn paint(pen: &mut Pen, studio: &Studio, g: &Geometry) {
     let mut v = view();
     let saving = studio.saving.as_ref();
     if let Some(save) = saving {
-        v.line = save.cancellable();
+        v.line = save.copies();
         v.veil = save.veil().then(|| save.label().to_string());
     }
     let c = pen.c;
@@ -276,7 +276,7 @@ pub fn paint(pen: &mut Pen, studio: &Studio, g: &Geometry) {
             Rect::new(card.x + pad, card.y + pad, card.w - pad * 2.0, 28.0),
             Align::Left,
         );
-        if let Some(save) = saving.filter(|save| save.cancellable()) {
+        if let Some(save) = saving.filter(|save| save.copies()) {
             let track = Rect::new(
                 card.x + pad,
                 card.y + pad + 28.0 + Space::X2.px(),

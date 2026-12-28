@@ -135,13 +135,13 @@ fn settles(w: &Win, level: f32) {
     });
 }
 
-fn studio(root: &Path) -> Studio {
+pub(crate) fn studio(root: &Path) -> Studio {
     let mut s = Studio::new(Song::empty());
     s.song.save_as(&root.join("song")).unwrap();
     s
 }
 
-fn add_audio(s: &mut Studio, name: &str) -> String {
+pub(crate) fn add_audio(s: &mut Studio, name: &str) -> String {
     s.song
         .run("track.add.audio", json!({"name": name}))
         .unwrap()["id"]
@@ -151,7 +151,7 @@ fn add_audio(s: &mut Studio, name: &str) -> String {
 }
 
 /// Ten seconds of a steady 0.25 on `track`.
-fn import_level(s: &mut Studio, root: &Path, track: &str) {
+pub(crate) fn import_level(s: &mut Studio, root: &Path, track: &str) {
     let wav = root.join("level.wav");
     xirius_session::export::write_wav(&wav, &vec![0.25; 480_000], &vec![0.25; 480_000], 48_000, 16)
         .unwrap();

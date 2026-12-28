@@ -246,6 +246,8 @@ mod search_field_tests;
 mod text_field_tests;
 // Windows-only: these scenarios send Win32 messages to native plugin editor windows.
 pub mod folder_row_shots;
+mod left_out;
+pub mod left_out_shots;
 #[cfg(windows)]
 pub mod plugin_keys_shots;
 pub mod plugin_recovery_shots;
@@ -464,6 +466,7 @@ pub const SCRIPTS: &[(&str, &[shot::Shot])] = &[
     ("lane-rect", lane_rect_shots::SHOTS),
     ("lanes", lane_shots::LANES),
     ("layer-selection", channel_shots::LAYER_SELECTION),
+    ("left-out", left_out_shots::SHOTS),
     ("macro-lane", macro_lane_shots::SHOTS),
     ("menu-key", menu_key_shots::SHOTS),
     ("midi-assign", midi_assign_shots::SHOTS),
@@ -549,6 +552,8 @@ pub const SCRIPTS: &[(&str, &[shot::Shot])] = &[
 mod save_crash_tests;
 #[cfg(test)]
 mod save_flow_tests;
+#[cfg(test)]
+mod save_states_tests;
 #[cfg(test)]
 mod user_flow_tests;
 

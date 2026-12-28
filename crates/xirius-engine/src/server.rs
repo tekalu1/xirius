@@ -265,6 +265,10 @@ struct LinkInner {
     updates: UpdateGate,
     captures: HashMap<u64, (Stamp, Option<Result<PluginEdits, String>>)>,
     live_revision: u64,
+    /// See [`PluginLink::touches`].
+    touches: u64,
+    /// The touches the song has the plugin's state after ([`PluginLink::hear`]).
+    heard_touches: u64,
     live_values: Vec<(u64, Stamp, u32, String, f64)>,
     live_state: Option<EditorState>,
     /// The instance that plays, whose window and reports these are.
@@ -294,6 +298,12 @@ struct LinkInner {
 }
 
 impl LinkInner {
+    /// The plugin's window opens or shuts. Both are touches: what a hand did in the window may
+    /// never be said (PLG-057).
+    fn set_editor_open(&mut self, open: bool) {
+        self.editor_open = open;
+        self.touches += 1;
+    }
     fn editor_open_event(&mut self, event: EditorOpenEvent) {
         if self.editor_open_events.len() == 16 {
             self.editor_open_events.pop_front();
@@ -491,6 +501,28 @@ impl PluginLink {
 
     fn lock(&self) -> MutexGuard<'_, LinkInner> {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// How many times something may have changed the plugin's patch: a parameter was sent to it,
+    /// it said that a parameter or its state had changed, or its window opened or shut. What
+    /// the song's automation plays does not count. A state that differs while this stands
+    /// still, the window shut, was changed by nobody (PRJ-035): some plugins save other bytes
+    /// every time they are asked.
+    pub fn touches(&self) -> u64 {
+        self.lock().touches
+    }
+
+    /// Whether the plugin may hold a change the song has not heard of: something touched it
+    /// after the state the song took last ([`PluginLink::hear`]), or its window is open.
+    pub fn touched(&self) -> bool {
+        let inner = self.lock();
+        inner.editor_open || inner.touches != inner.heard_touches
+    }
+
+    /// The song holds the plugin's state as it was after `touches`, read before it was asked.
+    pub fn hear(&self, touches: u64) {
+        let mut inner = self.lock();
+        inner.heard_touches = inner.heard_touches.max(touches);
     }
 
     /// Editor notifications have their own revision; draining automation edits
@@ -2142,6 +2174,7 @@ impl PluginServer {
         }
         st.publish(link);
         let mut inner = link.lock();
+        inner.touches += 1;
         if inner.state.is_some() {
             let stamp = inner.updates.stamp();
             inner.params.push((
@@ -2223,7 +2256,7 @@ impl PluginServer {
             }
         }
         let mut l = link.lock();
-        l.editor_open = true;
+        l.set_editor_open(true);
         l.editor = Some((title.to_string(), caption));
         l.editor_later = false;
     }
@@ -2233,7 +2266,7 @@ impl PluginServer {
     /// counts as open here.
     pub fn open_editor_later(&self, link: &PluginLink, title: &str, caption: Option<Caption>) {
         let mut l = link.lock();
-        l.editor_open = true;
+        l.set_editor_open(true);
         l.editor = Some((title.to_string(), caption));
         l.editor_later = true;
     }
@@ -2270,7 +2303,7 @@ impl PluginServer {
         drop(st);
         self.with_slot(link, |o| Some(ToHost::CloseEditor { slot: o.slot }));
         let mut l = link.lock();
-        l.editor_open = false;
+        l.set_editor_open(false);
         l.editor = None;
         l.editor_later = false;
         l.editor_actions.clear();
@@ -2768,7 +2801,7 @@ impl Inner {
                 };
                 let had = {
                     let mut l = link.lock();
-                    l.editor_open = false;
+                    l.set_editor_open(false);
                     l.editor_later = false;
                     l.editor_actions.clear();
                     // A failed open is followed by EditorClosed. Keep that opening and its
@@ -3153,6 +3186,7 @@ impl State {
         let Some(link) = self.source(slot) else {
             return;
         };
+        link.lock().touches += 1;
         let source = Stamp {
             instance: self.source_instance(slot, &link),
             generation,
@@ -3201,6 +3235,7 @@ impl State {
         let Some(link) = self.source(slot) else {
             return;
         };
+        link.lock().touches += 1;
         let source = Stamp {
             instance: self.source_instance(slot, &link),
             generation,

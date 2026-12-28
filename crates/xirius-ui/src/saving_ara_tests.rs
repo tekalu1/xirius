@@ -13,7 +13,7 @@ use xirius_core::id::ClipId;
 use xirius_session::ara::STORE_WAIT;
 use xirius_session::output::OutputMode;
 
-use super::{ARA_LATE, ARA_LATE_LEAVING, Work};
+use super::{ARA_LATE, Work};
 use crate::clip_ara::Badge;
 use crate::song::Song;
 use crate::studio::{FileRequest, Studio};
@@ -142,9 +142,9 @@ fn saving_and_leaving_wait_for_the_ara_archive_over_the_frames() {
     assert!(!s.request_close());
     run_out(&mut s, since);
     frames(&mut s, "the close", |s| s.saving.is_none());
-    assert_eq!(s.error.as_deref(), Some(ARA_LATE_LEAVING));
+    assert_eq!(s.error, None);
     assert!(
-        s.unsaved.is_some() && s.window_ask.is_none(),
+        s.save_question().is_some_and(|q| q.left.ara) && s.window_ask.is_none(),
         "the close went on without the plugin's edit"
     );
     s.answer_unsaved(false);
@@ -163,7 +163,8 @@ fn saving_and_leaving_wait_for_the_ara_archive_over_the_frames() {
     assert!(s.request_open_file(FileRequest::Open, &song));
     run_out(&mut s, since);
     frames(&mut s, "the open", |s| s.unsaved.is_some());
-    assert_eq!(s.error.as_deref(), Some(ARA_LATE_LEAVING));
+    assert_eq!(s.error, None);
+    assert!(s.save_question().is_some_and(|q| q.left.ara));
     s.answer_unsaved(false);
     frames(&mut s, "the open given up", |s| s.opening.is_none());
     assert_eq!(s.song.dir().as_deref(), Some(song.as_path()));

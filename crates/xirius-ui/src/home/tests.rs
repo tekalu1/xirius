@@ -678,11 +678,14 @@ fn ctrl_f4_closes_the_song_like_ctrl_w() {
 }
 
 #[test]
-fn closing_from_the_song_menu_asks_first_when_the_plugin_state_was_not_kept() {
+fn closing_from_the_song_menu_asks_about_the_changes_whatever_a_plugin_failed_before() {
     let mut s = Studio::sample();
     with_device(&mut s, true);
     let g = s.geometry(1280.0, 720.0);
+    let tmp = crate::shot::TestFolder::new("xirius-ui-home-close-");
+    s.song.save_as(&tmp.path().join("song")).unwrap();
     s.keep.plugin_state_failed = true;
+    assert!(s.run_command("track.add.audio", serde_json::json!({"name":"kept"})));
     let tracks = s.project().root.len();
     let popup = crate::popup::Popup::new(
         crate::popup::PopupKind::Song,
@@ -690,7 +693,7 @@ fn closing_from_the_song_menu_asks_first_when_the_plugin_state_was_not_kept() {
     );
     s.popup = Some(popup);
     s.popup_action(&g, crate::popup::Action::CloseSong);
-    s.poll_opening();
+    finish_open(&mut s);
     assert!(s.unsaved.is_some());
     // Staying keeps the song.
     s.answer_unsaved(false);
@@ -699,9 +702,9 @@ fn closing_from_the_song_menu_asks_first_when_the_plugin_state_was_not_kept() {
     assert_eq!(s.project().root.len(), tracks);
     // Going on closes it.
     assert!(s.close_to_home());
-    s.poll_opening();
-    assert!(s.unsaved.is_some());
-    s.answer_unsaved(true);
+    finish_open(&mut s);
+    assert!(s.save_question().is_some(), "the usual question");
+    s.answer_save(crate::unsaved::Choice::Discard);
     finish_open(&mut s);
     assert!(s.home_shown());
     assert!(s.project().root.is_empty());

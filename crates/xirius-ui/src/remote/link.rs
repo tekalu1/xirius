@@ -473,12 +473,26 @@ impl Studio {
                 if let ToNear::Done { result: Err(e), .. } = &m {
                     self.error = Some(e.message.clone());
                 }
+                // The host saved the song without a plug-in's last state (PRJ-035). A host of
+                // an older version does not say so.
+                let left_out = match &m {
+                    ToNear::Done { result: Ok(r), .. } => {
+                        r[crate::left_out::FAR].as_str().map(str::to_string)
+                    }
+                    _ => None,
+                };
                 let Some((shadow, session)) = self.song.shadow_mut() else {
                     return;
                 };
                 let taken = shadow.take(session, m, now);
                 if shadow.take_saved() {
                     self.far_saved();
+                }
+                if let Some(told) = left_out {
+                    self.toast = Some(crate::toast::Toast {
+                        info: true,
+                        ..crate::toast::Toast::plain(told)
+                    });
                 }
                 self.near_dropped(link);
                 if taken.is_err() {
