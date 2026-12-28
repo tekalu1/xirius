@@ -74,6 +74,7 @@ mod mix039_owned_edit;
 mod mix049_output_key;
 mod mix051_note_source;
 mod native_pedal;
+mod other_pc;
 mod pad_output_render;
 mod plugin_crash_isolation;
 mod plugin_process_preferences;

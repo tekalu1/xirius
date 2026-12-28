@@ -1,4 +1,4 @@
-//! Taking a song another PC had, and letting it go to one (PRJ-035).
+//! Taking a song another PC had, and letting it go to one (PRJ-036).
 //!
 //! What opening the song decides is written only once it is sure to be opened
 //! ([`Session::land`]), in an order any of which may be cut off: the drafts and the steps in
@@ -349,20 +349,39 @@ impl Session {
     }
 
     /// Looks whether another PC took the song, and lets it go if so ([`Session::leave`]): what a
-    /// session held open across commands does before each one (the MCP server), and on its
-    /// timer. Commands are then refused with the PC's name; opening a song is not.
+    /// session held open across commands does on its timer. Commands are then refused with the
+    /// PC's name; opening a song is not. While it records or exports, the song stays till that
+    /// ends.
     ///
     /// An error when the draft could not be written: the song stays, and it is tried again.
     pub fn step_aside(&mut self) -> CmdResult<()> {
-        let taken = self
+        self.step_aside_for(None, false)
+    }
+
+    /// [`Session::step_aside`] before `command` runs, with whether the caller itself is at work
+    /// the song must stay for. While it is, only an edit is refused: what stops a recording and
+    /// tells how far an export is goes on.
+    pub fn step_aside_for(&mut self, command: Option<&str>, at_work: bool) -> CmdResult<()> {
+        let Some(by) = self
             .store
             .as_ref()
             .and_then(Store::held)
-            .and_then(|h| h.look(LOOK_LIMIT));
-        if taken.is_some() {
-            self.leave(Leaving::Taken)?;
+            .and_then(|h| h.look(LOOK_LIMIT))
+        else {
+            return Ok(());
+        };
+        if at_work || self.extensions.iter().any(|e| e.at_work()) {
+            let edit = command
+                .and_then(|name| self.registry.get(name))
+                .is_some_and(|def| def.history);
+            return if edit { Err(open_on(&by.name)) } else { Ok(()) };
         }
-        Ok(())
+        self.leave(Leaving::Taken).map(|_| ())
+    }
+
+    /// Whether this session let its song go to another PC, and has opened none since.
+    pub fn has_left(&self) -> bool {
+        self.unavailable.as_ref().is_some_and(|u| u.left)
     }
 
     /// Lets the song go to another PC: what is not saved is kept as a draft in this PC's own

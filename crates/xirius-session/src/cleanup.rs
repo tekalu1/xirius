@@ -4,7 +4,8 @@
 //! An undone recording leaves its WAV in `Recordings/`, and a redo brings it back, so the file
 //! stays while any state the song can come back to names it: the song as it is, every state of
 //! the history (undone ones included, as redo reaches them), the saved `project.json` and every
-//! version, and the histories of other processes that had the song open (PRJ-023). A file is
+//! version, and the histories of other processes and other PCs that had the song open (PRJ-023,
+//! PRJ-036). A file is
 //! put in the recycle bin only when none of them does. What cannot be read stops the cleanup
 //! before anything is moved, as does an open recording, an AI work copy (whose states live only
 //! in memory) or another process that has the song open now.
@@ -27,7 +28,8 @@
 //!
 //! `xirius play` and `xirius mcp` run it when they close a saved song; a dry run lists the
 //! files without moving them. The app runs it as a [`Closed`] on a thread of its own once the
-//! next song is open (REC-026).
+//! next song is open (REC-026). None of them does so by itself for a song another PC has opened
+//! too ([`shared`]): what that PC did may not have come yet, and may name the file.
 //!
 //! It reads only what it has to, as every file may take seconds on a cloud drive (REC-026): a
 //! song with no recording in its take folders reads nothing of its history, and the states are
@@ -43,8 +45,9 @@ use serde_json::json;
 use xirius_core::command::Output;
 use xirius_core::in_use;
 use xirius_core::model::{ClipBody, Project};
-use xirius_core::session::{lock_files, others_open_among};
-use xirius_core::store::{self, Stamp, Store};
+use xirius_core::session::holder::shared;
+use xirius_core::session::{lock_files, others_open_among, received_songs};
+use xirius_core::store::{self, LaneId, Place, Stamp, Store};
 use xirius_core::{CmdError, CmdResult};
 
 use crate::record::take_folders;
@@ -113,7 +116,7 @@ pub struct Own {
     pub uses: Option<u64>,
     /// The history lane that session holds in the song folder. None for a song closed, which
     /// another process may open while the files move: it is looked for before each one goes.
-    pub lane: Option<u32>,
+    pub lane: Option<LaneId>,
 }
 
 /// The recordings in the song's take folders (the media folder's `Recordings/` and the older
@@ -175,41 +178,47 @@ fn unused_until(
 
 /// What tells that another process opened the song or wrote to it: its lock files, and the
 /// stamps of the files that list its states (each lane's history, `project.json`, the versions).
-/// A lane made after this changes the folder `history/lanes`, whose stamp is kept too.
+/// A lane made after this changes the folder `history/lanes` of its place, whose stamp is kept
+/// too, and a PC that opens the song for the first time makes a place.
 #[derive(Default)]
 struct Watch {
-    lanes_folder: Option<Stamp>,
-    lanes: Vec<u32>,
-    locks: Vec<u32>,
+    places: Vec<Place>,
+    lanes: Vec<LaneId>,
+    locks: Vec<LaneId>,
     files: Vec<Option<Stamp>>,
 }
 
 impl Watch {
     fn new(dir: &Path) -> Watch {
-        let lanes = Store::new(dir).lanes();
+        let places = Store::places(dir);
+        let lanes: Vec<LaneId> = Store::histories(dir).iter().map(Store::lane_id).collect();
         Watch {
-            lanes_folder: stamp(&dir.join(store::LANES)),
-            files: Watch::files(dir, &lanes),
+            files: Watch::files(dir, &places, &lanes),
+            places,
             lanes,
             locks: lock_files(dir),
         }
     }
 
-    fn files(dir: &Path, lanes: &[u32]) -> Vec<Option<Stamp>> {
-        let lists = lanes
+    fn files(dir: &Path, places: &[Place], lanes: &[LaneId]) -> Vec<Option<Stamp>> {
+        let histories = lanes.iter().map(|&lane| {
+            dir.join(Store::at(dir, lane).history_rel())
+                .join("index.json")
+        });
+        let lists = places
             .iter()
-            .map(|&k| {
-                dir.join(Store::in_lane(dir, k).history_rel())
-                    .join("index.json")
-            })
-            .chain([dir.join("project.json"), dir.join("versions/index.json")]);
-        lists.map(|p| stamp(&p)).collect()
+            .flat_map(|p| [store::LANES, "versions/index.json"].map(|rel| dir.join(p.rel(rel))));
+        histories
+            .chain(lists)
+            .chain([dir.join("project.json")])
+            .map(|p| stamp(&p))
+            .collect()
     }
 
     /// Whether a list may name more now than when this was made.
     fn changed(&self, dir: &Path) -> bool {
-        stamp(&dir.join(store::LANES)) != self.lanes_folder
-            || Watch::files(dir, &self.lanes) != self.files
+        Store::places(dir) != self.places
+            || Watch::files(dir, &self.places, &self.lanes) != self.files
     }
 }
 
@@ -271,7 +280,7 @@ impl Closed {
 
     /// `project.cleanup` on the closed song. Nothing moves while a process has it open (this
     /// one too, if it opened it again), nor once `stop` is set: then it ends with [`STOPPED`]
-    /// unless a file had moved.
+    /// unless a file had moved. Nor for a song another PC has opened ([`shared`]).
     pub fn run(&self, stop: &AtomicBool) -> CmdResult<Output> {
         // Stopped before it began: the song may be open again here.
         if stop.load(Ordering::Acquire) {
@@ -279,6 +288,12 @@ impl Closed {
         }
         if others_open_among(&self.dir, None, &lock_files(&self.dir)) {
             return Err(CmdError::conflict(OTHERS_OPEN));
+        }
+        if shared(&self.dir) {
+            return Ok(Output::with(
+                "ほかの PC でも開いた曲のため、使われていない録音のファイルは自動では片付けません",
+                json!({ "files": [], "bytes": 0, "kept": 0, "moved": [] }),
+            ));
         }
         let project = match &self.project {
             Some(p) => p.clone(),
@@ -755,9 +770,8 @@ fn names_in_use(project: &Project, dir: &Path, stop: &AtomicBool) -> CmdResult<B
             .then(|| CmdError::conflict(STOPPED))
             .map_or(Ok(()), Err)
     };
-    // The other processes' histories too (PRJ-023).
-    for lane in store.lanes() {
-        let history = Store::in_lane(dir, lane);
+    // The other processes' histories too (PRJ-023), and the other PCs' (PRJ-036).
+    for history in Store::histories(dir) {
         if let Some(idx) = history.read_index().map_err(fail)? {
             let last = idx.first + idx.steps.len() as u64;
             for abs in idx.first..=last {
@@ -775,9 +789,16 @@ fn names_in_use(project: &Project, dir: &Path, stop: &AtomicBool) -> CmdResult<B
     if dir.join("project.json").is_file() {
         add(&store.read_project().map_err(fail)?);
     }
-    for v in store.list_versions().map_err(fail)? {
-        stopped()?;
-        add(&store.read_listed_version(&v).map_err(fail)?);
+    // Each place's own list: the one of them all leaves out a list it cannot read.
+    for place in Store::places(dir) {
+        let store = Store::at(dir, LaneId { place, k: 0 });
+        for v in store.own_versions().map_err(fail)? {
+            stopped()?;
+            add(&store.read_listed_version(&v).map_err(fail)?);
+        }
+    }
+    for song in received_songs(dir).map_err(fail)? {
+        add(&song);
     }
     Ok(used)
 }

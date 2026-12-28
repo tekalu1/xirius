@@ -35,7 +35,7 @@
 //! points to it. Writing a state holds `history/lanes/blobs.lock` shared, and the blob pruning
 //! holds it alone, so a blob written for a state that is not yet on disk is never removed.
 //!
-//! On two PCs that a service keeps the folder the same on (PRJ-035), each PC writes its history
+//! On two PCs that a service keeps the folder the same on (PRJ-036), each PC writes its history
 //! and versions in a [`Place`] of its own and only reads the others'. `project.json`,
 //! `manifest.toml` and `view.json` are shared: a store that belongs to an open song writes them
 //! only while its PC still has the song ([`crate::session::holder`]).
@@ -329,7 +329,7 @@ pub struct Stamp {
 }
 
 /// Whose history and versions, in a folder several PCs write to: each PC writes in one and only
-/// reads the others (PRJ-035). The first PC keeps them where they always were, so a song of one
+/// reads the others (PRJ-036). The first PC keeps them where they always were, so a song of one
 /// PC, and an older Xirius, find nothing changed.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub enum Place {
@@ -362,6 +362,16 @@ impl Place {
 pub struct LaneId {
     pub place: Place,
     pub k: u32,
+}
+
+impl LaneId {
+    /// The PC whose own place it is in; none at the top of the song's folder.
+    pub fn pc(self) -> Option<PcId> {
+        match self.place {
+            Place::Song => None,
+            Place::Pc(id) => Some(id),
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -1115,8 +1125,8 @@ impl Store {
         Ok(all)
     }
 
-    /// The versions of this place.
-    pub(crate) fn own_versions(&self) -> CmdResult<Vec<VersionInfo>> {
+    /// The versions of this place alone. An error when its list cannot be read.
+    pub fn own_versions(&self) -> CmdResult<Vec<VersionInfo>> {
         let rel = self.place.rel("versions/index.json");
         if !fs::is_file(&self.p(&rel)) {
             return Ok(Vec::new());

@@ -1,4 +1,4 @@
-//! A song that goes from one PC to another (PRJ-035), a case each: `B` had it, `A` opens it. Each
+//! A song that goes from one PC to another (PRJ-036), a case each: `B` had it, `A` opens it. Each
 //! runs on one folder both see at once (a shared drive) and on two a service keeps the same.
 
 use std::path::{Path, PathBuf};

@@ -47,6 +47,12 @@ pub trait Extension: Send {
         false
     }
 
+    /// Whether it is at work the song must stay for: a recording, an export. A song another PC
+    /// took is let go once that ends (PRJ-036).
+    fn at_work(&self) -> bool {
+        false
+    }
+
     /// Runs a command. The arguments are already checked against the table. With `dry`, it
     /// reports what it would do and does nothing.
     fn run(

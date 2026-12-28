@@ -41,7 +41,7 @@ pub const AUTO_INTERVAL_MS: u64 = 30 * 1000;
 pub const DRAFT_NAME: &str = "下書き";
 /// The name of the version an explicit save leaves (PRJ-032).
 pub const SAVE_NAME: &str = "保存";
-/// The step that goes on from where another PC left the song (PRJ-035): 「ほかの PC の続き」.
+/// The step that goes on from where another PC left the song (PRJ-036): 「ほかの PC の続き」.
 pub const TAKE_OVER: &str = "project.take-over";
 /// Versions left by explicit saves kept (the oldest beyond go, PRJ-032).
 pub const SAVE_KEEP: usize = 50;
@@ -72,7 +72,7 @@ mod taking;
 use holder::{Held, Marks, Opened, Pc};
 use lane::Lane;
 pub use lane::{MAX_LANES, lock_files, locks_tried, others_open, others_open_among};
-pub use onward::{Arrival, Source, keep_received};
+pub use onward::{Arrival, Source, keep_received, received_songs};
 use taking::{Landing, Unavailable, Who, let_go};
 pub use taking::{Leaving, Left};
 

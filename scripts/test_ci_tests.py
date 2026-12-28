@@ -249,6 +249,7 @@ class LeftoverTests(unittest.TestCase):
                 self.assertEqual(watch.environment["TMP"], str(watch.temporary))
                 self.assertEqual(watch.environment["TMPDIR"], str(watch.temporary))
                 self.assertEqual(watch.environment["PATH"], "x")
+                self.assertRegex(watch.environment["XIRIUS_PC_ID"], "^[0-9a-f]{12}$")
                 (watch.temporary / "a-test").mkdir()
                 (watch.temporary / "a-test" / "f").write_text("x")
                 shutil.rmtree(watch.temporary / "a-test")

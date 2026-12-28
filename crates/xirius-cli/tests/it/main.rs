@@ -22,5 +22,6 @@ mod record_cli;
 mod recovery_cli;
 mod session_cli;
 mod song_flow;
+mod takeover_cli;
 mod two_processes;
 mod version_info;

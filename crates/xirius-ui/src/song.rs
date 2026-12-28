@@ -749,6 +749,11 @@ impl Song {
         self.session.dir().map(Path::to_path_buf)
     }
 
+    /// The PC whose own place the song is open in (PRJ-036): the audio made here is named after it.
+    pub fn files_of(&self) -> Option<xirius_core::session::holder::PcId> {
+        self.session.store()?.lane_id().pc()
+    }
+
     /// Where the peaks of the song's audio are kept (`peaks::store_dir`). A test's song not
     /// saved anywhere keeps them in its own folder, not in the person's cache.
     pub fn peak_store(&self) -> PathBuf {

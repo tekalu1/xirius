@@ -31,6 +31,7 @@ use serde_json::{Map, Value, json};
 use xirius_core::diff::ChangeSet;
 use xirius_core::id::{Node, TrackId};
 use xirius_core::model::{Media, Project, TrackKind};
+use xirius_core::session::holder::PcId;
 use xirius_core::session::{RunOptions, RunResult};
 use xirius_core::time::Tick;
 use xirius_core::{Args, CmdError, CmdResult, Session};
@@ -56,6 +57,15 @@ pub struct Recovered {
     pub file: String,
     pub frames: u64,
     pub seconds: u64,
+}
+
+/// The folder of the song that audio made here goes in.
+#[derive(Clone, Copy)]
+pub struct SongFolder<'a> {
+    pub dir: &'a Path,
+    /// The PC whose own place the song is open in ([`xirius_core::store::LaneId::pc`]): the
+    /// files are named after it.
+    pub pc: Option<PcId>,
 }
 
 /// The folders a song's takes are in: the media folder's `Recordings/`, then the older
@@ -166,6 +176,9 @@ pub struct RecordOptions {
     pub stop_at: Option<Tick>,
     /// Snap the heads of the notes played to this grid, in ticks (REC-009).
     pub quantize: Option<Tick>,
+    /// The PC whose own place the song is open in ([`xirius_core::store::LaneId::pc`]): its
+    /// takes are named after it.
+    pub pc: Option<PcId>,
 }
 
 /// How loud the count-in clicks (linear).
@@ -360,9 +373,12 @@ fn floor_tick(tmap: &TempoMap, frame: u64, rate: f64) -> Tick {
 }
 
 /// `<dir>/<base>-<n>.wav` for the first `n` from 1 that names no file, nor one a cleanup has
-/// aside there ([`crate::cleanup`]): that goes back by its name.
-pub(crate) fn unused(dir: &Path, base: &str) -> PathBuf {
+/// aside there ([`crate::cleanup`]): that goes back by its name. A PC that writes in a place of
+/// its own puts the head of its id before the number (`<base>-b83e55-1.wav`): what the other
+/// PCs recorded may not have come yet, and two files of one name lose one (PRJ-036).
+pub(crate) fn unused(dir: &Path, base: &str, pc: Option<PcId>) -> PathBuf {
     let aside = crate::cleanup::aside_names(dir);
+    let base = pc.map_or(base.to_string(), |pc| format!("{base}-{}", pc.short()));
     (1u32..)
         .map(|n| format!("{base}-{n}.wav"))
         .find(|name| !aside.contains(&name.to_lowercase()) && !dir.join(name).exists())
@@ -600,6 +616,7 @@ impl SessionHost {
             crate::midi_settings::compensate(opts.midi_latency, opts.offsets_ms[1], r);
         let tmap = self.tempo_map().clone();
         let folder = rec_dir.unwrap_or_default();
+        let pc = opts.pc;
         let thru: Vec<Thru> = midi_t
             .iter()
             .filter_map(|&(t, port)| {
@@ -629,7 +646,7 @@ impl SessionHost {
                             #[cfg(feature = "test-io")]
                             let _ = xirius_core::io_test::before("record_directory", &folder);
                             let _ = std::fs::create_dir_all(&folder);
-                            unused(&folder, &base)
+                            unused(&folder, &base, pc)
                         }),
                     }
                 })
@@ -1166,7 +1183,7 @@ pub fn place_recording(
 pub(crate) fn record_on(
     host: &mut SessionHost,
     p: &Project,
-    dir: Option<&Path>,
+    song: Option<SongFolder<'_>>,
     name: &str,
     args: &Args,
 ) -> CmdResult<(String, Value)> {
@@ -1265,7 +1282,7 @@ pub(crate) fn record_on(
     }
     let s = host.record_start(
         p,
-        dir,
+        song.map(|s| s.dir),
         RecordOptions {
             at,
             latency,
@@ -1276,6 +1293,7 @@ pub(crate) fn record_on(
             keep,
             stop_at,
             quantize,
+            pc: song.and_then(|s| s.pc),
             ..RecordOptions::default()
         },
     )?;

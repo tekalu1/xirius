@@ -24,7 +24,7 @@ pub struct OpenId {
 #[derive(Clone, Debug)]
 pub enum OpenRequest {
     Song(PathBuf),
-    /// A song another PC has open, whose opening `opening` a person agreed to end (PRJ-035):
+    /// A song another PC has open, whose opening `opening` a person agreed to end (PRJ-036):
     /// it goes on from what that PC left.
     TakeOver {
         path: PathBuf,

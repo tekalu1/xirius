@@ -16,7 +16,7 @@
 //! from the song as it opens, and the lane goes.
 //!
 //! A PC that came after the first to a folder a service keeps the same on several has its lanes
-//! in a [`Place`] of its own (PRJ-035): no lock here reaches another PC.
+//! in a [`Place`] of its own (PRJ-036): no lock here reaches another PC.
 
 use super::opening::io::{self as fs, File, TryLockError};
 use std::path::{Path, PathBuf};

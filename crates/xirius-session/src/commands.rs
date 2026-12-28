@@ -632,7 +632,11 @@ fn run_on_host(
             plugins_on(host, name, &args)?
         } else if RECORD.contains(&name) {
             let p = session.project();
-            crate::record::record_on(host, p, session.dir(), name, &args)?
+            let song = session.store().map(|s| crate::record::SongFolder {
+                dir: &s.dir,
+                pc: s.lane_id().pc(),
+            });
+            crate::record::record_on(host, p, song, name, &args)?
         } else {
             transport_on(host, session.project(), name, &args)?
         }

@@ -90,7 +90,10 @@ fn close(session: &Arc<Mutex<Session>>, opts: &ServeOptions) {
     let Ok(mut s) = session.lock() else {
         return;
     };
-    if s.dir().is_none() || s.registry().get("project.cleanup").is_none() {
+    // Another PC's work on the song may not have come, and may use what nothing here does.
+    if s.dir().is_none_or(xirius_core::session::holder::shared)
+        || s.registry().get("project.cleanup").is_none()
+    {
         return;
     }
     match s.run("project.cleanup", &Map::new(), &RunOptions::human()) {

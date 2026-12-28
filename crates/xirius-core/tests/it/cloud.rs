@@ -1,4 +1,4 @@
-//! A service that keeps a song's folder the same on two PCs, for the tests of PRJ-035: a folder
+//! A service that keeps a song's folder the same on two PCs, for the tests of PRJ-036: a folder
 //! for each, and what the service last brought to both. It copies what changed on one side to
 //! the other, whole or a few files at a time in any order, and keeps the other side's as
 //! `name (1)` where both changed one file, as the real ones do.

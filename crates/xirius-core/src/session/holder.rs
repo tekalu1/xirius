@@ -1,4 +1,4 @@
-//! Which PC has a song open, when a service keeps its folder the same on several (PRJ-035).
+//! Which PC has a song open, when a service keeps its folder the same on several (PRJ-036).
 //!
 //! No lock of the OS reaches another PC, so each PC leaves a mark of its own in the song's
 //! folder, `pc-<id>/open.json`, and only ever writes that one. A mark carries a turn, one more
@@ -150,14 +150,17 @@ impl Pc {
         }
     }
 
-    /// This PC. Its id is read (made the first time) once in a process.
+    /// This PC. Its id is read (made the first time) once in a process, unless [`ID_VARIABLE`]
+    /// gives it.
     pub fn this() -> Arc<Pc> {
         THIS.get_or_init(|| {
             let name = ["COMPUTERNAME", "HOSTNAME"]
                 .iter()
                 .find_map(|k| std::env::var(k).ok())
                 .filter(|n| !n.trim().is_empty());
-            let id = kept_id(&id_folder()).unwrap_or_else(|| {
+            let given = std::env::var(ID_VARIABLE).ok();
+            let given = given.and_then(|id| PcId::parse(id.trim()));
+            let id = given.or_else(|| kept_id(&id_folder())).unwrap_or_else(|| {
                 // No file can be kept here: the same id every time all the same, or each run
                 // would be a PC of its own and find the last one's song open elsewhere.
                 let user = ["USERNAME", "USER"]
@@ -172,13 +175,15 @@ impl Pc {
     }
 }
 
+/// The variable that gives a process its PC's id, so that one PC can be two for a test. No file
+/// is then read or made.
+pub const ID_VARIABLE: &str = "XIRIUS_PC_ID";
+
 /// Where the id is kept: a folder that stays on this PC. The settings (`%APPDATA%`) may be
 /// carried to another one, and two PCs with one id would each take the other's marks for their
-/// own. `XIRIUS_CONFIG_DIR` comes first, so one PC can be two for a test.
+/// own. `XIRIUS_CONFIG_DIR` has no say: a program given settings of its own (an AI's MCP server)
+/// is still on this PC, where the OS's lock keeps it apart from the window.
 fn id_folder() -> PathBuf {
-    if let Some(p) = std::env::var_os("XIRIUS_CONFIG_DIR") {
-        return PathBuf::from(p);
-    }
     #[cfg(windows)]
     let base = std::env::var_os("LOCALAPPDATA").map(|p| PathBuf::from(p).join("Xirius"));
     #[cfg(target_os = "macos")]
@@ -349,6 +354,16 @@ pub(super) fn write_mark(dir: &Path, mark: &Mark) -> CmdResult<()> {
             }
             done => return done,
         }
+    }
+}
+
+/// Whether another PC than this one ever opened the song in `dir`, or that cannot be told. Its
+/// history may not have come yet, so what no state here names may still be in use there: nothing
+/// is cleaned up without being asked.
+pub fn shared(dir: &Path) -> bool {
+    match pcs(dir) {
+        Ok(all) => all.iter().any(|&pc| pc != Pc::this().id),
+        Err(e) => e.kind() != std::io::ErrorKind::NotFound,
     }
 }
 

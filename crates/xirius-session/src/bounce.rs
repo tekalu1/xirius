@@ -32,6 +32,7 @@ use xirius_core::auto::AutoTarget;
 use xirius_core::id::{ClipId, TrackId};
 use xirius_core::model::{ClipBody, Media, Project, Track, TrackKind};
 use xirius_core::running;
+use xirius_core::store::LaneId;
 use xirius_core::{Args, CmdError, CmdResult, ExtContext, Output};
 use xirius_plugins::Catalog;
 
@@ -39,7 +40,7 @@ use crate::build::Builder;
 use crate::export::{Progress, render_with, sanitize, write_wav};
 use crate::graph::Select;
 use crate::import::{Plan, song_path};
-use crate::record::{column, unused};
+use crate::record::{SongFolder, column, unused};
 use crate::tempo::TempoMap;
 
 /// Commands answered here (through [`crate::ext::SessionExt`]).
@@ -75,7 +76,11 @@ pub fn run(
     args: &Args,
     dry: bool,
 ) -> CmdResult<Plan> {
-    prepare(cx.project, cx.dir, catalog, name, args, dry, None)
+    let folder = cx.dir.map(|dir| SongFolder {
+        dir,
+        pc: cx.lane.and_then(LaneId::pc),
+    });
+    prepare(cx.project, folder, catalog, name, args, dry, None)
 }
 
 /// Works out the bounce `name` asks for, renders it and writes the files (not when `dry`).
@@ -85,7 +90,7 @@ pub fn run(
 /// keeps); without it the bounce takes its own, so `job.cancel` stops it all the same.
 pub fn prepare(
     p: &Project,
-    dir: Option<&Path>,
+    folder: Option<SongFolder<'_>>,
     catalog: Option<Arc<Catalog>>,
     name: &str,
     args: &Args,
@@ -110,6 +115,7 @@ pub fn prepare(
             edits: Vec::new(),
         });
     }
+    let dir = folder.map(|f| f.dir);
     let rate = p.settings.sample_rate;
     let mut builder = Builder::new(rate, dir.map(Path::to_path_buf));
     builder.set_catalog(catalog);
@@ -131,7 +137,7 @@ pub fn prepare(
                 std::thread::sleep(Duration::from_millis(20));
             }
         });
-        let r = render_all(p, dir, &mut builder, &work, Some(progress), &mut written);
+        let r = render_all(p, folder, &mut builder, &work, Some(progress), &mut written);
         done.store(true, Ordering::Relaxed);
         r
     });
@@ -684,7 +690,7 @@ fn range(p: &Project, args: &Args) -> CmdResult<Work> {
 }
 
 /// Where the files go: `name/` in the song's media folder, or one under the temporary folder.
-fn folder(p: &Project, dir: Option<&Path>, name: &str) -> PathBuf {
+fn files_in(p: &Project, dir: Option<&Path>, name: &str) -> PathBuf {
     match dir {
         Some(d) => p.media.place(d, name),
         None => std::env::temp_dir().join("Xirius").join(name),
@@ -693,7 +699,7 @@ fn folder(p: &Project, dir: Option<&Path>, name: &str) -> PathBuf {
 
 fn render_all(
     p: &Project,
-    dir: Option<&Path>,
+    folder: Option<SongFolder<'_>>,
     builder: &mut Builder,
     work: &Work,
     progress: Option<&Progress>,
@@ -707,6 +713,7 @@ fn render_all(
         };
         CmdError::io(format!("{what}できません（{why}）"))
     };
+    let dir = folder.map(|f| f.dir);
     let rate = f64::from(builder.rate());
     let tmap = TempoMap::from_project(p);
     let frames_of = |x: &Piece| {
@@ -725,7 +732,7 @@ fn render_all(
             .sum();
         pr.set(0, total);
     }
-    let out = folder(p, dir, if work.freeze { FREEZE_FOLDER } else { FOLDER });
+    let out = files_in(p, dir, if work.freeze { FREEZE_FOLDER } else { FOLDER });
     std::fs::create_dir_all(&out).map_err(|e| failed(e.to_string()))?;
     let mut frozen = Vec::new();
     let mut replace = Vec::new();
@@ -775,7 +782,7 @@ fn render_all(
             "" => "Bounce".to_string(),
             s => s.to_string(),
         };
-        let path = unused(&out, &base);
+        let path = unused(&out, &base, folder.and_then(|f| f.pc));
         write_wav(&path, &left, &right, builder.rate(), 32).map_err(|e| failed(e.0))?;
         written.push(path.clone());
         let file = song_path(&path, dir);

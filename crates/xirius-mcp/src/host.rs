@@ -44,6 +44,9 @@ impl Host for Mutex<Session> {
         _save: bool,
     ) -> Result<RunResult, CmdError> {
         let mut s = lock(self);
+        // Another PC may have taken the song since the last command: then it is let go here,
+        // between two commands, and this one is told so (PRJ-036).
+        s.step_aside_for(Some(command), false)?;
         let reloaded = catch_up(&mut s)?;
         let mut r = run_and_persist(&mut s, command, raw, opts)?;
         if let Some(event) = reloaded {

@@ -1,4 +1,4 @@
-//! Where a song another PC had goes on from (PRJ-035): what it handed over, or as far as its
+//! Where a song another PC had goes on from (PRJ-036): what it handed over, or as far as its
 //! history came.
 //!
 //! The other PC's files come late, out of order and in part, and some are only brought when they
@@ -376,6 +376,19 @@ pub(super) fn received(dir: &Path, pc: PcId, opening: &str) -> Option<Found> {
         at_ms: head.at_ms,
         whole: true,
     })
+}
+
+/// Every song handed over the network that waits in `dir` to be opened, for each PC.
+pub fn received_songs(dir: &Path) -> CmdResult<Vec<Project>> {
+    let mut out = Vec::new();
+    for pc in super::holder::pcs(dir)? {
+        match fs::read(received_path(dir, pc)) {
+            Ok(bytes) => out.push(Store::parse_project(RECEIVED, &bytes)?.0),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok(out)
 }
 
 pub(super) fn drop_received(dir: &Path, pc: PcId) {

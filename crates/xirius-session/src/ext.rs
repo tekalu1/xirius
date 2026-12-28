@@ -36,7 +36,7 @@ use serde_json::{Map, Value, json};
 use xirius_core::command::{Args, CommandDef, Output};
 use xirius_core::id::TrackId;
 use xirius_core::model::{Plugin, PluginKind, Project};
-use xirius_core::store::now_ms;
+use xirius_core::store::{LaneId, now_ms};
 use xirius_core::{CmdError, CmdResult, ExtContext, Extension};
 use xirius_engine::record::MidiInput;
 use xirius_plugins::{Catalog, ScanOptions, ScanReport, scan, scan_seeing};
@@ -51,6 +51,7 @@ use crate::midi_out::MidiOutMaker;
 use crate::os;
 use crate::output::{Output as Sink, OutputMode};
 use crate::places;
+use crate::record::SongFolder;
 use crate::reveal;
 mod disk_cache;
 
@@ -1489,9 +1490,13 @@ impl SessionExt {
             return Err(CmdError::conflict("録音していません"));
         }
         let player = self.player(cx)?;
+        let song = cx.dir.map(|dir| SongFolder {
+            dir,
+            pc: cx.lane.and_then(LaneId::pc),
+        });
         if name != "record.stop" {
             let (message, data) =
-                crate::record::record_on(&mut player.host, cx.project, cx.dir, name, args)?;
+                crate::record::record_on(&mut player.host, cx.project, song, name, args)?;
             return Ok(Output::with(message, data));
         }
         let f = player.host.record_takes(crate::record::STOP_WAIT)?;
@@ -1849,6 +1854,11 @@ impl Extension for SessionExt {
             || crate::file_ops::NAMES.contains(&name)
             || crate::listen::NAMES.contains(&name)
             || crate::pool::NAMES.contains(&name)
+    }
+
+    fn at_work(&self) -> bool {
+        self.player.as_ref().is_some_and(|p| p.host.is_recording())
+            || self.jobs.iter().any(|j| j.is_export() && j.running())
     }
 
     fn run(

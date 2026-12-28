@@ -16,6 +16,7 @@ use std::path::{Component, Path, PathBuf};
 
 use serde_json::{Map, Value, json};
 use xirius_core::model::{ClipBody, Media, Project};
+use xirius_core::session::holder::PcId;
 use xirius_core::session::is_external;
 use xirius_core::{Args, CmdError, CmdResult, ErrorCode, ExtContext, Output};
 
@@ -277,7 +278,7 @@ fn guard(dir: Option<&Path>, path: &Path, cannot: &str) -> CmdResult<()> {
     }
     if let Some(rest) = below(path, dir)
         && let Some(first) = rest.first()
-        && SONG_OWN.iter().any(|own| same(own, first))
+        && (SONG_OWN.iter().any(|own| same(own, first)) || PcId::of_folder(first).is_some())
     {
         return Err(CmdError::conflict(format!(
             "{} は曲のデータのため、{cannot}",

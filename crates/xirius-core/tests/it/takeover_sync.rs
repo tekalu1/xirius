@@ -1,5 +1,5 @@
 //! Two and three PCs at one song through a service that brings each file when it likes
-//! (PRJ-035): late, in any order, in part, and not at all while a PC sleeps. People edit, save,
+//! (PRJ-036): late, in any order, in part, and not at all while a PC sleeps. People edit, save,
 //! close, take the song over with and without a connection, and go down, as a seed has it.
 //!
 //! `XIRIUS_SYNC_SEEDS=0..5000` runs those seeds; the failing ones are told by number.

@@ -424,7 +424,7 @@ fn successful_load_has_six_reads_and_retires_old_marker_before_handoff() {
         .filter(|(op, _, _)| op == "read")
         .map(|(_, p, _)| p.clone())
         .collect();
-    // This PC's own marks (PRJ-035): the opened song's before it is written, and the old one's.
+    // This PC's own marks (PRJ-036): the opened song's before it is written, and the old one's.
     let (marks, song): (Vec<_>, Vec<_>) = reads.iter().partition(|p| p.ends_with("open.json"));
     assert_eq!(marks.len(), 2, "{marks:?}");
     // view, manifest, project, history index, cursor state, versions index:

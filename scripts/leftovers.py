@@ -43,6 +43,10 @@ SHOWN = 40
 # leave (`xirius_core::running::folder`); made before the run, they count only for what is in them.
 SHARED = (Path("Xirius") / "jobs",)
 
+# The id the run's programs have for this PC (`xirius_core::session::holder::ID_VARIABLE`, PRJ-036).
+# Without it, each keeps one in the person's Xirius folder as it opens a song.
+PC_ID = {"XIRIUS_PC_ID": "7e57ab1e0000"}
+
 # What cargo and nextest keep directly in the checkout's `target/`: the builds (with the crash
 # records and plugin copies the tests keep under `debug/`, docs/testing.md), the folder cargo
 # gives the tests (`CARGO_TARGET_TMPDIR`), nextest's files and cargo's own. Any other name a run
@@ -273,7 +277,7 @@ class Watch:
         self.stand_in = Path(tempfile.mkdtemp(prefix="xirius-test-places-"))
         for shared in SHARED:
             (self.temporary / shared).mkdir(parents=True)
-        self.environment = dict(environment)
+        self.environment = {**PC_ID, **environment}
         for name in ("TMP", "TEMP", "TMPDIR"):
             self.environment[name] = str(self.temporary)
         try:
