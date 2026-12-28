@@ -77,6 +77,7 @@ mod screen_commands;
 mod sidechain;
 mod state_hash;
 mod takeover;
+mod takeover_sync;
 mod tempo_move;
 mod track_by;
 mod track_colors;
