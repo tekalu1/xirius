@@ -274,6 +274,7 @@ fn the_preparation_card_that_failed() {
             track: Some(track(&s, "Keys")),
             name: "Keys".into(),
             reason: "the plugin did not open".into(),
+            files: Default::default(),
         });
     // A song being got ready behind the card: its failures have 再試行 and このまま開く.
     card.background = true;

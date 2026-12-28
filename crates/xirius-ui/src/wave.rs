@@ -28,6 +28,7 @@ use xirius_core::id::ClipId;
 use xirius_core::model::{Clip, ClipBody, Project, Track};
 use xirius_core::time::Tick;
 use xirius_design::Radius;
+use xirius_session::file_ops::{Entry, Seen};
 use xirius_session::peaks::{self, Peak, Peaks};
 use xirius_session::samples::{self, CHUNK, Samples, Span};
 use xirius_session::tempo::TempoMap;
@@ -76,6 +77,8 @@ thread_local! {
     /// The waiting job of each file whose peaks are being made.
     static WAITING: RefCell<HashMap<PathBuf, crate::wait::Id>> = RefCell::new(HashMap::new());
     static CHUNKS: RefCell<Chunks> = RefCell::new(HashMap::new());
+    /// The song's files as [`follow_files`] last found them.
+    static FOUND: RefCell<HashMap<PathBuf, Seen>> = RefCell::new(HashMap::new());
     /// The chunks this window waits for: one of them read is a reason to draw again.
     static ASKED: RefCell<HashSet<(PathBuf, u64)>> = RefCell::new(HashSet::new());
     static SAMPLES_SEEN: Cell<u64> = const { Cell::new(0) };
@@ -216,6 +219,33 @@ fn chunks(path: &Path, a: f64, b: f64) -> Option<Vec<Arc<Samples>>> {
     })
 }
 
+/// The files of the song as they are now: one drawn as missing that has come, or drawn from
+/// what it was before, is read again the next time it is drawn. True when there is one.
+pub(crate) fn follow_files(files: &[Entry]) -> bool {
+    let mut again = Vec::new();
+    FOUND.with(|found| {
+        let mut found = found.borrow_mut();
+        for e in files.iter().filter(|e| e.exists) {
+            let look = SLOTS.with(|s| s.borrow().get(&e.path).cloned());
+            // What is being read may be from before it came: looked at once it is read.
+            if matches!(look, Some(Look::Making)) || found.get(&e.path) == Some(&e.seen()) {
+                continue;
+            }
+            let changed = found.insert(e.path.clone(), e.seen()).is_some();
+            if matches!(look, Some(Look::Missing)) || (changed && look.is_some()) {
+                again.push(&e.path);
+            }
+        }
+    });
+    if again.is_empty() {
+        return false;
+    }
+    SLOTS.with(|s| s.borrow_mut().retain(|path, _| !again.contains(&path)));
+    CHUNKS.with(|c| c.borrow_mut().retain(|(path, _), _| !again.contains(&path)));
+    CAME.set(CAME.get().wrapping_add(1));
+    true
+}
+
 /// Forgets the peaks and samples read so far, so a changed file is read again (a song opened
 /// anew).
 pub fn forget() {
@@ -227,6 +257,7 @@ pub fn forget() {
         r.borrow_mut().clear();
     });
     CHUNKS.with(|c| c.borrow_mut().clear());
+    FOUND.with(|f| f.borrow_mut().clear());
     ASKED.with(|a| a.borrow_mut().clear());
     for (_, id) in WAITING.with(|w| w.take()) {
         crate::wait::end(id);

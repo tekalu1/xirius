@@ -1036,6 +1036,7 @@ fn pool_arrow_keys_sound_the_selected_file_and_read_ahead() {
             path: top.join("Drums").join(name),
             kind: "import",
             bytes: 0,
+            modified: None,
             exists: true,
             external: false,
             clips: 1,

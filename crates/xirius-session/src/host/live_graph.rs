@@ -2,6 +2,7 @@
 //! output are retained; only a ready plan crosses the command queue.
 use super::*;
 use crate::background::Job;
+use crate::build::PreparationFailure;
 use crate::graph::NodeShape;
 use crate::rack_row::{self, Slot};
 use xirius_core::model::PluginKind;
@@ -21,7 +22,12 @@ impl Update {
 }
 enum Outcome {
     Ready(Box<Candidate>),
-    Failed { error: String, state: bool },
+    Failed {
+        error: String,
+        state: bool,
+        /// The tracks it could not build, and what from.
+        tried: BTreeMap<TrackId, TrackFiles>,
+    },
 }
 struct Candidate {
     builder: Builder,
@@ -82,6 +88,7 @@ impl SessionHost {
                 });
             }
             let source = self.song.clone();
+            let again = self.graph_again.clone();
             let latency = std::mem::take(&mut self.graph_latency_pending) || pending.latency;
             let target = pending.target;
             let make = match self.builder.live_copy() {
@@ -107,6 +114,7 @@ impl SessionHost {
             let snapshot = target.clone();
             let work = Job::spawn("live-graph", move || {
                 let mut builder = make();
+                builder.try_again(&again);
                 let graph = Graph::of(&snapshot);
                 let scope = Scope::new(&snapshot, Select::All);
                 let structure = Structure::of(&snapshot, &graph, &scope);
@@ -123,6 +131,7 @@ impl SessionHost {
                     .filter_map(|node| {
                         let old = old_structure.tracks.iter().position(|old| old == node)?;
                         (reuse
+                            && !again.contains(&node.id)
                             && old_graph.buses == graph.buses
                             && old_timelines.get(&node.id).is_some_and(|old| {
                                 old.matches(&snapshot, &snapshot.tracks[&node.id])
@@ -142,6 +151,7 @@ impl SessionHost {
                     .filter_map(|node| {
                         if !reuse
                             || keep.contains_key(&node.id)
+                            || again.contains(&node.id)
                             || builder.unavailable().contains_key(&node.id)
                         {
                             return None;
@@ -185,7 +195,11 @@ impl SessionHost {
                     .plugins_mut()
                     .capture_for_live_build(&snapshot, &kept_plugins)
                 {
-                    return Ok(Outcome::Failed { error, state: true });
+                    return Ok(Outcome::Failed {
+                        error,
+                        state: true,
+                        tried: BTreeMap::new(),
+                    });
                 }
                 let setup = shape.setup;
                 for (owner, plugin) in crate::starting::hosted(&snapshot) {
@@ -208,10 +222,16 @@ impl SessionHost {
                 builder.keep_live_tracks(keep, keep_inserts);
                 let mut built = builder.build(&snapshot, Select::All);
                 built.warnings.extend(builder.plugins().opening_warnings());
-                if !built.warnings.is_empty() {
+                // A track tried again that still cannot be built stays left out, and the rest
+                // goes on.
+                let ours = |f: &PreparationFailure| f.track.is_some_and(|id| again.contains(&id));
+                if !built.warnings.is_empty()
+                    && (again.is_empty() || !built.failures.iter().all(ours))
+                {
                     return Ok(Outcome::Failed {
                         error: built.warnings.join("。"),
                         state: false,
+                        tried: builder.tried().clone(),
                     });
                 }
                 // The spec is consumed on the worker. No prepare/prime/SDK or
@@ -227,6 +247,7 @@ impl SessionHost {
                     Err(error) => Ok(Outcome::Failed {
                         error: error.to_string(),
                         state: false,
+                        tried: BTreeMap::new(),
                     }),
                 }
             });
@@ -290,7 +311,15 @@ impl SessionHost {
             };
             match result {
                 Ok(Outcome::Ready(candidate)) => update.ready = Some(*candidate),
-                Ok(Outcome::Failed { error, state }) => {
+                Ok(Outcome::Failed {
+                    error,
+                    state,
+                    mut tried,
+                }) => {
+                    tried.retain(|id, _| !self.builder.unavailable().contains_key(id));
+                    let mut all = self.builder.tried().clone();
+                    all.append(&mut tried);
+                    self.builder.set_tried(all);
                     self.graph_latency_pending |=
                         update.latency || self.pending.as_ref().is_some_and(|p| p.latency);
                     self.state_transfer_failed |= state;
@@ -389,6 +418,7 @@ impl SessionHost {
         let late_latency = self.pending.take().is_some_and(|pending| pending.latency);
         self.latency_dirty |= late_latency;
         self.graph_failed = None;
+        self.graph_again.clear();
         if let Some(retry) = &mut self.graph_retry {
             retry.applied = retry.target == update.source;
         }
@@ -398,9 +428,14 @@ impl SessionHost {
         self.follow_song(&p);
         self.sync_thru(&p, &mut SyncReport::default());
         self.sync_midi_out(&mut SyncReport::default());
-        Some(SyncReport {
+        let mut report = SyncReport {
             swapped: true,
             ..Default::default()
-        })
+        };
+        if self.material_dirty {
+            // The tracks that were kept play on from what they had.
+            self.begin_material(&p, &mut report);
+        }
+        Some(report)
     }
 }

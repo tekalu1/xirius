@@ -304,6 +304,7 @@ impl crate::studio::Studio {
         let key = (at, dir.clone(), self.browser.pool_worker.generation);
         let worker = &mut self.browser.pool_worker;
         let mut changed = false;
+        let mut settled = false;
         if let Some((pending, id)) = &worker.pending {
             if pending != &key {
                 worker.pending = None;
@@ -316,6 +317,7 @@ impl crate::studio::Studio {
                 worker.pending = None;
                 self.browser.pool_read = Some((at, Instant::now()));
                 changed = pool != self.browser.pool;
+                settled = !changed;
                 self.browser.pool = pool;
                 worker.last = Some(key.clone());
                 if changed {
@@ -323,6 +325,12 @@ impl crate::studio::Studio {
                 }
             }
         }
+        // One that is still being written, or more on their way, would be read for nothing.
+        if settled {
+            changed |= crate::wave::follow_files(&self.browser.pool);
+            changed |= self.rebuild_for_files(&project);
+        }
+        let worker = &mut self.browser.pool_worker;
         let fresh = self
             .browser
             .pool_read

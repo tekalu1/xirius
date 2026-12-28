@@ -943,3 +943,221 @@ fn native_material_gates_keep_preparation_input_and_cancel_responsive_until_clea
         drop(observe);
     }
 }
+
+// ---- audio that comes after the song (PRJ-036) ------------------------------------
+
+/// A saved song with a clip on each of two tracks, the second one's file not come yet.
+struct Late {
+    _root: crate::shot::TestFolder,
+    s: Studio,
+    /// The track whose file is late, and the file: where it goes, and what is in it.
+    track: TrackId,
+    file: PathBuf,
+    whole: Vec<u8>,
+}
+
+impl Late {
+    fn new(tag: &str) -> Late {
+        let root = crate::shot::TestFolder::new(&format!("xirius-ui-late-{tag}-"));
+        let mut s = Studio::new(Song::empty());
+        s.song.save_as(&root.path().join("song")).unwrap();
+        let mut tracks = Vec::new();
+        for (name, level) in [("here", 0.0), ("late", 0.25)] {
+            let wav = root.path().join(format!("{name}.wav"));
+            let sound = vec![level; 48_000 * 20];
+            xirius_session::export::write_wav(&wav, &sound, &sound, 48_000, 16).unwrap();
+            let id = s
+                .song
+                .run("track.add.audio", serde_json::json!({"name": name}))
+                .unwrap()["id"]
+                .clone();
+            let import = serde_json::json!({"file": wav, "track": id});
+            s.song.run("clip.import", import).unwrap();
+            tracks.push(id.as_str().unwrap().parse::<TrackId>().unwrap());
+        }
+        s.song.save().unwrap();
+        let pool = xirius_session::file_ops::pool(&s.project(), s.song.dir().as_deref());
+        let late = pool.iter().find(|e| e.file.contains("late")).unwrap();
+        let file = late.path.clone();
+        let whole = std::fs::read(&file).unwrap();
+        std::fs::remove_file(&file).unwrap();
+        s.transport.mode = OutputMode::Silent { paced: true };
+        s.transport.bind_window();
+        s.prepare_song();
+        wait_failed(&mut s, 1);
+        Late {
+            _root: root,
+            s,
+            track: tracks[1],
+            file,
+            whole,
+        }
+    }
+
+    fn until(&mut self, what: &str, mut done: impl FnMut(&mut Studio) -> bool) {
+        let end = Instant::now() + Duration::from_secs(40);
+        while !done(&mut self.s) {
+            assert!(Instant::now() < end, "{what}");
+            if self.s.preparing.is_some() {
+                self.s.poll_preparing();
+            } else {
+                self.s.poll_swap();
+            }
+            self.s.idle();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// Long enough for the files to be read again, and again as they were.
+    fn wait(&mut self) {
+        let end = Instant::now() + Duration::from_millis(3500);
+        self.until("a while", |_| Instant::now() >= end);
+    }
+
+    fn left_out(&self) -> Vec<TrackId> {
+        let host = self.s.transport.host().unwrap();
+        host.unavailable_tracks().keys().copied().collect()
+    }
+
+    fn sounds(&mut self) {
+        self.s.transport.take_output_peak();
+        self.until("the late track sounds", |s| {
+            s.transport.take_output_peak()[0] > 0.1
+        });
+    }
+
+    fn silent(&mut self) {
+        self.s.transport.take_output_peak();
+        self.wait();
+        assert_eq!(self.s.transport.take_output_peak(), [0.0; 2]);
+    }
+
+    fn end(mut self) {
+        assert!(self.s.error.is_none(), "{:?}", self.s.error);
+        self.s.transport.reset();
+        xirius_session::peaks::wait();
+    }
+}
+
+#[test]
+fn a_song_whose_audio_comes_while_the_card_asks_opens_by_itself() {
+    let mut l = Late::new("card");
+    l.wait();
+    let card = l.s.preparing.as_ref().unwrap();
+    assert_eq!(card.failures.len(), 1, "it asks for as long as it is gone");
+    std::fs::write(&l.file, &l.whole).unwrap();
+    l.until("opened", |s| s.preparing.is_none());
+    assert!(l.left_out().is_empty());
+    assert!(!l.s.transport.playing, "nothing plays by itself");
+    l.s.toggle_play();
+    l.sounds();
+    l.end();
+}
+
+#[test]
+fn a_track_left_out_sounds_once_its_audio_has_come_while_the_song_plays() {
+    let mut l = Late::new("plays");
+    l.s.prepare_continue();
+    l.until("opened", |s| s.preparing.is_none());
+    l.s.toggle_play();
+    l.silent();
+    assert_eq!(l.left_out(), [l.track]);
+
+    // Cut short, it cannot be read: the track stays out, and the song plays on.
+    std::fs::write(&l.file, &l.whole[..20]).unwrap();
+    l.silent();
+    assert_eq!(l.left_out(), [l.track]);
+    assert!(l.s.transport.playing);
+    assert!(!l.s.transport.host().unwrap().has_failed_graph());
+
+    std::fs::write(&l.file, &l.whole).unwrap();
+    l.sounds();
+    assert!(l.left_out().is_empty());
+    assert!(!l.s.sound_unavailable(l.track));
+    assert!(l.s.transport.playing, "it was not stopped for it");
+    l.end();
+}
+
+#[test]
+fn a_clip_whose_audio_is_gone_when_it_is_edited_sounds_once_it_is_back() {
+    let mut l = Late::new("edited");
+    std::fs::write(&l.file, &l.whole).unwrap();
+    l.until("opened", |s| s.preparing.is_none());
+    l.s.toggle_play();
+    l.sounds();
+
+    std::fs::remove_file(&l.file).unwrap();
+    let clip = l.s.project().tracks[&l.track].clips[0].id;
+    assert!(l.s.run_command(
+        "clip.gain.set",
+        serde_json::json!({"ids": [clip], "by": -1.0})
+    ));
+    l.until("said", |s| s.error.take().is_some());
+    l.silent();
+    assert!(l.left_out().is_empty(), "only its clip is silent");
+    std::fs::write(&l.file, &l.whole).unwrap();
+    l.sounds();
+    l.end();
+}
+
+#[test]
+fn a_waveform_drawn_as_missing_is_read_once_its_file_has_come() {
+    use crate::wave::{Look, look};
+    let mut l = Late::new("wave");
+    l.s.prepare_continue();
+    l.until("opened", |s| s.preparing.is_none());
+    let store = xirius_session::peaks::store_dir(l.s.song.dir().as_deref());
+    let file = l.file.clone();
+    let missing = |_: &mut Studio| matches!(look(&file, &store), Look::Missing);
+    l.until("missing", missing);
+    l.wait();
+    assert!(matches!(look(&file, &store), Look::Missing));
+    let came = crate::wave::came();
+    std::fs::write(&l.file, &l.whole).unwrap();
+    l.until("drawn", |_| matches!(look(&file, &store), Look::Ready(_)));
+    assert_ne!(
+        crate::wave::came(),
+        came,
+        "a picture kept of it is painted again"
+    );
+    l.end();
+}
+
+#[test]
+fn a_track_left_out_waits_for_a_mix_that_can_be_made_and_is_tried_once_for_its_files() {
+    let mut l = Late::new("failed");
+    l.s.prepare_continue();
+    l.until("opened", |s| s.preparing.is_none());
+    // A plug-in that is not on this PC: no mix can be made while it is in the song.
+    let id = serde_json::json!(l.track.to_string());
+    missing_plugin(&mut l.s, id);
+    let here = l.s.project();
+    let here = here.tracks.values().find(|t| t.name == "here").unwrap().id;
+    missing_plugin(&mut l.s, serde_json::json!(here.to_string()));
+    l.s.transport.sync(&l.s.project(), l.s.song.dir());
+    let failed = |s: &mut Studio| s.transport.host().unwrap().has_failed_graph();
+    l.until("failed", failed);
+    l.s.error = None;
+
+    std::fs::write(&l.file, &l.whole).unwrap();
+    l.until("tried", |s| s.error.take().is_some());
+    l.wait();
+    assert!(l.s.error.is_none(), "once, for the files that came");
+    assert!(failed(&mut l.s));
+    assert_eq!(l.left_out(), [l.track]);
+
+    // It comes in with the next mix that can be made.
+    for _ in 0..2 {
+        let undone = l.s.song.run("history.undo", serde_json::json!({}));
+        undone.unwrap();
+    }
+    l.s.transport.sync(&l.s.project(), l.s.song.dir());
+    l.until("made", |s| {
+        let host = s.transport.host().unwrap();
+        host.unavailable_tracks().is_empty() && !host.has_failed_graph()
+    });
+    l.s.error = None;
+    l.s.toggle_play();
+    l.sounds();
+    l.end();
+}

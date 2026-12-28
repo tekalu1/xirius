@@ -14,7 +14,7 @@
 //!
 //! The sample rate is fixed for the life of the engine.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -38,6 +38,7 @@ use xirius_engine::{
 use crate::automation;
 use crate::build::{Builder, setup};
 use crate::clap_plugins::is_hosted;
+use crate::file_ops::TrackFiles;
 use crate::graph::{Graph, Mix, Scope, Select, StripMix, Structure};
 use crate::plugins::{Isolation, PluginLoader};
 use crate::tempo::TempoMap;
@@ -248,6 +249,9 @@ pub struct SessionHost {
     graph_work: Option<live_graph::Update>,
     graph_failed: Option<GraphRetry>,
     graph_retry: Option<ActiveGraphRetry>,
+    /// Tracks left out that are built again with the next graph that is published
+    /// ([`SessionHost::rebuild_for_files`]).
+    graph_again: BTreeSet<TrackId>,
     state_transfer_failed: bool,
     live: BTreeMap<TrackId, bool>,
     song: Project,
@@ -440,6 +444,7 @@ impl SessionHost {
             graph_work: None,
             graph_failed: None,
             graph_retry: None,
+            graph_again: BTreeSet::new(),
             state_transfer_failed: false,
             live: p
                 .tracks
@@ -503,6 +508,47 @@ impl SessionHost {
     /// Preparation failures kept silent for this player, without changing the song.
     pub fn unavailable_tracks(&self) -> &BTreeMap<TrackId, String> {
         self.builder.unavailable()
+    }
+
+    /// Builds again the tracks that could not be built whole, once `came` gives the files they
+    /// want. One left out sounds again in a new mix, made while this one plays on. The files
+    /// are tried once as they are, whatever becomes of the mix. True when something is built.
+    pub fn rebuild_for_files(
+        &mut self,
+        came: impl Fn(TrackId, &TrackFiles) -> Option<TrackFiles>,
+    ) -> bool {
+        if !self.windowed || self.swap_pending() {
+            return false;
+        }
+        let mut tried = self.builder.tried().clone();
+        let mut again = BTreeSet::new();
+        for (id, files) in &mut tried {
+            if let Some(now) = came(*id, files) {
+                *files = now;
+                again.insert(*id);
+            }
+        }
+        // One whose mix failed for another reason waits for a song that can be played.
+        let waits = !self.graph_again.is_empty() && self.failed_graph_retry().is_none();
+        if again.is_empty() && !waits {
+            return false;
+        }
+        self.builder.set_tried(tried);
+        let left_out = self.builder.unavailable();
+        let (left_out, playing): (BTreeSet<_>, BTreeSet<_>) =
+            again.into_iter().partition(|id| left_out.contains_key(id));
+        self.graph_again.extend(left_out);
+        self.material_dirty |= !playing.is_empty();
+        if let Some(retry) = self.failed_graph_retry() {
+            return self.retry_failed_graph(retry);
+        }
+        if self.graph_again.is_empty() {
+            let song = self.song.clone();
+            self.begin_material(&song, &mut SyncReport::default());
+        } else {
+            self.begin_swap(self.song.clone(), SwapKind::Sync, Vec::new());
+        }
+        true
     }
 
     /// Retry an unpublished preparation candidate on its worker. No device has

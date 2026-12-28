@@ -44,6 +44,10 @@ impl Studio {
             // Preparation owns the song. Poll its result/cleanup even when the
             // window is minimized, without entering unrelated monitor/file I/O.
             self.poll_preparing();
+            if self.prepare_asks() {
+                // The audio a track wants may come while it waits for the answer.
+                self.follow_pool();
+            }
             return Idle {
                 changed: true,
                 went_down: false,

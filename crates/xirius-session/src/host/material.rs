@@ -15,6 +15,7 @@ pub(super) struct Update {
 struct Prepared {
     timelines: VecDeque<(usize, TrackId, Timeline)>,
     warnings: Vec<String>,
+    tried: BTreeMap<TrackId, TrackFiles>,
 }
 
 fn matches(a: &Project, b: &Project) -> bool {
@@ -62,14 +63,15 @@ impl SessionHost {
             let timelines = changed
                 .into_iter()
                 .map(|(i, id)| {
-                    let timeline =
-                        builder.timeline(&snapshot, &snapshot.tracks[&id], &map, &mut warnings);
+                    let track = &snapshot.tracks[&id];
+                    let timeline = builder.live_timeline(&snapshot, track, &map, &mut warnings);
                     (i, id, timeline)
                 })
                 .collect();
             Ok(Prepared {
                 timelines,
                 warnings,
+                tried: builder.tried().clone(),
             })
         });
         match work {
@@ -155,6 +157,7 @@ impl SessionHost {
             self.material = Some(update);
             return Some(report);
         }
+        self.builder.set_tried(std::mem::take(&mut ready.tried));
         self.material_dirty = false;
         self.tempo = (update.target.ppq, update.target.tempo.clone());
         self.tmap = TempoMap::from_project(&update.target);

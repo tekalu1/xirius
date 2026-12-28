@@ -331,6 +331,7 @@ impl Going {
     /// On the song's own worker: it writes the draft and the mark.
     pub(crate) fn let_go(&self, session: &mut xirius_core::Session) -> CmdResult<()> {
         let left = session.leave(self.how)?;
+        // design-lint: allow(ui-blocking-io) PRJ-036: runs on the song's worker, and the mutex holds memory only.
         *self.left.lock().unwrap_or_else(PoisonError::into_inner) = Some(left);
         Ok(())
     }
@@ -422,11 +423,8 @@ impl Studio {
     /// screen comes back.
     pub(crate) fn song_let_go(&mut self, going: Going, done: CmdResult<()>) {
         let asked = std::mem::take(&mut self.handing.asked);
-        let left = going
-            .left
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
+        // design-lint: allow(ui-blocking-io) PRJ-036: the worker is done with it, and never held it over I/O.
+        let left = std::mem::take(&mut *going.left.lock().unwrap_or_else(PoisonError::into_inner));
         match (done, left) {
             (Ok(()), Some(left)) => {
                 self.handing.failed = None;
