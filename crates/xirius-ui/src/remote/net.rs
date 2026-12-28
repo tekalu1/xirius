@@ -212,6 +212,19 @@ impl Net {
     }
 }
 
+#[cfg(test)]
+impl Net {
+    /// The device goes as it does with a killed process: its threads stop where they are, and
+    /// nobody is told.
+    pub(crate) fn kill(&mut self) {
+        let device = self.device.take();
+        if let Some(rt) = self.rt.0.take() {
+            rt.shutdown_timeout(std::time::Duration::from_secs(10));
+        }
+        drop(device);
+    }
+}
+
 impl Drop for Net {
     /// The device says goodbye and its threads end on the application FIFO, which leaving
     /// waits for: the screen's thread does not wait for the network.

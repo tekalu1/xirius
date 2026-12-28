@@ -648,8 +648,8 @@ fn the_card_follows_the_host_s_steps_and_its_question_is_asked_here() {
     s.update_follow(now + Duration::from_secs(20));
     assert!(s.remote.following.is_none());
     assert_eq!(
-        s.remote.reopen.as_ref().map(|(n, _)| n.as_str()),
-        Some(SONG)
+        s.remote.reopen.as_ref().map(|(w, _)| w.clone()),
+        Some(near::Wanted::Named(SONG.into()))
     );
 }
 
@@ -791,8 +791,8 @@ fn the_song_told_just_before_the_stream_closes_opens_again() {
         assert_eq!(s.remote.far_update().unwrap().2, FarUpdate::Restarting);
         s.remote.view = Some(link(LinkState::Ready));
         s.update_follow(now + Duration::from_secs(20));
-        let opened = s.remote.reopen.as_ref().map(|(n, _)| n.clone());
-        assert_eq!(opened, song(), "{step:?}");
+        let opened = s.remote.reopen.as_ref().map(|(w, _)| w.clone());
+        assert_eq!(opened, song().map(near::Wanted::Named), "{step:?}");
     }
 }
 
@@ -1078,8 +1078,8 @@ fn over_the_loopback_the_host_updates_comes_back_taking_devices_and_this_pc_link
                 .is_some_and(|v| v.state == LinkState::Ready)
     });
     assert_eq!(
-        near.remote.reopen.as_ref().map(|(n, _)| n.as_str()),
-        Some(SONG),
+        near.remote.reopen.as_ref().map(|(w, _)| w.clone()),
+        Some(super::near::Wanted::Named(SONG.into())),
         "the same song is asked for once the host's list comes"
     );
 }

@@ -440,7 +440,7 @@ mod tests {
     }
 
     #[test]
-    fn the_app_starts_on_the_song_a_crash_interrupted() {
+    fn the_app_starts_on_the_start_screen_after_a_crash_and_the_card_comes_with_the_song() {
         let root_tmp = scratch("start");
         let root = root_tmp.path().to_path_buf();
         let (_tmp, dir) = crashed_song("start-song", 2);
@@ -449,6 +449,12 @@ mod tests {
         let mut s = Studio::new(Song::empty());
         keep.settle_recent();
         s.start_keeping(keep);
+        s.wait_for_open_for_test();
+        s.home_tick();
+        assert!(s.home_shown() && s.recovery.is_none());
+        assert_eq!(s.song.dir(), None);
+        let g = s.geometry(1440.0, 860.0);
+        assert!(s.home_key(&g, "enter", crate::tools::Mods::NONE));
         s.wait_for_open_for_test();
         assert_eq!(s.recovery.as_ref().map(|c| c.steps), Some(2));
         assert_eq!(s.song.dir().as_deref(), Some(dir.as_path()));

@@ -24,10 +24,6 @@ pub struct OpenId {
 #[derive(Clone, Debug)]
 pub enum OpenRequest {
     Song(PathBuf),
-    Resolve {
-        path: PathBuf,
-        resolve: fn(&Path) -> CmdResult<OpenRequest>,
-    },
     /// Construct an unsaved song on the owner worker.
     Build(fn() -> crate::model::Project),
     Dawproject {
@@ -550,17 +546,12 @@ impl OpenJob {
                 };
                 let built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     let _scope = Scope::enter(report.clone());
-                    let request = match request {
-                        OpenRequest::Resolve { ref path, resolve } => resolve(path)?,
-                        ref request => request.clone(),
-                    };
                     let path = match &request {
                         OpenRequest::Song(path) => path,
                         OpenRequest::Version { destination, .. }
                         | OpenRequest::CopyVersion { destination, .. } => destination,
                         OpenRequest::Dawproject { path, .. } => path,
                         OpenRequest::Build(_) => Path::new(""),
-                        OpenRequest::Resolve { path, .. } => path,
                     };
                     let origin = delivery
                         .session
@@ -617,9 +608,7 @@ impl OpenJob {
                     }
                     let path = match &request {
                         OpenRequest::Song(path) => path,
-                        OpenRequest::Build(_)
-                        | OpenRequest::Dawproject { .. }
-                        | OpenRequest::Resolve { .. } => unreachable!(),
+                        OpenRequest::Build(_) | OpenRequest::Dawproject { .. } => unreachable!(),
                         OpenRequest::Version { id, destination }
                         | OpenRequest::CopyVersion { id, destination } => {
                             delivery.created = Some(CreatedSong::prepare(destination)?);
@@ -655,7 +644,6 @@ impl OpenJob {
                     | OpenRequest::CopyVersion { destination, .. } => destination,
                     OpenRequest::Dawproject { path, .. } => path,
                     OpenRequest::Build(_) => Path::new(""),
-                    OpenRequest::Resolve { path, .. } => path,
                 };
                 // Deliberately outside the construction catch: Delivery also
                 // protects the channel/retirement phase and its unwind paths.

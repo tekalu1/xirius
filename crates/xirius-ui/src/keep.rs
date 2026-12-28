@@ -342,14 +342,6 @@ impl Keep {
         self.list().map(|l| l.last_open())
     }
 
-    /// The newest remembered song whose folder was left locked by a process that is
-    /// gone: the one a crash interrupted.
-    pub fn crashed(&self) -> Option<RecentSong> {
-        self.recent()
-            .into_iter()
-            .find(|s| xirius_core::recovery::crashed(&s.dir))
-    }
-
     /// Deletes a draft folder the song has left (saved elsewhere). Refuses any folder
     /// that is not one of the app's own drafts.
     pub fn delete_draft(&self, dir: &Path) {
@@ -447,19 +439,14 @@ impl Studio {
         self.keep.mark(&self.song, xirius_core::store::now_ms())
     }
 
-    /// Starts keeping under `keep`: the start screen shows (UI-350), and the song a crash
-    /// interrupted opens straight away when there is one (PRJ-012). Nothing else opens by
-    /// itself. Called by the app only; a test names its own folder.
+    /// Starts keeping under `keep`: the start screen shows (UI-350), and no song opens by
+    /// itself. One a crash interrupted comes back whole once it is opened (PRJ-012). Called by
+    /// the app only; a test names its own folder.
     pub fn start_keeping(&mut self, keep: Keep) {
         self.keep = keep;
         self.keep.sync_open(&self.song.project(), None, false);
         self.home = Some(crate::home::Home::default());
         self.poll_io();
-        // Startup discovery, including existence and crash-marker checks, is worker I/O.
-        let root = self.keep.root().map(Path::to_path_buf);
-        if let Some(root) = root {
-            self.request_open(crate::opening::Request::Startup(root));
-        }
     }
 
     /// The sample song in place of this one (the entrance's list).
@@ -2163,21 +2150,108 @@ mod tests {
         assert_eq!(s.keep.abandon, None);
     }
 
-    #[test]
-    fn a_draft_is_there_while_open_and_a_crash_leaves_it_to_be_recovered() {
-        let (tmp, s, root, draft) = tempo_only("crash");
-        assert!(draft.join("project.json").exists());
-        let mut s = s;
+    /// Xirius goes down with the song of `s` open: its mark stays, and names a process that is
+    /// gone. Returns the song's folder.
+    fn go_down(mut s: Studio) -> PathBuf {
+        let dir = s.song.record_dir().expect("a song kept");
+        s.keep.settle_recent();
         let song = std::mem::replace(&mut s.song, Song::empty());
         song.simulate_crash();
-        std::fs::write(draft.join("session.lock"), u32::MAX.to_string()).unwrap();
-        drop(s);
-        let s = launch(&root);
+        std::fs::write(dir.join("session.lock"), u32::MAX.to_string()).unwrap();
+        dir
+    }
+
+    /// Every file below `dir`: what is in it, and when it was written.
+    fn files(dir: &Path) -> std::collections::BTreeMap<PathBuf, (Vec<u8>, std::time::SystemTime)> {
+        let mut all = std::collections::BTreeMap::new();
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                all.extend(files(&path));
+            } else {
+                let written = path.metadata().unwrap().modified().unwrap();
+                all.insert(path.clone(), (std::fs::read(&path).unwrap(), written));
+            }
+        }
+        all
+    }
+
+    #[test]
+    fn a_draft_is_there_while_open_and_a_crash_leaves_it_to_be_recovered() {
+        let (_tmp, s, root, draft) = tempo_only("crash");
+        assert!(draft.join("project.json").exists());
+        go_down(s);
+        let mut s = launch(&root);
         assert_eq!(s.error, None);
-        assert_eq!(s.song.record_dir(), Some(draft.clone()), "recovered");
+        assert_eq!(s.song.record_dir(), None, "it does not open by itself");
         assert!(draft.exists());
-        drop(s);
-        drop(tmp);
+        assert_eq!(listed(&mut s).first(), Some(&draft));
+        open_top(&mut s);
+        assert_eq!(s.song.record_dir(), Some(draft), "recovered");
+        assert!(s.recovery.is_some());
+    }
+
+    /// PRJ-012, UI-350 (2026-12-28): the start screen shows after a crash too, however many
+    /// starts go by, and the song Xirius went down with is left as it is, its mark with it.
+    /// Chosen from the list, it comes back with what was not saved: a draft never saved, a song
+    /// saved before, and one with nothing to bring back.
+    #[test]
+    fn after_a_crash_the_start_screen_shows_and_the_song_chosen_there_comes_back_whole() {
+        for (kind, edits) in [("draft", 2), ("saved", 2), ("nothing", 0)] {
+            let (_tmp, mut s, root) = kept(&format!("down-{kind}"));
+            add(&mut s, "first");
+            if kind != "draft" {
+                s.finish_file_request_sync(crate::studio::FileRequest::SaveAs, &root.join("mine"));
+                assert_eq!(s.error, None);
+            }
+            for i in 0..edits {
+                add(&mut s, &format!("t{i}"));
+            }
+            let (whole, versions) = (s.project().content_hash(), s.song.versions().len());
+            // A draft was never saved: its first edit is one of those to bring back.
+            let steps = edits + usize::from(kind == "draft");
+            let dir = go_down(s);
+            let before = files(&dir);
+            for start in 0..2 {
+                let mut s = launch(&root);
+                assert_eq!(listed(&mut s).first(), Some(&dir), "{kind} {start}");
+                assert!(s.home_shown(), "{kind} {start}");
+                assert_eq!(s.song.record_dir(), None, "{kind} {start}: nothing opened");
+                assert!(s.recovery.is_none() && s.notice_text().is_none(), "{kind}");
+                assert!(s.toast.is_none() && s.error.is_none(), "{kind} {start}");
+                s.release_song();
+                drop(s);
+                assert!(files(&dir) == before, "{kind} {start}: left as it was");
+            }
+            let mut s = launch(&root);
+            listed(&mut s);
+            open_top(&mut s);
+            assert_eq!(s.error, None, "{kind}");
+            assert_eq!(s.song.record_dir(), Some(dir), "{kind}");
+            assert_eq!(s.project().content_hash(), whole, "{kind}: every edit");
+            match &s.recovery {
+                Some(card) => {
+                    assert_eq!(card.steps, steps, "{kind}");
+                    assert_eq!(card.title(), "下書きから復元しました", "{kind}");
+                }
+                None => {
+                    assert_eq!(edits, 0, "{kind}: no card");
+                    let said = s.notice_text().expect("a notice");
+                    assert!(said.contains("戻す操作はありません"), "{said}");
+                }
+            }
+            // The state it was saved in before the crash is kept as a version.
+            if kind == "saved" {
+                assert_eq!(s.song.versions().len(), versions + 1, "{kind}");
+                assert!(
+                    s.song
+                        .versions()
+                        .iter()
+                        .any(|v| v.name.contains("異常終了")),
+                    "{kind}"
+                );
+            }
+        }
     }
 
     #[test]

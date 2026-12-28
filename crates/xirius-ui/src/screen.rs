@@ -2590,22 +2590,18 @@ pub fn run(opts: Options) {
                     .borrow_mut()
                     .song
                     .load_settings(&xirius_prefs::config_path());
-                // The song is kept as it is edited, and the one a crash interrupted
-                // comes back (PRJ-001, PRJ-012).
+                // The song is kept as it is edited (PRJ-001), and the start screen shows
+                // (UI-350).
                 studio
                     .borrow_mut()
                     .start_keeping(crate::keep::Keep::at(crate::keep::root()));
                 // The cleanups the last window stopped when it closed run again (REC-026).
                 studio.borrow_mut().tidy_later(&crate::notice::later_path());
                 // A UIA test opens a page this way (no OS input): XIRIUS_OPEN_SECTION=audio
-                // puts the audio settings up on the fixture's simulated devices. After
-                // `start_keeping`, which can swap the song (and its io) for the one the
-                // last window left.
+                // puts the audio settings up on the fixture's simulated devices.
                 let open = std::env::var("XIRIUS_OPEN_SECTION").ok();
                 if open.as_deref() == Some("sample") {
-                    let mut s = studio.borrow_mut();
-                    crate::shot::run_for(&mut s, 15.0, |s| !s.input_blocked());
-                    s.open_sample();
+                    studio.borrow_mut().open_sample();
                 } else if open.as_deref() == Some("audio") {
                     let mut s = studio.borrow_mut();
                     crate::audioset_shots::fixture(&mut s);

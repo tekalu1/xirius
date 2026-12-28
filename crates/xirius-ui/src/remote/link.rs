@@ -12,6 +12,7 @@ use xirius_remote::proto::{self, Bulk, Heard, Malformed, ToHost, ToNear};
 use xirius_session::remote_audio::receive::{MAX_MS, RELAY_MAX_MS};
 
 use super::host::{Operated, Outgoing};
+use super::update::near::Wanted;
 use super::wire::{Event, Frame, Wire};
 use super::{DeviceId, Opening, Question, SongRow};
 use crate::studio::Studio;
@@ -226,6 +227,13 @@ impl NearLink {
             silent_since: None,
             metronome: Metronome::Host,
         }
+    }
+
+    /// The host's song is let go of here, the link kept, with `waiting` edits not answered. The
+    /// metronome is as the host says it from now on: a press on its way there may be dropped.
+    pub(crate) fn let_go(&mut self, waiting: usize) {
+        self.dropped += waiting;
+        self.metronome = Metronome::Host;
     }
 
     /// A link made again, the host's song still shown here.
@@ -500,6 +508,7 @@ impl Studio {
                         number: s.number,
                         name: s.name,
                         saved: s.saved,
+                        place: s.place,
                     })
                     .collect();
             }
@@ -530,6 +539,14 @@ impl Studio {
                     done: true,
                     ..crate::toast::Toast::plain(saved_text(&pc, folder.as_deref(), &name))
                 });
+            }
+            ToNear::NoSong => {
+                // The song shown here is not open there any more: it is asked for again
+                // ([`Studio::update_reopen`]), and takes no edit until it is.
+                if let Some((shadow, _)) = self.song.shadow_mut() {
+                    shadow.lose_link();
+                    self.remote.reopen = Some((Wanted::Shown { asked: false }, now));
+                }
             }
             ToNear::Whole { .. } | ToNear::Here => {}
             ToNear::More(told) => self.far_told(told, now),

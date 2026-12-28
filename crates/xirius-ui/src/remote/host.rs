@@ -14,7 +14,7 @@
 
 use std::cell::Cell;
 use std::collections::{BTreeSet, VecDeque};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
@@ -286,6 +286,7 @@ impl Studio {
                     number: number as u32,
                     name: r.name.clone(),
                     saved: r.at_ms / 1000,
+                    place: place(&r.dir),
                 }
             })
             .collect()
@@ -360,7 +361,7 @@ impl Studio {
         if op
             .asks
             .iter()
-            .any(|a| matches!(a, ToHost::Open { .. } | ToHost::New))
+            .any(|a| matches!(a, ToHost::Open { .. } | ToHost::New | ToHost::Reopen { .. }))
         {
             self.drop_failed_preparation();
         }
@@ -422,6 +423,7 @@ impl Studio {
             label: self.song.current_label(),
             unsaved: self.song.unsaved(),
             name: self.project().name.clone(),
+            place: self.song.record_dir().map(|dir| place(&dir)),
             mark: match self.save_mark() {
                 SaveMark::Hidden => SaveState::Hidden,
                 SaveMark::Unsaved => SaveState::Unsaved,
@@ -621,6 +623,15 @@ impl Studio {
                 }
             }
             ToHost::Here => {}
+            // Somebody here opened a song since: it stays, and is the one used.
+            ToHost::Reopen { .. } if self.home.is_none() => self.open_asked(op, None),
+            ToHost::Reopen { number: None } => self.take_ask(op, ToHost::New),
+            ToHost::Reopen {
+                number: Some(number),
+            } => self.take_ask(op, ToHost::Open { number }),
+            // The start screen: Xirius started again here, or the song was closed. The other
+            // device asks for its song again.
+            ToHost::Resend if self.home.is_some() => op.out.push(Outgoing::Op(ToNear::NoSong)),
             ToHost::Resend => {
                 // A device linked again goes on with the song open here.
                 self.begin_use(op);
@@ -863,7 +874,7 @@ impl Studio {
                 .toast
                 .as_ref()
                 .filter(|t| t.alert)
-                .map_or_else(|| "曲を開けませんでした".into(), |t| scrub_paths(&t.text));
+                .map_or_else(|| NOT_OPENED.into(), |t| scrub_paths(&t.text));
             refuse(op, &why);
             self.open_failed(op);
             return;
@@ -940,6 +951,18 @@ impl Studio {
             op.out.push(Outgoing::Op(ToNear::Playing(playing)));
         }
     }
+}
+
+/// Said of a song that did not open, with no more to say why.
+pub(crate) const NOT_OPENED: &str = "曲を開けませんでした";
+
+/// The mark of a song's folder: the other device knows the song by it again after Xirius
+/// started again here, and learns no path.
+fn place(dir: &Path) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut hasher = DefaultHasher::new();
+    dir.hash(&mut hasher);
+    hasher.finish()
 }
 
 fn refuse(op: &mut Operated, reason: &str) {

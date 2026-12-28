@@ -1,6 +1,7 @@
 //! This PC's side of an update asked of the host (ARC-066): 「相手の PC を更新」 asks, the card
 //! follows the host's steps, the host's question about a song not saved is asked here, and
-//! once the host is back in the new version this PC links again and opens the same song.
+//! once the host is back in the new version this PC links again and opens the same song. The
+//! song of a host that went down and started again opens again the same way.
 
 use std::time::{Duration, Instant};
 
@@ -9,7 +10,7 @@ use xirius_remote::proto::Answer;
 use xirius_remote::update::{Ask, Offer, Step, UpdateState};
 
 use super::{Asking, FarUpdate};
-use crate::remote::{DeviceId, Question, Remote, RemoteError};
+use crate::remote::{DeviceId, Opening, Question, Remote, RemoteError};
 use crate::studio::Studio;
 
 /// How long this PC waits for the host to come back from its update.
@@ -28,6 +29,16 @@ pub const NOT_TAKEN: &str = "更新できず、相手の PC は前のバージ�
 /// The host did not come back; its name comes before.
 pub const GONE: &str = " が戻ってきません";
 pub const GONE_WHY: &str = "Xirius が起動していないか、更新に時間がかかっています";
+
+/// A song to open again on a host that started again.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Wanted {
+    /// The one it had open as it closed for its update, by its name.
+    Named(String),
+    /// The one still shown here, which the host said it does not have open (it went down):
+    /// by where the host keeps it. `asked`, the host was asked to open it.
+    Shown { asked: bool },
+}
 
 /// An update asked of the host, followed.
 pub(crate) struct Following {
@@ -239,7 +250,7 @@ impl Studio {
                 Some(LinkState::Ready) => {
                     // Back in the new version: its song opens again.
                     if let Some(song) = f.song.take() {
-                        self.remote.reopen = Some((song, now));
+                        self.remote.reopen = Some((Wanted::Named(song), now));
                     }
                     return false;
                 }
@@ -288,10 +299,12 @@ impl Studio {
     }
 
     /// The song the host had open as it closed for its update opens again, once its list has
-    /// come.
+    /// come; so does the one shown here, on a host that went down.
     fn update_reopen(&mut self, now: Instant) -> bool {
-        let Some((name, since)) = self.remote.reopen.clone() else {
-            return false;
+        let (name, since) = match self.remote.reopen.clone() {
+            None => return false,
+            Some((Wanted::Shown { asked }, _)) => return self.reopen_shown(asked, now),
+            Some((Wanted::Named(name), since)) => (name, since),
         };
         let ready = self
             .remote
@@ -316,5 +329,72 @@ impl Studio {
             }
             _ => false,
         }
+    }
+
+    /// The song shown here opens again on the host, which has none open. One that cannot (gone
+    /// from the host's list, or it does not open there) is let go of: the host's songs are on
+    /// the start screen, and why is said.
+    fn reopen_shown(&mut self, asked: bool, now: Instant) -> bool {
+        let (Some(near), Some(shadow)) = (&self.remote.near, self.song.shadow()) else {
+            self.remote.reopen = None;
+            return false;
+        };
+        if !shadow.is_offline() {
+            // A song of the host's is here.
+            self.remote.reopen = None;
+            return false;
+        }
+        if asked {
+            let failed = near.opening == Some(Opening::Failed);
+            if failed {
+                self.not_reopened();
+            }
+            return failed;
+        }
+        // The list comes before the host says it has no song open.
+        let head = shadow.head();
+        let listed = head
+            .place
+            .and_then(|place| near.songs.iter().find(|s| s.place == place));
+        // A new song nobody edited is kept nowhere: another is the same.
+        let new = head.place.is_none()
+            && !head.unsaved
+            && shadow.waiting() == 0
+            && self.project().tracks.len() <= 1;
+        let (number, name) = match listed {
+            Some(song) => (Some(song.number), song.name.clone()),
+            None if new => (None, crate::remote::view::far_open::NEW_SONG.into()),
+            None => {
+                self.not_reopened();
+                return true;
+            }
+        };
+        self.remote.reopen = Some((Wanted::Shown { asked: true }, now));
+        if self.remote.reopen_song(number).is_ok() {
+            self.remote_asked_open(name);
+        }
+        true
+    }
+
+    /// The song shown here did not open again on the host: the start screen with the host's
+    /// songs, and what is known of why, and of the edits it never answered.
+    fn not_reopened(&mut self) {
+        self.remote.reopen = None;
+        let waiting = self.song.shadow().map_or(0, |s| s.waiting());
+        let Some(near) = self.remote.near.as_mut() else {
+            return;
+        };
+        let host = near.host;
+        // Said by the host if it tried.
+        let why = (near.opening == Some(Opening::Failed))
+            .then(|| self.error.take())
+            .flatten();
+        near.let_go(waiting);
+        self.let_song_go(host);
+        let mut said = why.unwrap_or_else(|| crate::remote::host::NOT_OPENED.into());
+        if waiting > 0 {
+            said = format!("{said}。{}", crate::remote::view::bar::unsent_text(waiting));
+        }
+        self.error = Some(said);
     }
 }

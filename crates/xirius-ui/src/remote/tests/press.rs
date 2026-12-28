@@ -455,7 +455,8 @@ impl Two {
 
 /// The host's own keeping goes on while it is operated from here: an edit made here goes in a
 /// draft there, then in its save points, and an edit that comes while the draft is being
-/// written waits for it. The host's Xirius gone down, the song opens again with all of it.
+/// written waits for it. The host's Xirius gone down, the song chosen from its list opens
+/// again with all of it.
 #[test]
 fn the_host_keeps_a_draft_of_what_is_edited_from_here() {
     let folder = tempfile::tempdir().unwrap();
@@ -511,6 +512,11 @@ fn the_host_keeps_a_draft_of_what_is_edited_from_here() {
     std::fs::write(draft.join("session.lock"), u32::MAX.to_string()).unwrap();
     let mut again = Studio::new(crate::song::Song::empty());
     again.start_keeping(crate::keep::Keep::at(root));
+    again.wait_for_open_for_test();
+    assert!(again.home_shown() && again.song.record_dir().is_none());
+    again.home_tick();
+    let g = again.geometry(1440.0, 860.0);
+    assert!(again.home_key(&g, "enter", Mods::NONE));
     again.wait_for_open_for_test();
     assert_eq!(again.song.record_dir(), Some(draft));
     assert_eq!(again.project().tracks.len(), tracks, "what was edited");
@@ -834,4 +840,149 @@ fn a_folder_is_said_by_its_name_never_by_its_path() {
         crate::remote::link::saved_text("スタジオの PC", None, "朝"),
         "スタジオの PC に「朝」として保存しました"
     );
+}
+
+impl Two {
+    /// The host's Xirius goes down and is started again there, `first` done on it before this
+    /// PC finds it.
+    fn host_starts_again(&mut self, folder: &Path, first: impl FnOnce(&mut Studio)) {
+        let mut gone = super::go_down(&mut self.host, folder.join("keep"));
+        if let Some(net) = &mut gone.remote.net {
+            net.kill();
+        }
+        drop(gone);
+        first(&mut self.host);
+        super::start_again(&mut self.host, &mut self.near, folder, "host");
+    }
+
+    /// The metronome turned on with the top bar's button here, and on there.
+    fn press_metronome(&mut self) {
+        use crate::{studio::Hit, topbar::BarButton};
+        let at = Hit::Bar(BarButton::Metronome);
+        let (x, y) = self.near.center_of(&self.g, at).unwrap();
+        self.near.screen_press(&self.g, x, y, 1, Mods::NONE, None);
+        self.until("the metronome", |h, _| h.transport.metronome);
+        // What the host says of it is here.
+        for _ in 0..50 {
+            self.frame();
+        }
+    }
+
+    /// The host's 「Small」, chosen on the start screen, with a track added here and not saved.
+    fn on_small_edited(folder: &Path) -> Two {
+        let mut t = Two::new(folder, host_with_a_small_song(folder));
+        t.choose_listed();
+        t.row("Small");
+        t.shown();
+        t.add_track();
+        t
+    }
+}
+
+/// The host's Xirius goes down while its song is edited from here, and is started again there:
+/// its start screen shows (PRJ-012), and the song that was edited opens again from here without
+/// a press, with every edit, the metronome as it was, and nothing said to be lost. A song saved
+/// before, a draft never saved, and a new song nobody edited are the same.
+#[test]
+fn the_song_edited_here_opens_again_on_a_host_that_went_down() {
+    for kind in ["saved", "draft", "new"] {
+        let folder = tempfile::tempdir().unwrap();
+        let mut t = if kind == "saved" {
+            Two::on_small_edited(folder.path())
+        } else {
+            let mut t = Two::new(folder.path(), host_with_a_small_song(folder.path()));
+            t.button(Button::New);
+            t.shown();
+            if kind == "draft" {
+                t.add_track();
+                t.until("a draft", |h, _| h.song.is_draft() && h.saving.is_none());
+            }
+            t
+        };
+        t.press_metronome();
+        let dir = t.host.song.record_dir();
+        assert_eq!(dir.is_none(), kind == "new");
+        let song = t.host.project().content_hash();
+        t.near.toast = None;
+        t.host_starts_again(folder.path(), |_| {});
+        t.until("the song again", |h, n| {
+            assert!(!n.home_shown(), "{kind}: the song stays shown here");
+            h.home.is_none() && came(n) && n.remote.opening().is_none() && h.transport.metronome
+        });
+        assert_eq!(t.host.song.record_dir(), dir, "{kind}: the same one");
+        assert_eq!(t.host.recovery.is_some(), kind != "new", "{kind}");
+        if kind != "new" {
+            assert_eq!(t.host.project().content_hash(), song, "{kind}: every edit");
+        }
+        t.shown();
+        assert_eq!(t.near.error, None, "{kind}");
+        assert_eq!(t.near.remote.link().unwrap().dropped, 0, "{kind}");
+        assert!(t.near.bar_view().metronome, "{kind}");
+        // The host's card about what it brought back stops nothing here.
+        t.add_track();
+        assert!(t.near.remote_card().is_none() && t.near.remote_view.far_open.is_none());
+        assert_eq!(t.near.error, None, "{kind}");
+    }
+}
+
+/// Somebody at the host opened another song there meanwhile: it is not taken from them, and is
+/// the one shown here.
+#[test]
+fn a_song_opened_at_the_host_after_it_went_down_stays_open_there() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut t = Two::on_small_edited(folder.path());
+    let other = folder.path().join("Songs").join("Other");
+    let mut o = Studio::new(crate::song::Song::empty());
+    assert!(o.run_command("track.add.audio", json!({"name": "Theirs"})));
+    o.song.save_as(&other).unwrap();
+    drop(o);
+    t.host_starts_again(folder.path(), |h| super::opens(h, &other));
+    t.until("their song", |_, n| track_named(n, "Theirs").is_some());
+    for _ in 0..50 {
+        t.frame();
+    }
+    t.shown();
+    assert_eq!(t.host.song.record_dir(), Some(other));
+    assert!(track_named(&t.near, "In it").is_none());
+}
+
+/// The song cannot be opened on the host again (its files broken, or it is gone from there):
+/// this PC goes to the start screen with the host chosen, says it did not open, and opens
+/// another from there at once.
+#[test]
+fn a_song_that_does_not_open_again_leaves_the_host_s_songs_on_the_start_screen() {
+    for gone in [false, true] {
+        let folder = tempfile::tempdir().unwrap();
+        let mut t = Two::on_small_edited(folder.path());
+        t.press_metronome();
+        let dir = t.host.song.record_dir().unwrap();
+        t.host_starts_again(folder.path(), |_| {
+            if gone {
+                return std::fs::remove_dir_all(&dir).unwrap();
+            }
+            for entry in std::fs::read_dir(&dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_file() {
+                    std::fs::write(&path, b"not a song").unwrap();
+                }
+            }
+        });
+        t.until("the start screen", |_, n| n.home_shown());
+        assert!(t.near.song.shadow().is_none());
+        let said = t.near.error.clone().expect("why");
+        assert!(said.starts_with("曲を開けま"), "{said}");
+        assert!(!said.contains(&*folder.path().to_string_lossy()), "{said}");
+        assert!(!t.host.remote.operated() && t.host.home_shown());
+        for _ in 0..50 {
+            t.frame();
+            assert!(t.near.home_shown() && t.near.remote_card().is_none());
+        }
+        assert!(dead(&t.near).is_none(), "still linked");
+        t.button(Button::New);
+        t.shown();
+        t.add_track();
+        t.until("the metronome said as it is there", |h, n| {
+            h.transport.metronome == n.bar_view().metronome
+        });
+    }
 }

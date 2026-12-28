@@ -3,9 +3,8 @@
 //! asking for a frame there used to panic inside the window procedure, where a panic cannot
 //! unwind: the process ended before anything after the window (the installer of an update
 //! among it) could run. Only messages to the window itself are sent; nothing takes the focus.
-//! The window starts on the start screen (UI-350). A close that comes while the start still
-//! looks for a song to reopen asks first, by design, and the window stays: the close is sent
-//! again until the process ends, with no fixed wait for the start.
+//! The window starts on the start screen (UI-350). The close is sent again until the process
+//! ends, with no fixed wait for the start.
 #![cfg(windows)]
 mod support;
 

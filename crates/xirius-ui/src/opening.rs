@@ -38,7 +38,6 @@ pub(crate) enum Request {
     File(FileRequest, PathBuf),
     New,
     Sample,
-    Startup(PathBuf),
     Core(OpenRequest),
 }
 
@@ -66,7 +65,6 @@ pub(crate) struct Opening {
     last_spoken: Instant,
     pub announcement: String,
     sample: bool,
-    startup: bool,
     /// The empty song is for the start screen (「閉じる」): no sound is started for it.
     pub(crate) to_home: bool,
     /// The person has answered 「変更を保存しますか」 for this open (PRJ-033).
@@ -199,15 +197,6 @@ pub fn count(n: u64) -> String {
 fn empty() -> xirius_core::model::Project {
     xirius_core::model::Project::new(crate::song::EMPTY_NAME)
 }
-/// What the start opens (UI-350): only the song a crash interrupted (PRJ-012). Without one
-/// the start screen stays; the quiet `Interrupted` says nothing.
-fn startup(root: &Path) -> xirius_core::CmdResult<OpenRequest> {
-    let keep = crate::keep::Keep::at(root.to_path_buf());
-    match keep.crashed() {
-        Some(r) => Ok(OpenRequest::Song(r.dir)),
-        None => Err(std::io::Error::from(std::io::ErrorKind::Interrupted).into()),
-    }
-}
 impl Studio {
     #[cfg(test)]
     pub(crate) fn wait_for_open_for_test(&mut self) {
@@ -278,7 +267,6 @@ impl Studio {
             self.warn("録音・保存・書き出しの途中は曲を開けません".into(), None);
             return false;
         }
-        let is_startup = matches!(&request, Request::Startup(_));
         let replace = !matches!(&request, Request::Core(OpenRequest::CopyVersion { .. }));
         let (request, sample) = match request {
             Request::File(FileRequest::OpenVersion(id), destination) => {
@@ -298,13 +286,6 @@ impl Studio {
             }
             Request::New => (OpenRequest::Build(empty), false),
             Request::Sample => (OpenRequest::Build(crate::song::Song::sample_project), true),
-            Request::Startup(path) => (
-                OpenRequest::Resolve {
-                    path,
-                    resolve: startup,
-                },
-                false,
-            ),
             Request::Core(request) => (request, false),
         };
         let closing = if replace { self.closing() } else { Ok(None) };
@@ -370,7 +351,6 @@ impl Studio {
             last_spoken: now,
             announcement: TITLE.into(),
             sample,
-            startup: is_startup,
             to_home: false,
             asked: false,
             closing,
@@ -596,11 +576,10 @@ impl Studio {
                 return true;
             }
             // PRJ-033: the person says whether an unsaved song is saved before another takes
-            // its place; a script's open (MCP, AI) and the start's own open never ask.
+            // its place; a script's open (MCP, AI) never asks.
             let may_ask = open.replace
                 && !open.asked
                 && !open.discard_states
-                && !open.startup
                 && open.mcp.is_none()
                 && open.command.is_none();
             if may_ask && let Some(new_song) = self.save_ask() {
@@ -675,15 +654,11 @@ impl Studio {
                     let result = outcome.result;
                     self.song.finish_session_save(outcome.session, false);
                     if result.is_ok() && open.replace {
-                        let sample = open.sample
-                            || (open.startup
-                                && self.song.dir().is_none()
-                                && self.project().name == crate::song::SAMPLE_NAME);
                         let draft = self
                             .song
                             .record_dir()
                             .is_some_and(|dir| self.keep.is_draft_dir(&dir));
-                        self.song.opened(sample, draft);
+                        self.song.opened(open.sample, draft);
                         self.skip_preparation_once |= open.to_home;
                         self.open_adopted(std::mem::replace(&mut open.closing, Ok(None)));
                         if let Some(skipped) = outcome.skipped {
