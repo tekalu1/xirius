@@ -5,6 +5,8 @@
 
 use std::time::Instant;
 
+use xirius_design::{FontSize, Weight};
+
 use super::Opening;
 use crate::draw::Pen;
 use crate::studio::{Geometry, Studio};
@@ -62,7 +64,18 @@ impl Studio {
         }
         let pc = self.remote_link().map(|(_, pc)| pc).unwrap_or_default();
         let opening = self.remote_src().opening()?;
-        Some((far.name.clone(), detail(opening, &pc)))
+        let detail = match self.remote_src().waits() {
+            // The PC's name is cut, never what is done there.
+            Some((other, closing)) => {
+                let w = crate::opening_view::CARD_TEXT_W;
+                let rest = crate::elsewhere::waits_text(closing);
+                crate::draw::around("", &other, rest, w, |t| {
+                    crate::fonts::measure(t, FontSize::Body, Weight::Regular)
+                })
+            }
+            None => detail(opening, &pc),
+        };
+        Some((far.name.clone(), detail))
     }
 
     /// Once a frame: the host said it opens a song, or it is open. An open song takes the

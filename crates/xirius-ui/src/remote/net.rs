@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
+use xirius_remote::close::{CloseState, Handed};
 use xirius_remote::{
     Device, Inbound, LatestSender, LinkError, LinkHandle, Options, PairError, Peer, Resume,
     Session, Settings, Store,
@@ -54,6 +55,30 @@ pub(crate) struct Net {
 /// The end of a change saved on the link's threads: `Err` when it was not saved, with what
 /// it was.
 pub(crate) type Saved = Result<(), (List, LinkError)>;
+
+/// Another PC being asked to close a song. Dropped, it is given up, unless that PC has begun
+/// to close it.
+pub(crate) struct Asking {
+    state: tokio::sync::watch::Receiver<CloseState>,
+    pub(crate) end: mpsc::Receiver<Ended>,
+    _waits: tokio::sync::oneshot::Sender<()>,
+}
+
+impl Asking {
+    /// Whether that PC took the ask and is closing the song.
+    pub(crate) fn closing(&self) -> bool {
+        !matches!(*self.state.borrow(), CloseState::Connecting)
+    }
+}
+
+/// How asking another PC to close a song ended.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Ended {
+    /// The song stays open there: why.
+    Refused(String),
+    /// It is opened from what is in its folder, what that PC handed over among it.
+    Done,
+}
 
 /// What this device keeps on its disk of the PCs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -163,6 +188,54 @@ impl Net {
         let device = self.device.as_ref()?;
         let _guard = self.rt.enter();
         Some(device.guest().update(host, ask))
+    }
+
+    /// Asks `host` to close the song it has open as `opening`, which is opened here instead
+    /// (PRJ-036). What it hands over goes to `keep` on the link's threads, whether the screen
+    /// still waits or not: that PC has closed the song by then.
+    pub(crate) fn close_song(
+        &self,
+        host: xirius_remote::PublicKey,
+        opening: &str,
+        keep: impl FnOnce(Handed) + Send + 'static,
+    ) -> Option<Asking> {
+        let device = self.device.as_ref()?;
+        let _guard = self.rt.enter();
+        let handle = device.guest().close_song(host, opening);
+        let mut state = handle.watch();
+        let shown = handle.watch();
+        let (done, end) = mpsc::channel();
+        let (waits, mut gone) = tokio::sync::oneshot::channel::<()>();
+        self.rt.spawn(async move {
+            loop {
+                let now = state.borrow_and_update().clone();
+                if now.is_last() {
+                    break;
+                }
+                // Given up here before that PC took the ask: it is not asked.
+                let connecting = matches!(now, CloseState::Connecting);
+                tokio::select! {
+                    changed = state.changed() => if changed.is_err() {
+                        break;
+                    },
+                    _ = &mut gone, if connecting => return,
+                }
+            }
+            let ended = match handle.state() {
+                CloseState::Refused { why } => Ended::Refused(why),
+                CloseState::Handed(handed) => {
+                    let _ = tokio::task::spawn_blocking(move || keep(handed)).await;
+                    Ended::Done
+                }
+                _ => Ended::Done,
+            };
+            let _ = done.send(ended);
+        });
+        Some(Asking {
+            state: shown,
+            end,
+            _waits: waits,
+        })
     }
 
     /// Leaves the note this Xirius reads as it starts again after an update another device

@@ -236,9 +236,15 @@ pub(crate) fn settle_rows(browser: &Browser) {
 fn shown(dir: &Path, song_top: bool) -> Vec<Entry> {
     list(dir)
         .iter()
-        .filter(|e| !(song_top && e.dir && SONG_OWN.contains(&e.name.as_str())))
+        .filter(|e| !(song_top && e.dir && song_own(&e.name)))
         .cloned()
         .collect()
+}
+
+/// Whether a folder in the song's is its own work, those of the PCs that opened it among them
+/// (PRJ-036).
+fn song_own(name: &str) -> bool {
+    SONG_OWN.contains(&name) || xirius_core::session::holder::PcId::of_folder(name).is_some()
 }
 
 /// The files under `dir` whose name has `q` in it (`q` in lower case).

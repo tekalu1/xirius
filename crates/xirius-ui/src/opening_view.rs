@@ -10,6 +10,8 @@ pub fn card(g: &Geometry) -> Rect {
     let w = 360.0_f32.min((g.size.0 - 24.0).max(0.0));
     Rect::new((g.size.0 - w) / 2.0, (g.size.1 - 160.0) / 2.0, w, 160.0)
 }
+/// The room for a line of the card, as wide as it is made.
+pub(crate) const CARD_TEXT_W: f32 = 360.0 - 32.0;
 pub fn cancel_rect(g: &Geometry) -> Rect {
     crate::wait::cancel::rect(card(g))
 }
@@ -175,7 +177,16 @@ pub fn paint(pen: &mut Pen, s: &Studio, g: &Geometry) -> bool {
         return true;
     }
     let full = open.status.current.to_string_lossy();
-    let fitted = paint_face(pen, s, g, open.title(), &open.detail(), &full);
+    let detail = match open.ahead.line() {
+        // The PC's name is cut, never what is done there.
+        Some((pc, rest)) if !open.cancelled => {
+            crate::draw::around("", pc, rest, card(g).w - 32.0, |t| {
+                pen.measure(t, FontSize::Body, Weight::Regular)
+            })
+        }
+        _ => open.detail(),
+    };
+    let fitted = paint_face(pen, s, g, open.title(), &detail, &full);
     let nr = name_rect(g);
     if (open.full_name || open.name_focus) && fitted != full {
         let lines = wrap(&full, nr.w, |t| {

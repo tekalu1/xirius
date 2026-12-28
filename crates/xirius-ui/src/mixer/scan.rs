@@ -286,8 +286,12 @@ mod menu_io_tests {
             Ok(())
         }));
         assert!(s.request_open_file(crate::studio::FileRequest::Open, &song));
-        s.poll_opening();
-        entered.recv_timeout(Duration::from_secs(20)).unwrap();
+        let end = Instant::now() + Duration::from_secs(20);
+        while entered.try_recv().is_err() {
+            assert!(Instant::now() < end);
+            s.poll_opening();
+            std::thread::yield_now();
+        }
         assert!(s.opening.is_some());
 
         // The independent scan timer can fire while the open worker owns the session.

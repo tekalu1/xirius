@@ -79,11 +79,16 @@ pub trait Source {
     fn new_song(&mut self) -> Result<(), RemoteError>;
     /// How far opening a song of the host has come.
     fn opening(&self) -> Option<Opening>;
+    /// The PC the host waits for to close that song: its name, and whether it is closing it
+    /// (PRJ-036).
+    fn waits(&self) -> Option<(String, bool)>;
     /// The whole songs of a host that came here so far: one more, and the song asked for shows.
     fn songs_came(&self) -> u64;
     /// What the host asks before it replaces its song.
     fn question(&self) -> Option<Question>;
     fn answer(&mut self, choice: crate::unsaved::Choice);
+    /// Answers the question about a song open on another PC (PRJ-036).
+    fn take_over(&mut self, go: bool);
     /// The update asked of the host, while it is followed: the host, (this PC's version, the
     /// host's), and where it is (ARC-066).
     fn far_update(&self) -> Option<(DeviceId, (String, String), FarUpdate)>;
@@ -165,6 +170,9 @@ impl Source for Remote {
     fn opening(&self) -> Option<Opening> {
         Remote::opening(self)
     }
+    fn waits(&self) -> Option<(String, bool)> {
+        self.near.as_ref()?.waits.clone()
+    }
     fn songs_came(&self) -> u64 {
         Remote::songs_came(self)
     }
@@ -173,6 +181,9 @@ impl Source for Remote {
     }
     fn answer(&mut self, choice: crate::unsaved::Choice) {
         Remote::answer(self, choice)
+    }
+    fn take_over(&mut self, go: bool) {
+        Remote::take_over(self, go)
     }
     fn far_update(&self) -> Option<(DeviceId, (String, String), FarUpdate)> {
         Remote::far_update(self)

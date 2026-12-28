@@ -1070,7 +1070,7 @@ impl Transport {
     pub fn record(
         &mut self,
         p: &Project,
-        dir: Option<PathBuf>,
+        song: Option<(PathBuf, Option<xirius_core::session::holder::PcId>)>,
         plan: xirius_session::punch::Plan,
         playhead: Tick,
         midi: bool,
@@ -1082,6 +1082,7 @@ impl Transport {
         if !crate::audition::halt_ready() || !crate::audition::release_output_ready() {
             return Err(PREVIEW_CLOSING.into());
         }
+        let (dir, pc) = song.map_or((None, None), |(dir, pc)| (Some(dir), pc));
         let mode = self.mode;
         let prefs = self.io_prefs.clone();
         let midimap = self.midimap.clone();
@@ -1108,6 +1109,7 @@ impl Transport {
                 prefs.number("audio.record-offset"),
                 prefs.number("midi.input-offset"),
             ],
+            pc,
             ..RecordOptions::default()
         };
         let device = mode == OutputMode::Device;
@@ -1889,7 +1891,8 @@ impl Studio {
             .lock()
             .map_or(0, |s| s.prefs.number("audio.count-in").max(0.0) as u32);
         let from = (!self.transport.playing).then(|| plan.at.unwrap_or(at));
-        match self.transport.record(&p, dir, plan, at, midi, count_in) {
+        let song = dir.map(|dir| (dir, self.song.files_of()));
+        match self.transport.record(&p, song, plan, at, midi, count_in) {
             Ok(warnings) => {
                 // The playhead goes to where the song plays from (the pre-roll or the range).
                 if let Some(from) = from {

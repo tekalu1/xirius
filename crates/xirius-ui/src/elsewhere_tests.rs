@@ -1,0 +1,385 @@
+//! A song open on two PCs (PRJ-036), as their windows show it: two of them on this machine, with
+//! one folder that both see at once.
+
+use std::path::PathBuf;
+
+use serde_json::json;
+use xirius_core::Session;
+use xirius_core::session::holder::{Opened, Pc, PcId, set_device};
+use xirius_core::store::{Store, VersionKind};
+
+use super::*;
+use crate::keep::Keep;
+use crate::opening::Request;
+use crate::remote::tests::{loopback_with, until_net};
+use crate::song::Song;
+use crate::studio::FileRequest;
+use crate::unsaved::{After, CANCEL, said};
+
+const STUDIO: &str = "スタジオの PC";
+const LAPTOP: &str = "ノート PC";
+
+fn on(mut s: Studio, n: u32, name: &str, root: &Path) -> Studio {
+    let id = PcId::parse(&format!("{n:06x}{n:06x}")).unwrap();
+    let pc = Arc::new(Pc::new(id, name));
+    let session = s.song.session_mut();
+    *session = std::mem::replace(session, Session::new("")).on_pc(pc);
+    s.keep = Keep::at(root.join(format!("keep-{n}")));
+    s.keep.sync(&s.song.project());
+    s
+}
+
+fn add(s: &mut Studio, name: &str) {
+    assert!(s.run_command("track.add.audio", json!({ "name": name })));
+}
+
+fn tracks_of(p: &xirius_core::Project) -> Vec<String> {
+    let names = p.tracks.values().map(|t| t.name.clone());
+    names.filter(|n| n != "Master").collect()
+}
+
+fn tracks(s: &Studio) -> Vec<String> {
+    tracks_of(&s.project())
+}
+
+/// The studio's PC has the song open, saved with one track and with another one since; the
+/// laptop's window is on the start screen.
+fn two(tag: &str) -> (crate::shot::TestFolder, Studio, Studio, PathBuf) {
+    let tmp = crate::shot::TestFolder::new(&format!("xirius-ui-elsewhere-{tag}-"));
+    let dir = tmp.path().join("夜の散歩");
+    let mut studio = on(Studio::new(Song::empty()), 1, STUDIO, tmp.path());
+    let laptop = on(Studio::new(Song::empty()), 2, LAPTOP, tmp.path());
+    has(&mut studio, &dir);
+    (tmp, studio, laptop, dir)
+}
+
+fn has(s: &mut Studio, dir: &Path) {
+    let session = s.song.session_mut();
+    session.amend(|p| p.name = "夜の散歩".into()).unwrap();
+    add(s, "保存した");
+    s.finish_file_request_sync(FileRequest::SaveAs, dir);
+    assert_eq!(s.song.dir().as_deref(), Some(dir));
+    add(s, "まだの");
+    s.song.flush_writes();
+}
+
+fn until(s: &mut Studio, what: &str, mut done: impl FnMut(&mut Studio) -> bool) {
+    let end = Instant::now() + Duration::from_secs(60);
+    while !done(s) {
+        assert!(Instant::now() < end, "{what}: not in a minute");
+        s.idle();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn ask(s: &mut Studio, dir: &Path) {
+    assert!(s.request_open(Request::File(FileRequest::Open, dir.to_path_buf())));
+    assert!(
+        s.opening.is_some(),
+        "the folder is not read on the window's thread"
+    );
+    until(s, "the question", |s| s.unsaved.is_some());
+    assert!(s.elsewhere_question().is_some());
+}
+
+fn opened(s: &mut Studio) {
+    until(s, "opened", |s| s.opening.is_none());
+}
+
+fn words(s: &Studio) -> (String, Vec<&'static str>) {
+    let said = said(s, &s.geometry(1600.0, 1000.0)).unwrap();
+    (said.title, said.buttons.iter().map(|b| b.0).collect())
+}
+
+fn warned(s: &Studio) -> &str {
+    let toast = s.toast.as_ref().expect("something is said");
+    assert!(toast.alert && toast.stays());
+    &toast.text
+}
+
+fn mark_of(s: &Studio, dir: &Path) -> Mark {
+    let marks = xirius_core::session::holder::Marks::read(dir).unwrap();
+    marks.of(s.song.session().pc().id).unwrap().clone()
+}
+
+/// The drafts in the song's list of versions.
+fn drafts(dir: &Path) -> Vec<Vec<String>> {
+    let store = Store::new(dir);
+    let all = store.list_versions().unwrap();
+    all.iter()
+        .filter(|v| v.kind == VersionKind::Auto)
+        .map(|v| tracks_of(&store.read_listed_version(v).unwrap()))
+        .collect()
+}
+
+fn let_go(s: &mut Studio) {
+    until(s, "let go", |s| s.home.is_some() && s.opening.is_none());
+}
+
+#[test]
+fn a_song_open_elsewhere_is_asked_about_before_the_one_open_here_is_touched() {
+    let (tmp, studio, mut laptop, dir) = two("asked");
+    let own = tmp.path().join("own");
+    add(&mut laptop, "a");
+    laptop.finish_file_request_sync(FileRequest::SaveAs, &own);
+    add(&mut laptop, "b");
+    let before = laptop.project();
+
+    ask(&mut laptop, &dir);
+    let (title, buttons) = words(&laptop);
+    assert_eq!(
+        title,
+        format!(
+            "「夜の散歩」は{STUDIO} で開いたままです。{STUDIO} で曲を閉じ、編集の続きから開きます"
+        )
+    );
+    assert_eq!(buttons, [CANCEL, CLOSE_AND_OPEN]);
+    assert_eq!(laptop.unsaved.as_ref().unwrap().focus, 1);
+    // The keys go round the two, and Esc is 「やめる」.
+    assert!(laptop.unsaved_key("tab"));
+    assert_eq!(laptop.unsaved.as_ref().unwrap().focus, 0);
+    assert!(laptop.unsaved_key("tab"));
+    assert!(laptop.unsaved_key("escape"));
+    assert!(laptop.unsaved.is_none() && laptop.opening.is_none());
+    assert_eq!(laptop.project(), before);
+    assert_eq!(laptop.song.dir(), Some(own.clone()));
+    assert!(laptop.song.session().unsaved(), "nothing was saved");
+    assert_eq!(mark_of(&studio, &dir).state, Opened::Open);
+    assert!(studio.song.session().taken().is_none());
+
+    // 「閉じてから開く」: the song open here is asked about next, and nothing is taken till then.
+    ask(&mut laptop, &dir);
+    assert!(laptop.unsaved_key("enter"));
+    until(&mut laptop, "the song here", |s| {
+        s.save_question().is_some()
+    });
+    assert!(matches!(
+        laptop.save_question().unwrap().after,
+        After::Open(_)
+    ));
+    assert!(laptop.unsaved_key("escape"));
+    assert!(laptop.opening.is_none());
+    assert_eq!(laptop.project(), before);
+    let marks = xirius_core::session::holder::Marks::read(&dir).unwrap();
+    assert_eq!(marks.read.len(), 1, "the laptop has not taken it");
+}
+
+#[test]
+fn a_pc_that_is_not_reached_is_taken_over_from_and_closes_the_song_when_it_sees_it() {
+    let (_tmp, mut studio, mut laptop, dir) = two("taken");
+    ask(&mut laptop, &dir);
+    laptop.answer_unsaved(true);
+    opened(&mut laptop);
+    assert_eq!(laptop.song.dir(), Some(dir.clone()));
+    assert_eq!(tracks(&laptop), ["保存した", "まだの"]);
+    assert!(laptop.song.session().unsaved());
+    assert!(laptop.song.recovery().is_none(), "no card of a crash");
+    let said = warned(&laptop);
+    assert!(
+        said.ends_with(" の下書きから開きました。最新とは限りません"),
+        "{said}"
+    );
+
+    // Meanwhile it was edited there.
+    add(&mut studio, "知らないうち");
+    let_go(&mut studio);
+    assert!(studio.song.dir().is_none());
+    assert!(tracks(&studio).is_empty());
+    assert_eq!(
+        warned(&studio),
+        format!("「夜の散歩」は{LAPTOP} で開いたため、閉じました")
+    );
+    assert!(drafts(&dir).contains(&vec![
+        "保存した".into(),
+        "まだの".into(),
+        "知らないうち".into()
+    ]));
+    // It can take it back.
+    add(&mut laptop, "ノートで");
+    laptop.song.flush_writes();
+    ask(&mut studio, &dir);
+    assert!(words(&studio).0.contains(LAPTOP));
+    studio.answer_unsaved(true);
+    opened(&mut studio);
+    assert_eq!(tracks(&studio), ["保存した", "まだの", "ノートで"]);
+    let_go(&mut laptop);
+}
+
+#[test]
+fn a_song_taken_while_it_records_or_is_exported_is_closed_once_that_ends() {
+    let (_tmp, mut studio, mut laptop, dir) = two("busy");
+    studio.transport.recording = true;
+    ask(&mut laptop, &dir);
+    laptop.answer_unsaved(true);
+    opened(&mut laptop);
+    until(&mut studio, "seen", |s| s.song.session().taken().is_some());
+    let wait = |s: &mut Studio| {
+        for _ in 0..20 {
+            s.idle();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(s.saving.is_none() && s.opening.is_none() && s.song.dir().is_some());
+    };
+    wait(&mut studio);
+    studio.transport.recording = false;
+    studio.export.jobs.push(json!({ "state": "running" }));
+    wait(&mut studio);
+    studio.export.jobs.clear();
+    let_go(&mut studio);
+}
+
+#[test]
+fn a_song_whose_draft_cannot_be_written_stays_open_and_the_window_does_not_drop_it() {
+    let (_tmp, mut studio, mut laptop, dir) = two("unwritten");
+    ask(&mut laptop, &dir);
+    laptop.answer_unsaved(true);
+    opened(&mut laptop);
+    add(&mut studio, "知らないうち");
+    let versions = dir.clone();
+    let fails = xirius_core::io_test::observe(Arc::new(move |op, path| {
+        if op == "write" && path.starts_with(&versions) {
+            return Err(std::io::ErrorKind::PermissionDenied.into());
+        }
+        Ok(())
+    }));
+    until(&mut studio, "tried", |s| s.handing.failed.is_some());
+    assert_eq!(studio.song.dir(), Some(dir.clone()));
+    assert_eq!(tracks(&studio), ["保存した", "まだの", "知らないうち"]);
+    assert!(studio.home.is_none());
+    // Closing the window asks rather than lose it.
+    assert!(!studio.request_close());
+    until(&mut studio, "asked", |s| {
+        s.request_close();
+        s.unsaved.is_some()
+    });
+    studio.answer_unsaved(false);
+    drop(fails);
+    studio.handing.failed = None;
+    let_go(&mut studio);
+    assert!(drafts(&dir).iter().any(|d| d.len() == 3));
+}
+
+#[test]
+fn a_command_opens_no_question() {
+    let (_tmp, studio, mut laptop, dir) = two("command");
+    assert!(laptop.request_open(Request::Core(OpenRequest::Song(dir.clone()))));
+    opened(&mut laptop);
+    assert!(laptop.unsaved.is_none());
+    assert!(laptop.song.dir().is_none());
+    assert_eq!(mark_of(&studio, &dir).state, Opened::Open);
+}
+
+// ---- the PCs linked -----------------------------------------------------------
+
+/// [`two`], where the laptop may operate the studio's PC and reaches it.
+fn linked(tag: &str) -> (crate::shot::TestFolder, Studio, Studio, PathBuf) {
+    let tmp = crate::shot::TestFolder::new(&format!("xirius-ui-elsewhere-{tag}-"));
+    let dir = tmp.path().join("夜の散歩");
+    let (host, near, _) = loopback_with(tmp.path(), Studio::new(Song::empty()));
+    let mut studio = on(host, 1, STUDIO, tmp.path());
+    let near = on(near, 2, LAPTOP, tmp.path());
+    let mut laptop = near;
+    laptop.remote_choose(None);
+    until_net(&mut studio, &mut laptop, |h, n| {
+        h.remote.host.is_none() && n.remote.near.is_none()
+    });
+    // Both are this process: the mark is the studio's.
+    let id = studio.remote.device().unwrap().id();
+    set_device(Some(device_mark(&id)));
+    has(&mut studio, &dir);
+    assert_eq!(mark_of(&studio, &dir).device, Some(device_mark(&id)));
+    (tmp, studio, laptop, dir)
+}
+
+fn both(
+    studio: &mut Studio,
+    laptop: &mut Studio,
+    what: &str,
+    mut done: impl FnMut(&mut Studio, &mut Studio) -> bool,
+) {
+    let end = Instant::now() + Duration::from_secs(60);
+    while !done(studio, laptop) {
+        assert!(Instant::now() < end, "{what}: not in a minute");
+        for s in [&mut *studio, &mut *laptop] {
+            s.remote_step(Instant::now(), false);
+            s.idle();
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn a_pc_that_is_reached_hands_the_song_over_and_closes_it() {
+    let (_tmp, mut studio, mut laptop, dir) = linked("handed");
+    ask(&mut laptop, &dir);
+    assert_eq!(laptop.unsaved.as_ref().unwrap().focus, 1);
+    laptop.answer_unsaved(true);
+    let mut waited = false;
+    both(&mut studio, &mut laptop, "opened", |_, l| {
+        let line = l.opening.as_ref().map(crate::opening::Opening::detail);
+        waited |= line.is_some_and(|t| t.starts_with(STUDIO));
+        l.opening.is_none()
+    });
+    assert!(waited, "the card says which PC is waited for");
+    assert_eq!(tracks(&laptop), ["保存した", "まだの"]);
+    assert!(laptop.song.session().unsaved());
+    assert!(laptop.song.session().arrival().unwrap().whole);
+    assert!(laptop.toast.is_none(), "all of it came: nothing to tell");
+    let received = dir.join("pc-000002000002/received.json");
+    assert!(!received.exists());
+    let_go(&mut studio);
+    // As the PC it is registered as.
+    assert_eq!(
+        warned(&studio),
+        "「夜の散歩」はnear で開いたため、閉じました"
+    );
+    assert_eq!(mark_of(&studio, &dir).state, Opened::Handed);
+}
+
+#[test]
+fn a_pc_that_records_says_so_and_only_the_way_back_is_offered() {
+    let (_tmp, mut studio, mut laptop, dir) = linked("refused");
+    studio.transport.recording = true;
+    ask(&mut laptop, &dir);
+    laptop.answer_unsaved(true);
+    both(&mut studio, &mut laptop, "refused", |_, l| {
+        l.elsewhere_question().is_some()
+    });
+    let (title, buttons) = words(&laptop);
+    assert_eq!(
+        title,
+        format!("「夜の散歩」は{STUDIO} で開いたままです。{RECORDING}")
+    );
+    assert_eq!(buttons, [CANCEL]);
+    assert_eq!(laptop.unsaved.as_ref().unwrap().focus, 0);
+    assert!(laptop.unsaved_key("tab"));
+    assert_eq!(laptop.unsaved.as_ref().unwrap().focus, 0);
+    assert!(laptop.unsaved_key("enter"));
+    assert!(laptop.unsaved.is_none() && laptop.opening.is_none());
+    assert_eq!(tracks(&studio), ["保存した", "まだの"]);
+    assert_eq!(mark_of(&studio, &dir).state, Opened::Open);
+}
+
+#[test]
+fn an_open_called_off_after_the_song_was_handed_over_goes_on_from_it_the_next_time() {
+    let (_tmp, mut studio, mut laptop, dir) = linked("called-off");
+    ask(&mut laptop, &dir);
+    laptop.answer_unsaved(true);
+    both(&mut studio, &mut laptop, "taken up", |_, l| {
+        let waits = l.opening.as_ref().and_then(|o| o.ahead.waits());
+        waits.is_some_and(|(_, closing)| closing)
+    });
+    laptop.cancel_opening();
+    let received = dir.join("pc-000002000002/received.json");
+    both(&mut studio, &mut laptop, "closed there", |s, l| {
+        l.opening.is_none() && s.home.is_some() && s.opening.is_none() && received.exists()
+    });
+    assert!(laptop.song.dir().is_none());
+
+    assert!(laptop.request_open(Request::File(FileRequest::Open, dir.clone())));
+    opened(&mut laptop);
+    assert!(laptop.unsaved.is_none(), "it is not asked again");
+    assert_eq!(tracks(&laptop), ["保存した", "まだの"]);
+    assert!(laptop.song.session().unsaved());
+    assert!(!received.exists());
+}

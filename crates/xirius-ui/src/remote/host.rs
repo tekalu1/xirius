@@ -29,7 +29,8 @@ use xirius_core::{CmdError, ErrorCode};
 use xirius_engine::tap::HeardTap;
 use xirius_remote::more::Ask as More;
 use xirius_remote::proto::{
-    self, Bulk, Head, Heard, Play, Playing, Ran, SaveState, Seq, SongEntry, Stage, ToHost, ToNear,
+    self, Bulk, Elsewhere, Head, Heard, Play, Playing, Ran, SaveState, Seq, SongEntry, Stage,
+    ToHost, ToNear,
 };
 use xirius_session::output::OutputMode;
 use xirius_session::recent::RecentSong;
@@ -99,6 +100,8 @@ pub(crate) struct Operated {
     opening: bool,
     /// The question 「変更を保存しますか」 was sent.
     asked: bool,
+    /// The PC that has the song being opened, as last told while it closes it (PRJ-036).
+    waits: Option<(String, bool)>,
     /// The fingerprint the other device sent, and this side's being worked out.
     check: Option<(String, mpsc::Receiver<String>)>,
     /// The long texts the other device has.
@@ -120,6 +123,8 @@ pub(crate) struct Operated {
     output: Option<OutputMode>,
     /// Said when the song being opened for the other device is in.
     opened: Option<Rc<Cell<bool>>>,
+    /// It is opened for the other device, not used as it was open here.
+    fresh: bool,
     /// The other device used a song when it asked for this one: one that does not open
     /// leaves it using that.
     was_using: bool,
@@ -207,6 +212,7 @@ impl Studio {
             recent: None,
             opening: false,
             asked: false,
+            waits: None,
             check: None,
             has: BTreeSet::new(),
             texts: VecDeque::new(),
@@ -217,6 +223,7 @@ impl Studio {
             quiet_until: None,
             output: None,
             opened: None,
+            fresh: false,
             was_using: false,
             tap: Arc::default(),
             sound_out: None,
@@ -609,6 +616,15 @@ impl Studio {
                     }
                 }
             }
+            ToHost::TakeOver { go } => {
+                if op.asked && self.elsewhere_question().is_some() {
+                    op.asked = false;
+                    self.answer_unsaved(go);
+                    if !go {
+                        self.open_failed(op);
+                    }
+                }
+            }
             ToHost::Peaks { clip } => self.served_ask(op, More::Peaks { clips: vec![clip] }),
             ToHost::More(ask) => self.served_ask(op, ask),
             ToHost::Check { seen, hash } => {
@@ -831,9 +847,11 @@ impl Studio {
         op.was_using = op.using();
         self.begin_use(op);
         op.opening = true;
+        op.waits = None;
         op.out.push(Outgoing::Op(ToNear::Opening {
             stage: Stage::Opening,
         }));
+        op.fresh = request.is_some();
         let opened = Rc::new(Cell::new(request.is_none()));
         op.opened = Some(opened.clone());
         if request.is_none() {
@@ -863,6 +881,29 @@ impl Studio {
             }
             return;
         }
+        if let Some(ask) = self.elsewhere_question() {
+            if !op.asked {
+                op.asked = true;
+                op.out.push(Outgoing::Op(ToNear::Elsewhere(Elsewhere::Open {
+                    name: ask.name.clone(),
+                    pc: ask.pc.clone(),
+                    here: self.remote.operator_is(ask.device()),
+                    why: ask.refused.clone(),
+                })));
+            }
+            return;
+        }
+        let waits = self.opening.as_ref().and_then(|o| o.ahead.waits());
+        if waits.is_some() && waits != op.waits {
+            op.waits.clone_from(&waits);
+            if let Some((pc, closing)) = waits {
+                op.out
+                    .push(Outgoing::Op(ToNear::Elsewhere(Elsewhere::Waits {
+                        pc,
+                        closing,
+                    })));
+            }
+        }
         if self.busy() {
             return;
         }
@@ -878,6 +919,15 @@ impl Studio {
             return;
         }
         let extras = self.send_whole(op, true);
+        if op.fresh
+            && let Some((at_ms, saved)) = self.opened_older()
+        {
+            op.out
+                .push(Outgoing::Op(ToNear::Elsewhere(Elsewhere::Opened {
+                    at_ms,
+                    saved,
+                })));
+        }
         op.out.push(Outgoing::Op(ToNear::Opening {
             stage: if extras > 0 {
                 Stage::Extras { bytes: extras }

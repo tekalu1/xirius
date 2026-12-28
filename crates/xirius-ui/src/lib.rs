@@ -245,6 +245,7 @@ mod search_field_tests;
 #[cfg(test)]
 mod text_field_tests;
 // Windows-only: these scenarios send Win32 messages to native plugin editor windows.
+mod elsewhere;
 pub mod folder_row_shots;
 mod left_out;
 pub mod left_out_shots;

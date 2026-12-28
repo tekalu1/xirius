@@ -24,6 +24,7 @@ impl Studio {
             | self.poll_recent_close()
             | self.poll_view()
             | self.poll_update();
+        let handed = self.poll_elsewhere();
         let opened = self.poll_opening();
         if self.opening.is_some() {
             return Idle {
@@ -95,7 +96,7 @@ impl Studio {
             | self.poll_dawproject()
             | self.poll_tidy();
         Idle {
-            changed: changed | saved | opened | prefs,
+            changed: changed | saved | opened | handed | prefs,
             went_down: self.take_went_down(),
         }
     }
