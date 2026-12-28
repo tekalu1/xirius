@@ -32,6 +32,7 @@ mod deactivate;
 mod draw_shape;
 mod duplicate_settings;
 mod edit3;
+mod elsewhere;
 mod field_turn;
 mod folder_bus;
 mod folder_pack;
