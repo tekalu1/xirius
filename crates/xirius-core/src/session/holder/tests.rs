@@ -222,3 +222,129 @@ fn an_id_is_made_once_and_kept() {
     let new = kept_id(&dir).unwrap();
     assert_eq!(kept_id(&dir), Some(new));
 }
+
+/// Fails `op` on the files `which` says while it answers true.
+fn failing(
+    op: &'static str,
+    dir: &Path,
+    which: impl Fn(&str) -> bool + Send + Sync + 'static,
+) -> Observation {
+    let dir = dir.to_path_buf();
+    observe(Arc::new(move |kind, path| {
+        let Ok(rel) = path.strip_prefix(&dir) else {
+            return Ok(());
+        };
+        if kind == op && which(&rel.to_string_lossy().replace('\\', "/")) {
+            return Err(std::io::ErrorKind::PermissionDenied.into());
+        }
+        Ok(())
+    }))
+}
+
+fn open(dir: &Path, who: u8, agreed: Option<&str>) -> CmdResult<Session> {
+    Session::open_as(dir, Arc::new(Registry::standard()), pc(who), agreed)
+}
+
+#[test]
+fn a_song_is_not_opened_while_the_pcs_that_have_it_cannot_be_listed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("song");
+    let s = song(&dir);
+    let opening = s.opening().unwrap().to_string();
+    s.simulate_crash();
+    let before = std::fs::read(dir.join("history/index.json")).unwrap();
+    // Refused all along: taken for a song nobody has, it would be recovered here.
+    let fault = failing("read_dir", &dir, |f| f.is_empty());
+    let e = open(&dir, 2, Some(&opening)).err().expect("not opened");
+    assert_eq!(e.code, crate::ErrorCode::Io, "{}", e.message);
+    assert!(!dir.join(pc(2).id.folder()).exists());
+    assert_eq!(
+        std::fs::read(dir.join("history/index.json")).unwrap(),
+        before
+    );
+    drop(fault);
+    // Refused for a moment.
+    let times = std::sync::atomic::AtomicUsize::new(0);
+    let _fault = failing("read_dir", &dir, move |f| {
+        f.is_empty() && times.fetch_add(1, Ordering::SeqCst) < 3
+    });
+    let a = open(&dir, 2, Some(&opening)).unwrap();
+    assert!(a.arrival().is_some() && a.recovery().is_none());
+}
+
+#[test]
+fn a_list_of_the_pcs_that_is_slow_to_come_is_waited_for() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("song");
+    let _s = song(&dir);
+    let stuck = Stuck::on("read_dir", &dir, |f| f.is_empty());
+    std::thread::scope(|scope| {
+        let read = scope.spawn(|| Marks::read(&dir).unwrap());
+        std::thread::sleep(READ_LIMIT + Duration::from_millis(300));
+        assert!(!read.is_finished());
+        drop(stuck);
+        assert_eq!(read.join().unwrap().holder().unwrap().pc, pc(1).id);
+    });
+}
+
+#[test]
+fn the_mark_waits_for_the_song_to_be_in_the_history_here() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("song");
+    let mut b = song(&dir);
+    let opening = b.opening().unwrap().to_string();
+    let left = b.leave(crate::session::Leaving::Asked).unwrap();
+    crate::session::keep_received(&dir, pc(2).id, &opening, left.at_ms, &left.song).unwrap();
+    let folder = dir.join(pc(2).id.folder());
+    let history = format!("{}/history", pc(2).id.folder());
+
+    // It cannot be written at all: the song is still where the other PC left it.
+    let at = history.clone();
+    let fault = failing("write", &dir, move |f| f.starts_with(&at));
+    let mut a = open(&dir, 2, None).unwrap();
+    assert!(named(a.project(), "not saved"));
+    assert!(!a.take_write_errors().is_empty(), "it is told");
+    a.step_aside().unwrap();
+    std::thread::sleep(LOOK_EVERY + Duration::from_millis(300));
+    assert!(!folder.join(MARK).exists());
+    drop(a);
+    assert!(!folder.join(MARK).exists());
+    assert!(folder.join("received.json").exists());
+
+    // Then it can: the next save, or the timer, makes the song this PC's.
+    let mut a = open(&dir, 2, None).unwrap();
+    assert!(named(a.project(), "not saved"));
+    assert!(a.save().is_err());
+    drop(fault);
+    a.save().unwrap();
+    assert!(folder.join(MARK).exists() && !folder.join("received.json").exists());
+    drop(a);
+    let a = open(&dir, 2, None).unwrap();
+    assert!(named(a.project(), "not saved") && !a.unsaved());
+    drop(a);
+
+    // Refused for a moment only: nobody is told.
+    let mut b = open(&dir, 1, None).unwrap();
+    add(&mut b, "again");
+    let opening = b.opening().unwrap().to_string();
+    b.simulate_crash();
+    let times = std::sync::atomic::AtomicUsize::new(0);
+    let _fault = failing("write", &dir, move |f| {
+        f.starts_with(&history) && times.fetch_add(1, Ordering::SeqCst) < 2
+    });
+    let a = open(&dir, 2, Some(&opening)).unwrap();
+    assert!(named(a.project(), "again"));
+    assert!(a.take_write_errors().is_empty());
+    assert_eq!(own_mark(&dir, pc(2).id).unwrap().state, Opened::Open);
+}
+
+#[test]
+fn the_watch_ends_with_the_session_that_had_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = song(&tmp.path().join("song")).store().unwrap().clone();
+    let held = Held::take(&store, &pc(1), &Marks::default(), true);
+    let thread = Arc::downgrade(&held.0);
+    assert!(thread.strong_count() > 1);
+    drop(held);
+    until(|| thread.strong_count() == 0);
+}

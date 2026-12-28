@@ -47,7 +47,13 @@ impl Host for Mutex<Session> {
         // Another PC may have taken the song since the last command: then it is let go here,
         // between two commands, and this one is told so (PRJ-036).
         s.step_aside_for(Some(command), false)?;
-        let reloaded = catch_up(&mut s)?;
+        // A song taken that stays for a recording or an export: what the other PC saved is not
+        // this one's to go on from.
+        let reloaded = if s.taken().is_none() {
+            catch_up(&mut s)?
+        } else {
+            None
+        };
         let mut r = run_and_persist(&mut s, command, raw, opts)?;
         if let Some(event) = reloaded {
             r.events.insert(0, event);

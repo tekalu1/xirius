@@ -62,11 +62,19 @@ pub(super) enum Job {
         state: Arc<Project>,
         manifest: Manifest,
     },
-    /// A state alone: the first of a history started afresh on open.
+    /// A state alone.
     State {
         store: Store,
         n: u64,
         state: Arc<Project>,
+    },
+    /// The first state of a history started afresh on open, and that it is the one saved: the
+    /// step kept so far is one of the history before.
+    Base {
+        store: Store,
+        n: u64,
+        state: Arc<Project>,
+        manifest: Manifest,
     },
     /// The blobs no kept state points to go (after a save).
     Prune { store: Store, first: u64, last: u64 },
@@ -123,6 +131,20 @@ fn run(job: Job) -> CmdResult<()> {
             store.prune_auto(AUTO_KEEP)?;
         }
         Job::State { store, n, state } => store.write_state(n, &state)?,
+        Job::Base {
+            store,
+            n,
+            state,
+            manifest,
+        } => {
+            store.write_state(n, &state)?;
+            // The manifest is every PC's: only the one whose step is in it writes it.
+            if store.is_first() {
+                store.count_version(&manifest)?;
+            } else {
+                store.write_saved_step(manifest.saved_step)?;
+            }
+        }
         Job::Prune { store, first, last } => {
             // Only clearing up: the next save tries again.
             let _ = store.prune_blobs(first, last);

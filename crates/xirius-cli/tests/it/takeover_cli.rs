@@ -150,3 +150,42 @@ fn a_song_taken_while_a_batch_runs_is_let_go_between_two_lines_with_a_draft() {
     });
     assert!(kept, "what the batch did is a draft");
 }
+
+/// The transport and the recorder are not the song's own commands: they are refused all the same
+/// once the song is let go, or what is recorded would have no song to go to.
+#[test]
+fn nothing_is_played_or_recorded_once_the_song_is_let_go() {
+    let song = Song::new();
+    let mut child = song
+        .cmd(&["--json", "play", "--no-device", "--unpaced"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut to = child.stdin.take().unwrap();
+    let mut from = BufReader::new(child.stdout.take().unwrap());
+    writeln!(to, "track.add.audio --name first").unwrap();
+    let mut line = String::new();
+    from.read_line(&mut line).unwrap();
+    assert!(!line.is_empty(), "the first line was not answered");
+    let marks = Marks::read(&song.dir()).unwrap();
+    let theirs = marks
+        .elsewhere(other().id)
+        .expect("the program has it")
+        .clone();
+    let _mine = song.take(Some(&theirs.opening));
+
+    let lines = ["transport.play", "record.start", "record.stop", "play"];
+    for line in lines {
+        writeln!(to, "{line}").unwrap();
+    }
+    drop(to);
+    let mut told = String::new();
+    from.read_to_string(&mut told).unwrap();
+    let out = child.wait_with_output().unwrap();
+    told.push_str(&String::from_utf8_lossy(&out.stderr));
+    assert!(!out.status.success());
+    let refused = told.matches("行目で停止しました").count();
+    assert_eq!(refused, lines.len(), "{told}");
+}

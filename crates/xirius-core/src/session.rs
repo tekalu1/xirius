@@ -11,6 +11,7 @@ use opening::io as fs;
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -69,7 +70,7 @@ mod lane;
 mod onward;
 pub mod opening;
 mod taking;
-use holder::{Held, Marks, Opened, Pc};
+use holder::{Held, Marks, Pc};
 use lane::Lane;
 pub use lane::{MAX_LANES, lock_files, locks_tried, others_open, others_open_among};
 pub use onward::{Arrival, Source, keep_received, received_songs};
@@ -524,6 +525,10 @@ pub struct Session {
     /// The history was started afresh on open, from the saved song, and its first state is
     /// not on the disk yet: `history/<first>.json` may be another history's (PRJ-021).
     base_unwritten: bool,
+    /// Renames of files to undo once the song that came from another PC is this one's (PRJ-036).
+    undo_renames: Vec<renames::Renames>,
+    /// When a song that is not this PC's yet was last tried to be made so.
+    claim_tried: Option<Instant>,
     /// The files the states this session got to name, for the cleanup of a song closed
     /// meanwhile (REC-026).
     uses: crate::in_use::Uses,
@@ -534,12 +539,21 @@ impl Drop for Session {
         let _retiring = opening::Retiring::enter();
         // The lock goes only once the history is on the disk.
         self.writer.flush();
+        // Another PC, or another process of this one, may have taken the song since it was last
+        // looked for: then this one's history is not where the next opening goes on.
+        let held = self.store.as_ref().and_then(Store::held);
+        if self.lane.is_some()
+            && held.is_some_and(|h| h.look(holder::LOOK_LIMIT).is_some())
+            && self.leave(Leaving::Taken).is_ok()
+        {
+            return;
+        }
         if let (Some(lane), Some(s)) = (self.lane.take(), &self.store) {
             // Another process's lane that holds no step has nothing to keep.
             if lane.id.k != 0 && !s.has_index() {
                 let _ = s.remove_lane(lane.id.k);
             }
-            let_go(s, lane, Opened::Closed, None);
+            let_go(s, lane, None, false);
         }
     }
 }
@@ -629,6 +643,8 @@ impl Session {
             prune_due: false,
             autos_sent: Vec::new(),
             base_unwritten: false,
+            undo_renames: Vec::new(),
+            claim_tried: None,
             uses: crate::in_use::Uses::default(),
         };
         s.note_uses();
@@ -802,7 +818,9 @@ impl Session {
         if let Some(n) = Project::rack_notice(&repairs) {
             notices.push(n);
         }
-        let saved_step = if k == 0 && id.place == Place::Song {
+        let saved_step = if base_unwritten {
+            hist.first
+        } else if k == 0 && id.place == Place::Song {
             manifest.saved_step
         } else {
             store
@@ -857,6 +875,8 @@ impl Session {
             prune_due,
             autos_sent: Vec::new(),
             base_unwritten,
+            undo_renames: Vec::new(),
+            claim_tried: None,
             uses: crate::in_use::Uses::default(),
         };
         s.note_uses();
@@ -1901,6 +1921,11 @@ impl Session {
             remove.extend(dropped);
             // State `n` is written over when the step replaces the ones ahead.
             self.prune_due |= before.is_some() || !remove.is_empty();
+            if let Some(base) = base
+                && let Err(e) = self.submit_base(&store, base)
+            {
+                warnings.push(writer::message(&e));
+            }
             let job = Job::Step {
                 store,
                 before,
@@ -1923,7 +1948,9 @@ impl Session {
             return;
         };
         self.prune_due |= !remove.is_empty();
-        if let Err(e) = self.persist_base() {
+        if let Some(base) = self.unwritten_base()
+            && let Err(e) = self.submit_base(&store, base)
+        {
             self.writer.keep_error(e);
         }
         let job = Job::Index {
@@ -1952,6 +1979,22 @@ impl Session {
             state,
         })?;
         self.queue_manifest()
+    }
+
+    /// Writes the first state of a history started afresh.
+    fn submit_base(&self, store: &Store, (n, state): (u64, Arc<Project>)) -> CmdResult<()> {
+        let store = store.clone();
+        self.writer.submit(if self.arriving() {
+            // The manifest goes in once the song is this PC's.
+            Job::State { store, n, state }
+        } else {
+            Job::Base {
+                store,
+                n,
+                state,
+                manifest: self.manifest(),
+            }
+        })
     }
 
     fn persist_cursor(&mut self) {
@@ -2212,10 +2255,10 @@ impl Session {
         self.arrival = None;
         let _ = fs::write(lane::marker(dir, new_id), std::process::id().to_string());
         if let (Some(o), Some(l)) = (&old, old_lane) {
-            let_go(o, l, Opened::Closed, None);
+            let_go(o, l, None, false);
         }
         self.write_manifest()?;
-        let held = Held::take(&new, &self.pc(), &Marks::default());
+        let held = Held::take(&new, &self.pc(), &Marks::default(), true);
         if let Some(store) = &mut self.store {
             store.set_held(Some(held));
         }
@@ -2264,7 +2307,7 @@ impl Session {
         self.apply_ara_cache()?;
         let changed = self.unsaved() || self.is_dirty();
         self.writer.flush();
-        self.rewrite_history(&store)?;
+        self.settle_history(&store)?;
         store.write_project(&self.current)?;
         self.set_disk_hash(store.project_hash()?);
         store.write_view(&self.state.view)?;
@@ -2290,10 +2333,7 @@ impl Session {
     /// still has (a step undone and edited again has a file of the old state under the same
     /// number), then the index. Without them the song would open at the last step the disk had,
     /// without the edits made since, though they were saved.
-    fn rewrite_history(&mut self, store: &Store) -> CmdResult<()> {
-        if !self.writer.take_behind() {
-            return Ok(());
-        }
+    fn write_history(&self, store: &Store) -> CmdResult<()> {
         let written = (|| {
             for (i, state) in self.hist.states.iter().enumerate() {
                 let abs = self.hist.first + i as u64;
@@ -2332,7 +2372,7 @@ impl Session {
         let expected = self.expected_on_disk()?;
         let done = store.overwrite_project(&self.current, &expected)?;
         // After the check: a song changed on the disk keeps its history as it was.
-        self.rewrite_history(&store)?;
+        self.settle_history(&store)?;
         self.set_disk_hash(Some(done.after.clone()));
         store.write_view(&self.state.view)?;
         self.saved_step = self.hist.cursor;

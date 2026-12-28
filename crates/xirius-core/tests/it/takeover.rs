@@ -79,6 +79,35 @@ fn open(dir: &Path, who: u32, agreed: Option<&str>) -> xirius_core::CmdResult<Se
     Session::open_as(dir, Arc::new(Registry::standard()), pc(who), agreed)
 }
 
+/// Lets the song go, which another PC has taken. On a busy PC a look may take longer than it is
+/// waited for.
+fn go(s: &mut Session) {
+    let until = Instant::now() + Duration::from_secs(60);
+    while !s.has_left() {
+        assert!(Instant::now() < until, "it was not let go");
+        s.step_aside().unwrap();
+    }
+}
+
+/// Two PCs look, and one of them finds that the other has the song.
+fn one_goes(a: &mut Session, b: &mut Session) {
+    let until = Instant::now() + Duration::from_secs(60);
+    while !a.has_left() && !b.has_left() {
+        assert!(Instant::now() < until, "neither let it go");
+        a.step_aside().unwrap();
+        b.step_aside().unwrap();
+    }
+}
+
+/// Waits till the session sees that another PC has taken its song.
+fn see(s: &Session) {
+    let until = Instant::now() + Duration::from_secs(60);
+    while s.taken().is_none() {
+        assert!(Instant::now() < until, "the mark was not seen");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 fn names_of(p: &Project) -> Vec<String> {
     p.tracks
         .values()
@@ -174,7 +203,7 @@ fn a_pc_that_does_not_answer_is_taken_over_from_as_far_as_its_history_came() {
         add(&mut b, "later");
         c.sync();
         let before = project_json(&c.b);
-        b.step_aside().unwrap();
+        go(&mut b);
         c.sync();
         assert_eq!(mark(&c.b, B).unwrap().state, Opened::Closed);
         let e = b
@@ -203,6 +232,7 @@ fn a_song_taken_writes_none_of_the_files_the_pcs_share() {
             .map(|f| std::fs::read(c.b.join(f)).unwrap());
 
         add(&mut b, "by B");
+        see(&b);
         let e = b.save().unwrap_err();
         assert!(e.message.contains("PC-10"), "{}", e.message);
         assert!(
@@ -403,7 +433,7 @@ fn the_song_goes_back_and_forth() {
             c.sync();
             let mut next = open(&at, to, Some(&opening)).unwrap();
             c.sync();
-            b.step_aside().unwrap();
+            go(&mut b);
             assert!(b.taken().is_none() && b.dir().is_none(), "let go");
             c.sync();
             assert_eq!(mark(&at, from).unwrap().state, Opened::Closed);
@@ -439,7 +469,7 @@ fn a_third_pc_that_was_asleep_lets_the_song_go_too() {
         assert_eq!(names(&a), ["saved", "not saved", "by C"]);
         c.sync();
         for s in [&mut b, &mut third] {
-            s.step_aside().unwrap();
+            go(s);
             assert!(s.dir().is_none());
         }
         assert!(a.taken().is_none());
@@ -471,8 +501,7 @@ fn of_two_pcs_that_opened_it_unseen_one_lets_it_go_and_its_edits_stay() {
     add(&mut a, "by A");
     add(&mut b, "by B");
     cloud.sync();
-    a.step_aside().unwrap();
-    b.step_aside().unwrap();
+    one_goes(&mut a, &mut b);
     cloud.sync();
     assert!(cloud.conflicts.is_empty(), "{:?}", cloud.conflicts);
     let (stays, lost) = match (a.dir().is_some(), b.dir().is_some()) {
@@ -501,8 +530,7 @@ fn two_pcs_that_first_open_a_song_unseen_keep_the_edits_of_the_one_that_lets_it_
     add(&mut a, "by A");
     add(&mut b, "by B");
     cloud.sync();
-    a.step_aside().unwrap();
-    b.step_aside().unwrap();
+    one_goes(&mut a, &mut b);
     cloud.sync();
     let (stays, dir, who, lost) = if a.dir().is_some() {
         (&a, &b_dir, B, "by B")
@@ -583,7 +611,7 @@ fn every_process_of_the_pc_lets_the_song_go_and_the_last_to_close_says_so() {
         let a = open(&c.a, A, Some(&opening)).unwrap();
         c.sync();
         for s in [&mut mcp, &mut screen] {
-            s.step_aside().unwrap();
+            go(s);
             assert!(
                 s.run_value("track.list", json!({}), &RunOptions::ai("mcp"))
                     .is_err()
@@ -591,8 +619,10 @@ fn every_process_of_the_pc_lets_the_song_go_and_the_last_to_close_says_so() {
         }
         c.sync();
         assert_eq!(mark(&c.b, B).unwrap().state, Opened::Closed);
+        // A keeps the AI's too: it could not know that B would.
         let mut kept = drafts(&a);
         kept.sort();
+        kept.dedup();
         assert_eq!(kept, [["saved", "by the AI"], ["saved", "by the screen"]]);
         drop(a);
         c.sync();
@@ -629,7 +659,7 @@ fn a_session_hands_over_for_the_others_of_its_pc() {
         add(&mut mcp, "by the AI");
         screen.leave(Leaving::Asked).unwrap();
         assert_eq!(mark(&c.b, B).unwrap().state, Opened::Handed);
-        mcp.step_aside().unwrap();
+        go(&mut mcp);
         assert!(
             mcp.run_value("track.list", json!({}), &RunOptions::ai("mcp"))
                 .is_err()
@@ -853,4 +883,274 @@ fn pc_ids_are_checked() {
         assert!(!ok(bad), "{bad}");
     }
     assert_eq!(Pc::new(pc(A).id, "x").id.folder(), "pc-00000a00000a");
+}
+
+#[test]
+fn a_process_left_behind_brings_no_old_state_back() {
+    for told in [true, false] {
+        each(|c| {
+            let mut mcp = c.opened_by_b();
+            add(&mut mcp, "by the AI");
+            c.sync();
+            let opening = mcp.opening().unwrap().to_string();
+            let mut a = open(&c.a, A, Some(&opening)).unwrap();
+            add(&mut a, "by A");
+            a.save().unwrap();
+            drop(a);
+            c.sync();
+            // Another process of B takes the song up again while the first still sits on it.
+            add(&mut mcp, "late");
+            let mut cli = open(&c.b, B, None).unwrap();
+            assert_ne!(cli.opening(), mcp.opening());
+            add(&mut cli, "newest");
+            cli.save().unwrap();
+            drop(cli);
+            assert_eq!(mark(&c.b, B).unwrap().state, Opened::Open, "one is left");
+            if told {
+                go(&mut mcp);
+                assert!(mcp.has_left());
+            }
+            drop(mcp);
+            assert_eq!(mark(&c.b, B).unwrap().state, Opened::Closed);
+            c.sync();
+            for (dir, who) in [(c.b.clone(), B), (c.a.clone(), A)] {
+                let s = open(&dir, who, None).unwrap();
+                assert_eq!(names(&s), ["saved", "by the AI", "by A", "newest"]);
+                assert!(!s.unsaved() && !s.is_dirty());
+                let late = ["saved", "by the AI", "late"].map(String::from).to_vec();
+                assert!(drafts(&s).contains(&late), "{:?}", drafts(&s));
+                drop(s);
+                c.sync();
+            }
+        });
+    }
+}
+
+#[test]
+fn the_song_goes_on_from_any_process_of_the_other_pc_and_the_rest_are_drafts() {
+    for screen_too in [false, true] {
+        each(|c| {
+            let mut screen = c.opened_by_b();
+            let mut mcp = open(&c.b, B, None).unwrap();
+            add(&mut mcp, "by the AI");
+            if screen_too {
+                add(&mut screen, "by the screen");
+            }
+            let opening = screen.opening().unwrap().to_string();
+            screen.simulate_crash();
+            mcp.simulate_crash();
+            c.sync();
+            let a = open(&c.a, A, Some(&opening)).unwrap();
+            assert_eq!(a.arrival().unwrap().source, Source::History);
+            if screen_too {
+                assert_eq!(names(&a), ["saved", "by the screen"]);
+                assert_eq!(drafts(&a), [["saved", "by the AI"]]);
+            } else {
+                assert_eq!(names(&a), ["saved", "by the AI"]);
+            }
+        });
+    }
+}
+
+#[test]
+fn edits_from_before_there_were_marks_are_kept_when_another_pc_marked_the_song_first() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("song");
+    let mut b = Session::new("Night Walk").on_pc(pc(B));
+    add(&mut b, "saved");
+    b.save_as(&dir).unwrap();
+    add(&mut b, "not saved");
+    drop(b);
+    std::fs::remove_dir_all(dir.join(pc(B).id.folder())).unwrap();
+    let theirs = dir.join(pc(A).id.folder());
+    std::fs::create_dir_all(&theirs).unwrap();
+    std::fs::write(
+        theirs.join("open.json"),
+        json!({
+            "format": 1, "pc": pc(A).id, "name": "PC-10", "files": "own", "turn": 1,
+            "opening": "ff", "state": "closed",
+        })
+        .to_string(),
+    )
+    .unwrap();
+    for _ in 0..2 {
+        let b = open(&dir, B, None).unwrap();
+        assert_eq!(names(&b), ["saved"]);
+        assert_eq!(drafts(&b), [["saved", "not saved"]], "once");
+    }
+}
+
+#[test]
+fn a_pc_moves_to_its_own_place_with_the_last_of_its_processes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (a_dir, b_dir) = (tmp.path().join("a"), tmp.path().join("b"));
+    let mut cloud = Cloud::new(vec![b_dir.clone(), a_dir.clone()]);
+    let mut s = Session::new("Night Walk").on_pc(pc(B));
+    add(&mut s, "saved");
+    s.save_as(&b_dir).unwrap();
+    drop(s);
+    std::fs::remove_dir_all(b_dir.join(pc(B).id.folder())).unwrap();
+    cloud.sync();
+    let mut a = [(); 2].map(|_| open(&a_dir, A, None).unwrap());
+    let mut b = [(); 2].map(|_| open(&b_dir, B, None).unwrap());
+    cloud.sync();
+    for (a, b) in a.iter_mut().zip(&mut b) {
+        one_goes(a, b);
+    }
+    let (dir, who) = if a[0].has_left() {
+        (&a_dir, A)
+    } else {
+        (&b_dir, B)
+    };
+    assert_eq!(a[0].has_left(), a[1].has_left());
+    assert_ne!(a[0].has_left(), b[0].has_left());
+    use xirius_core::session::holder::Files;
+    let m = mark(dir, who).unwrap();
+    assert_eq!((m.files, m.state), (Files::Own, Opened::Closed));
+
+    // While one is still at the top, the mark says so.
+    let (stays, dir, who) = if a[0].has_left() {
+        (&mut b, &b_dir, B)
+    } else {
+        (&mut a, &a_dir, A)
+    };
+    let mut theirs = mark(dir, who).unwrap();
+    theirs.pc = pc(C).id;
+    theirs.turn += 1;
+    let path = dir.join(pc(C).id.folder()).join("open.json");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, serde_json::to_vec(&theirs).unwrap()).unwrap();
+    for files in [Files::Song, Files::Own] {
+        let s = stays.iter_mut().find(|s| !s.has_left()).unwrap();
+        go(s);
+        assert!(s.has_left());
+        assert_eq!(mark(dir, who).unwrap().files, files);
+    }
+}
+
+/// Gives a file of the song in `dir` another name, as `file.rename` does.
+fn rename(s: &mut Session, dir: &Path, disk: (&str, &str), file: (&str, &str)) {
+    std::fs::rename(dir.join(disk.0), dir.join(disk.1)).unwrap();
+    s.run_value(
+        "clip.relink",
+        json!({
+            "files": [{ "from": file.0, "to": file.1 }],
+            "disk": [{ "from": disk.0, "to": disk.1 }],
+        }),
+        &RunOptions::human(),
+    )
+    .unwrap();
+}
+
+/// A song whose saved file names `Loops/1.wav`, renamed since to `Beats/2.wav`.
+fn renamed(c: &mut Case) -> Session {
+    let mut b = c.opened_by_b();
+    std::fs::create_dir(c.b.join("Loops")).unwrap();
+    std::fs::write(c.b.join("Loops/1.wav"), b"sound").unwrap();
+    b.run_value(
+        "clip.import.place",
+        json!({ "file": "Loops/1.wav", "length": 480 }),
+        &RunOptions::human(),
+    )
+    .unwrap();
+    b.save().unwrap();
+    rename(
+        &mut b,
+        &c.b,
+        ("Loops", "Beats"),
+        ("Loops/1.wav", "Beats/1.wav"),
+    );
+    rename(
+        &mut b,
+        &c.b,
+        ("Beats/1.wav", "Beats/2.wav"),
+        ("Beats/1.wav", "Beats/2.wav"),
+    );
+    c.sync();
+    // The service leaves the folder it emptied.
+    let _ = std::fs::remove_dir(c.a.join("Loops"));
+    b
+}
+
+fn sound(dir: &Path) -> Vec<String> {
+    files(dir)
+        .into_keys()
+        .filter(|f| f.extension().is_some_and(|e| e == "wav"))
+        .map(|f| f.to_string_lossy().replace('\\', "/"))
+        .collect()
+}
+
+#[test]
+fn a_file_renamed_on_the_other_pc_goes_back_with_the_undo_to_what_was_saved() {
+    each(|c| {
+        let b = renamed(c);
+        let opening = b.opening().unwrap().to_string();
+        let mut a = open(&c.a, A, Some(&opening)).unwrap();
+        assert_eq!(sound(&c.a), ["Beats/2.wav"]);
+        a.undo(1).unwrap();
+        assert_eq!(sound(&c.a), ["Loops/1.wav"]);
+        a.redo(1).unwrap();
+        assert_eq!(sound(&c.a), ["Beats/2.wav"]);
+        // A disk that cannot follow does not keep the history from moving.
+        std::fs::remove_file(c.a.join("Beats/2.wav")).unwrap();
+        a.undo(1).unwrap();
+    });
+}
+
+#[test]
+fn a_file_renamed_and_not_saved_has_its_name_back_when_the_song_starts_from_what_was_saved() {
+    each(|c| {
+        drop(renamed(c));
+        c.sync();
+        let a = open(&c.a, A, None).unwrap();
+        assert!(!a.unsaved());
+        assert_eq!(sound(&c.a), ["Loops/1.wav"]);
+        drop(a);
+        c.sync();
+        // B's own history still ends at the other name.
+        let b = open(&c.b, B, None).unwrap();
+        assert!(!b.unsaved());
+        assert_eq!(sound(&c.b), ["Loops/1.wav"]);
+    });
+    each(|c| {
+        let mut b = renamed(c);
+        b.save().unwrap();
+        drop(b);
+        c.sync();
+        let a = open(&c.a, A, None).unwrap();
+        assert!(!a.unsaved());
+        assert_eq!(sound(&c.a), ["Beats/2.wav"], "it was saved so");
+    });
+}
+
+#[test]
+fn the_work_copy_of_an_ai_is_kept_as_a_draft_too() {
+    each(|c| {
+        let mut b = c.opened_by_b();
+        add(&mut b, "not saved");
+        b.run_value(
+            "ai.request.begin",
+            json!({ "title": "drums", "draft": true }),
+            &RunOptions::ai("mcp"),
+        )
+        .unwrap();
+        b.run_value(
+            "track.add.audio",
+            json!({ "name": "on the work copy" }),
+            &RunOptions::ai("mcp"),
+        )
+        .unwrap();
+        assert_eq!(names(&b), ["saved", "not saved"]);
+        b.leave(Leaving::Asked).unwrap();
+        c.sync();
+        let a = open(&c.a, A, None).unwrap();
+        assert_eq!(names(&a), ["saved", "not saved"]);
+        assert_eq!(
+            drafts(&a),
+            [
+                vec!["saved", "not saved", "on the work copy"],
+                vec!["saved", "not saved"]
+            ]
+        );
+    });
 }

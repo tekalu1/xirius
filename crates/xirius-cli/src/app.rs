@@ -270,14 +270,22 @@ pub fn no_song() -> CmdError {
 /// once another PC has taken it (PRJ-036).
 pub fn run_and_persist(
     s: &mut Session,
-    host: Option<&mut SessionHost>,
+    mut host: Option<&mut SessionHost>,
     name: &str,
     raw: &Map<String, Value>,
     opts: &RunOptions,
 ) -> Result<RunResult, CmdError> {
     // What was done in the plugins' windows is taken into the song before it goes.
     if name != "plugin.collect" {
-        s.step_aside_for(Some(name), host.as_ref().is_some_and(|h| h.is_recording()))?;
+        let recording = host.as_ref().is_some_and(|h| h.is_recording());
+        if let Err(e) = s.step_aside_for(Some(name), recording) {
+            if s.has_left()
+                && let Some(host) = &mut host
+            {
+                host.stop();
+            }
+            return Err(e);
+        }
     }
     let before = s.state.selection.clone();
     let r = commands::run(s, host, name, raw, opts)?;

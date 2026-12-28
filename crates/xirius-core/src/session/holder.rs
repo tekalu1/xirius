@@ -15,6 +15,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
@@ -33,12 +34,13 @@ pub const LOOK_EVERY: Duration = Duration::from_secs(2);
 /// How long a write to the song's shared files waits for a look at the marks. Past it, what
 /// was read last decides.
 pub const LOOK_LIMIT: Duration = Duration::from_secs(1);
-/// How long opening a song waits for the marks.
-const READ_LIMIT: Duration = Duration::from_secs(5);
-/// How long a mark that is there and cannot be read is tried as a song is opened.
+/// How long opening a song waits for the marks, once it knows which there are.
+const READ_LIMIT: Duration = Duration::from_millis(if cfg!(test) { 1500 } else { 5000 });
+/// How long a mark that is there and cannot be read, or a list of the PCs that cannot be made,
+/// is tried as a song is opened.
 const AGAIN_FOR: Duration = Duration::from_secs(1);
 /// How long after a mark that could not be written is tried again.
-const REWRITE_EVERY: Duration = Duration::from_secs(10);
+pub(super) const REWRITE_EVERY: Duration = Duration::from_secs(10);
 
 // ---- the PC ---------------------------------------------------------------
 
@@ -369,12 +371,24 @@ pub fn shared(dir: &Path) -> bool {
 
 /// The PCs with a folder in the song's, whether or not their mark has come.
 pub(crate) fn pcs(dir: &Path) -> std::io::Result<Vec<PcId>> {
-    let mut out: Vec<PcId> = fs::read_dir(dir)?
-        .flatten()
-        .filter_map(|e| PcId::of_folder(e.file_name().to_str()?))
-        .collect();
+    let mut out = Vec::new();
+    for entry in fs::read_dir(dir)? {
+        out.extend(entry?.file_name().to_str().and_then(PcId::of_folder));
+    }
     out.sort_unstable();
     Ok(out)
+}
+
+/// [`pcs`] for a song about to be opened, tried for a while.
+fn pcs_well(dir: &Path) -> std::io::Result<Vec<PcId>> {
+    let until = Instant::now() + AGAIN_FOR;
+    loop {
+        match pcs(dir) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(_) if Instant::now() < until => std::thread::sleep(Duration::from_millis(50)),
+            done => return done,
+        }
+    }
 }
 
 /// The marks in a song's folder, as they were read.
@@ -387,13 +401,22 @@ pub struct Marks {
 
 impl Marks {
     /// Reads them, each apart from the others: one that does not come keeps none waiting.
-    /// Ends with an error only when the opening that asked is cancelled.
+    ///
+    /// Which PCs there are is waited for till the opening that asked is cancelled, and an error
+    /// when it cannot be told: without it the song would be opened as if no other PC ever had
+    /// it, and written to where the first PC writes.
     pub fn read(dir: &Path) -> CmdResult<Marks> {
-        let until = Instant::now() + READ_LIMIT;
         let at = dir.to_path_buf();
-        let Some(Ok(pcs)) = Apart::start(move || pcs(&at)).wait(until)? else {
-            return Ok(Marks::default());
-        };
+        let pcs = Apart::start(move || pcs_well(&at))
+            .done()?
+            .unwrap_or_else(|| pcs_well(dir))
+            .map_err(|e| {
+                CmdError::io(format!(
+                    "{} を開いている PC を確かめられませんでした: {e}",
+                    dir.display()
+                ))
+            })?;
+        let until = Instant::now() + READ_LIMIT;
         let reads: Vec<_> = pcs
             .iter()
             .map(|&pc| {
@@ -460,11 +483,21 @@ impl<T: Send + 'static> Apart<T> {
     /// What it gave, or none when it had not by `until`. An error once the opening is
     /// cancelled, however long the read still takes.
     pub(super) fn wait(self, until: Instant) -> CmdResult<Option<T>> {
+        self.wait_for(Some(until))
+    }
+
+    /// [`Apart::wait`] for as long as it takes.
+    fn done(self) -> CmdResult<Option<T>> {
+        self.wait_for(None)
+    }
+
+    fn wait_for(self, until: Option<Instant>) -> CmdResult<Option<T>> {
+        const STEP: Duration = Duration::from_millis(20);
         let Some(rx) = self.0 else { return Ok(None) };
         loop {
             super::opening::check()?;
-            let left = until.saturating_duration_since(Instant::now());
-            match rx.recv_timeout(left.min(Duration::from_millis(20))) {
+            let left = until.map_or(STEP, |t| t.saturating_duration_since(Instant::now()));
+            match rx.recv_timeout(left.min(STEP)) {
                 Ok(v) => return Ok(Some(v)),
                 Err(RecvTimeoutError::Timeout) if !left.is_zero() => {}
                 Err(_) => return Ok(None),
@@ -503,17 +536,35 @@ struct Watch {
 
 /// A song this process has open, as far as the other PCs are concerned: its mark, and a thread
 /// that looks whether another PC has taken the song. Each look lists the song's folder and asks
-/// for the size and time of the marks; a mark is read only when those changed.
-pub struct Held {
+/// for the size and time of the marks; a mark is read only when those changed. The thread ends
+/// with the last one that has this.
+pub struct Held(Arc<Inner>);
+
+struct Inner {
     dir: PathBuf,
     mine: Mark,
+    /// The mark may be on the disk. It may not while the song it says this PC has is not in this
+    /// PC's history: the PC that has it would let it go for one that cannot go on from there.
+    claimed: AtomicBool,
     watch: Mutex<Watch>,
     wake: Condvar,
 }
 
+impl Drop for Held {
+    fn drop(&mut self) {
+        self.0.lock().stopped = true;
+        self.0.wake.notify_all();
+    }
+}
+
 impl fmt::Debug for Held {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "Held({}, turn {})", self.mine.opening, self.mine.turn)
+        write!(
+            f,
+            "Held({}, turn {})",
+            self.mine().opening,
+            self.mine().turn
+        )
     }
 }
 
@@ -522,8 +573,9 @@ impl Held {
     /// there is. While another process of this PC has the song open and nobody has taken it
     /// since, this one joins that opening. The caller holds a lane there.
     ///
-    /// A folder that cannot be written to has no mark, and the song opens all the same.
-    pub(super) fn take(store: &Store, pc: &Pc, marks: &Marks) -> Arc<Held> {
+    /// A folder that cannot be written to has no mark, and the song opens all the same. Without
+    /// `claim` none is written till [`Held::claim`].
+    pub(super) fn take(store: &Store, pc: &Pc, marks: &Marks, claim: bool) -> Arc<Held> {
         let locked = store.lock_versions();
         // This PC's own mark as it is now: another of its processes may have written it.
         let own = own_mark(&store.dir, pc.id).or_else(|| marks.of(pc.id).cloned());
@@ -542,43 +594,63 @@ impl Held {
             Some(m) => m.clone(),
             None => {
                 let mine = Mark::opened(pc, store.place, top.map_or(0, |t| t.turn) + 1);
-                if locked.is_ok() {
+                if claim && locked.is_ok() {
                     let _ = write_mark(&store.dir, &mine);
                 }
                 mine
             }
         };
         drop(locked);
-        let held = Arc::new(Held {
+        let inner = Arc::new(Inner {
             dir: store.dir.clone(),
             mine,
+            claimed: AtomicBool::new(claim),
             watch: Mutex::default(),
             wake: Condvar::new(),
         });
-        let watched = held.clone();
+        let watched = inner.clone();
         let _ = std::thread::Builder::new()
             .name("xirius-holder".into())
             .spawn(move || watch(&watched));
-        held
+        Arc::new(Held(inner))
     }
 
     pub fn mine(&self) -> &Mark {
-        &self.mine
+        &self.0.mine
+    }
+
+    pub(super) fn claimed(&self) -> bool {
+        self.0.claimed.load(Ordering::Acquire)
+    }
+
+    /// The song is in this PC's history now: the mark goes in. False when it could already, or
+    /// another PC has taken the song meanwhile.
+    pub(super) fn claim(&self) -> bool {
+        let first = !self.0.claimed.swap(true, Ordering::AcqRel) && self.taken().is_none();
+        if first {
+            let _ = write_mark(&self.0.dir, &self.0.mine);
+        }
+        first
+    }
+
+    /// Is this opening's mark the one on the disk?
+    pub(super) fn written(&self) -> bool {
+        own_mark(&self.0.dir, self.0.mine.pc).is_some_and(|m| m.opening == self.0.mine.opening)
     }
 
     /// The mark of the opening that took the song from this one, as last seen. Reads nothing.
     /// It is this PC's own mark when it handed the song over from another of its processes.
     pub fn taken(&self) -> Option<Mark> {
-        self.lock().taken.clone()
+        self.0.lock().taken.clone()
     }
 
     /// [`Held::taken`] after a look that begins now, waited for no longer than `limit`: past
     /// it, what was seen last answers. A look that is already that late is not waited for.
     pub fn look(&self, limit: Duration) -> Option<Mark> {
-        let mut w = self.lock();
+        let mut w = self.0.lock();
         w.asked += 1;
         let ticket = w.asked;
-        self.wake.notify_all();
+        self.0.wake.notify_all();
         let until = Instant::now() + limit;
         while w.answered < ticket && !w.stopped {
             let left = until.saturating_duration_since(Instant::now());
@@ -586,6 +658,7 @@ impl Held {
                 break;
             }
             w = self
+                .0
                 .wake
                 .wait_timeout(w, left)
                 .unwrap_or_else(PoisonError::into_inner)
@@ -596,35 +669,38 @@ impl Held {
 
     /// How many looks were made, and how many times a mark was read.
     pub fn looked(&self) -> (u64, u64) {
-        let w = self.lock();
+        let w = self.0.lock();
         (w.looks, w.reads)
     }
 
     /// Ends the watch. A look under way is given a moment, so that a folder about to be moved
     /// or removed is not open here; one that hangs is left.
     pub(super) fn stop(&self) {
-        let mut w = self.lock();
+        let mut w = self.0.lock();
         w.stopped = true;
-        self.wake.notify_all();
+        self.0.wake.notify_all();
         let _ = self
+            .0
             .wake
             .wait_timeout_while(w, Duration::from_millis(200), |w| w.since.is_some());
     }
+}
 
+impl Inner {
     fn lock(&self) -> std::sync::MutexGuard<'_, Watch> {
         self.watch.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Writes this opening's mark again when it is not there: the first try may have failed.
     fn write_again(&self, seen: Option<&Mark>) {
-        if seen.is_none_or(|m| self.mine.beats(m)) {
+        if self.claimed.load(Ordering::Acquire) && seen.is_none_or(|m| self.mine.beats(m)) {
             let _ = write_mark(&self.dir, &self.mine);
         }
     }
 }
 
 /// The thread of a [`Held`], until it is stopped.
-fn watch(h: &Held) {
+fn watch(h: &Inner) {
     let mut seen: BTreeMap<PcId, Seen> = BTreeMap::new();
     let mut rewritten: Option<Instant> = None;
     let mut answered = 0;

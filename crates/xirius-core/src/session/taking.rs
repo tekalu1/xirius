@@ -6,10 +6,12 @@
 //! the song is still the other PC's and can be taken again.
 
 use super::holder::{
-    Held, LOOK_LIMIT, Last, Mark, Marks, Opened, Pc, open_on, own_mark, song_hash, write_mark,
+    Files, Held, LOOK_LIMIT, Last, Mark, Marks, Opened, Pc, REWRITE_EVERY, open_on, own_mark,
+    song_hash, write_mark,
 };
 use super::lane::{Lane, marker, others_here};
 use super::onward::{self, Arrival, Found, Source, alike};
+use super::renames::{Renames, names_inside, that_moved, undo_in};
 use super::*;
 use crate::store::{LaneId, Place};
 
@@ -22,7 +24,12 @@ pub(super) struct Landing {
     pub(super) arriving: bool,
     /// Kept as drafts: states that would otherwise be out of sight.
     pub(super) aside: Vec<Arc<Project>>,
+    /// Renames of files made after the song was saved, which it does not go on from.
+    pub(super) undo: Vec<Renames>,
 }
+
+/// The name of the draft that keeps the AI's work copy.
+const AI_DRAFT_NAME: &str = "AI の下書き";
 
 /// Who opens a song, and which opening of another PC's a person agreed to end.
 #[derive(Clone)]
@@ -64,28 +71,38 @@ pub(super) struct Unavailable {
 /// The first PC has them at the top of the folder, any other in a folder of its own. Two PCs
 /// that opened the song before either saw the other are both at the top: the next to open it
 /// moves out, unless another of its processes is still there.
+///
+/// A PC whose own mark is not there while others' are goes to its own folder. The history at the
+/// top may be the one it wrote before there were marks, unless another PC says it writes there.
 fn place_for(dir: &Path, pc: &Pc, marks: &Marks) -> (Place, Option<Place>) {
     let own = Place::Pc(pc.id);
+    let shared = marks
+        .read
+        .iter()
+        .any(|m| m.pc != pc.id && m.place() == Place::Song);
+    let has_history = |place| Store::at(dir, LaneId { place, k: 0 }).has_index();
     match marks.of(pc.id) {
         Some(m) if m.place() == own => (own, None),
-        Some(_) => {
-            let shared = marks
-                .read
-                .iter()
-                .any(|m| m.pc != pc.id && m.place() == Place::Song);
-            if shared && !others_here(dir, Place::Song, None) {
-                (own, Some(Place::Song))
-            } else {
-                (Place::Song, None)
-            }
-        }
-        None if marks.pcs.iter().any(|&id| id != pc.id)
-            || Store::at(dir, LaneId { place: own, k: 0 }).has_index() =>
-        {
-            (own, None)
+        Some(_) if shared && !others_here(dir, Place::Song, None) => (own, Some(Place::Song)),
+        Some(_) => (Place::Song, None),
+        None if has_history(own) => (own, None),
+        None if marks.pcs.iter().any(|&id| id != pc.id) => {
+            let left = !shared && has_history(Place::Song);
+            (own, left.then_some(Place::Song))
         }
         None => (Place::Song, None),
     }
+}
+
+/// Is `p` what the newest version called `name` holds?
+fn holds(store: &Store, name: &str, p: &Project) -> bool {
+    store
+        .own_versions()
+        .unwrap_or_default()
+        .iter()
+        .rfind(|v| v.name == name)
+        .and_then(|v| store.read_listed_version(v).ok())
+        .is_some_and(|q| q == *p)
 }
 
 /// What the marks in a song's folder say to `who` before anything is read or written.
@@ -122,9 +139,11 @@ pub(super) fn decide(dir: &Path, who: &Who) -> CmdResult<Decided> {
     })
 }
 
-/// Lets `lane` of the song in `store` go. The mark says `state`, once no other process of this
-/// PC has the song open; a PC that hands the song over says so at once, which the others see.
-pub(super) fn let_go(store: &Store, lane: Lane, state: Opened, left: Option<Last>) {
+/// Lets `lane` of the song in `store` go. The mark says the song is closed once no other process
+/// of this PC has it open, whichever of them wrote the mark. A PC that hands the song over
+/// (`handed`) says so at once, which the others see. With `moves`, the last to go also says that
+/// this PC writes in its own place from now on.
+pub(super) fn let_go(store: &Store, lane: Lane, handed: Option<Last>, moves: bool) {
     if let Some(held) = store.held() {
         held.stop();
     }
@@ -137,20 +156,27 @@ pub(super) fn let_go(store: &Store, lane: Lane, state: Opened, left: Option<Last
     };
     drop(lane);
     let mine = held.mine();
-    let on_disk = own_mark(&store.dir, mine.pc).unwrap_or_else(|| mine.clone());
-    if on_disk.opening == mine.opening
-        && on_disk.state == Opened::Open
-        && (state == Opened::Handed || !others_here(&store.dir, store.place, None))
-    {
-        let _ = write_mark(
-            &store.dir,
-            &Mark {
-                state,
-                left,
-                at_ms: now_ms(),
-                ..on_disk
-            },
-        );
+    let on_disk = own_mark(&store.dir, mine.pc);
+    let Some(on_disk) = on_disk.or_else(|| held.claimed().then(|| mine.clone())) else {
+        return;
+    };
+    let last = !others_here(&store.dir, store.place, None);
+    let mut mark = on_disk.clone();
+    if on_disk.state == Opened::Open {
+        if handed.is_some() && on_disk.opening == mine.opening {
+            mark.state = Opened::Handed;
+            mark.left = handed;
+        } else if last {
+            mark.state = Opened::Closed;
+            mark.left = None;
+        }
+    }
+    if moves && last {
+        mark.files = Files::Own;
+    }
+    if mark != on_disk {
+        mark.at_ms = now_ms();
+        let _ = write_mark(&store.dir, &mark);
     }
 }
 
@@ -221,12 +247,38 @@ impl Session {
             (Some(m), None) => onward::find(&store.dir, m, &saved)?,
             (None, _) => onward::Onward::default(),
         };
-        let ends = own_history.then(|| self.current.clone()).into_iter().chain(
-            decided
-                .moved_from
-                .and_then(|place| onward::end_of(&store.dir, place))
-                .map(Arc::new),
-        );
+        let from = decided.from.as_ref().map(Mark::place);
+        let own = own_history.then_some(store.place);
+        let mut undo = Vec::new();
+        let mut disk = Renames::new();
+        if onward.next.is_some() {
+            let names = names_inside(&saved);
+            if let Some(place) = from {
+                for made in onward::renamed(&store.dir, place)? {
+                    if disk.is_empty() {
+                        disk = that_moved(names.clone(), made);
+                    }
+                }
+            }
+        } else {
+            let mut gone = names_inside(&saved);
+            gone.retain(|f| fs::symlink_metadata(store.dir.join(f)).is_err());
+            // Only a song that names a file not there under that name has a rename to undo.
+            let places = from.into_iter().chain(own).chain(decided.moved_from);
+            for place in places.filter(|_| !gone.is_empty()) {
+                for made in onward::renamed(&store.dir, place)? {
+                    undo.push(that_moved(gone.clone(), made));
+                }
+            }
+        }
+        let mut ends: Vec<Arc<Project>> = own.map(|_| self.current.clone()).into_iter().collect();
+        if let Some(place) = decided.moved_from {
+            ends.extend(
+                onward::ends_of(&store.dir, place)?
+                    .into_iter()
+                    .map(Arc::new),
+            );
+        }
         let mut aside = Vec::new();
         for p in ends {
             let known = alike(&p, &saved)
@@ -236,7 +288,7 @@ impl Session {
                 aside.push(p);
             }
         }
-        aside.extend(onward.aside.map(Arc::new));
+        aside.extend(onward.aside.into_iter().map(Arc::new));
 
         if *self.current != *saved {
             self.push_state((*saved).clone(), "project.reload", json!({}));
@@ -253,7 +305,14 @@ impl Session {
                 ),
             };
             if let Some(n) = onward.next {
-                self.push_state(n.song, TAKE_OVER, json!({ "from": m.name, "at_ms": at_ms }));
+                let mut args = json!({ "from": m.name, "at_ms": at_ms });
+                if !disk.is_empty() {
+                    args["disk"] = disk
+                        .iter()
+                        .map(|(from, to)| json!({ "from": from, "to": to }))
+                        .collect();
+                }
+                self.push_state(n.song, TAKE_OVER, args);
             }
             self.arrival = Some(Arrival {
                 from: m,
@@ -266,6 +325,7 @@ impl Session {
             marks: decided.marks,
             arriving: true,
             aside,
+            undo,
         });
         Ok(())
     }
@@ -299,25 +359,46 @@ impl Session {
         let Some(mut store) = self.store.clone() else {
             return;
         };
-        let mut kept = true;
         for p in &landing.aside {
             match store.add_version(self.next_version, DRAFT_NAME, VersionKind::Auto, p) {
                 Ok(v) => self.next_version = v.own_number().unwrap_or(0) + 1,
-                Err(e) => {
-                    kept = false;
-                    self.notices
-                        .push(format!("下書きを残せませんでした: {}", e.message));
-                }
+                Err(e) => self
+                    .notices
+                    .push(format!("下書きを残せませんでした: {}", e.message)),
             }
         }
-        kept &= self.writer.release();
-        let held = Held::take(&store, &self.pc(), &landing.marks);
+        // The mark tells the PC that has the song to let it go, so it waits for the song to be
+        // in the history here: a service may hold a file for a moment.
+        let mut kept = self.writer.release();
+        for wait in [50, 200, 800] {
+            if kept {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(wait));
+            kept = self.write_history(&store).is_ok();
+            if kept {
+                self.writer.take_errors();
+            }
+        }
+        let held = Held::take(&store, &self.pc(), &landing.marks, kept);
         store.set_held(Some(held));
-        let dir = store.dir.clone();
         self.store = Some(store);
         if !landing.arriving {
             return;
         }
+        if kept {
+            self.landed(&landing.undo);
+        } else {
+            self.undo_renames = landing.undo;
+        }
+    }
+
+    /// The song that came from another PC is in this PC's history, and its mark may go in: writes
+    /// what only the holder does.
+    fn landed(&mut self, undo: &[Renames]) {
+        let Some(store) = self.store.clone() else {
+            return;
+        };
         if let Err(e) = self.write_manifest() {
             self.writer.keep_error(e);
         }
@@ -326,9 +407,43 @@ impl Session {
         {
             self.writer.keep_error(e);
         }
-        // The song handed over is in this PC's history now.
-        if kept {
-            onward::drop_received(&dir, self.pc().id);
+        for renames in undo {
+            undo_in(&store.dir, renames);
+        }
+        // The song handed over is in this PC's history now, and the next opening finds it there:
+        // it goes by the mark.
+        if store.held().is_some_and(|h| h.written()) {
+            onward::drop_received(&store.dir, self.pc().id);
+        }
+    }
+
+    /// Writes the history again after a write of it failed, or when the song that came from
+    /// another PC is not in it yet; that song is then this PC's.
+    pub(super) fn settle_history(&mut self, store: &Store) -> CmdResult<()> {
+        let unclaimed = store.held().is_some_and(|h| !h.claimed());
+        if !self.writer.take_behind() && !unclaimed {
+            return Ok(());
+        }
+        self.write_history(store)?;
+        if store.held().is_some_and(|h| h.claim()) {
+            let undo = std::mem::take(&mut self.undo_renames);
+            self.landed(&undo);
+        }
+        Ok(())
+    }
+
+    /// [`Session::settle_history`] now and then for a song that is not this PC's yet.
+    fn claim_again(&mut self) {
+        let due = self
+            .claim_tried
+            .is_none_or(|t| t.elapsed() >= REWRITE_EVERY);
+        if due
+            && let Some(store) = self.store.clone()
+            && store.held().is_some_and(|h| !h.claimed())
+        {
+            self.claim_tried = Some(Instant::now());
+            self.writer.flush();
+            let _ = self.settle_history(&store);
         }
     }
 
@@ -360,8 +475,15 @@ impl Session {
 
     /// [`Session::step_aside`] before `command` runs, with whether the caller itself is at work
     /// the song must stay for. While it is, only an edit is refused: what stops a recording and
-    /// tells how far an export is goes on.
+    /// tells how far an export is goes on. An error once the song is let go: the command may be
+    /// one that does not come to the session (the transport, a recording).
     pub fn step_aside_for(&mut self, command: Option<&str>, at_work: bool) -> CmdResult<()> {
+        self.claim_again();
+        self.let_taken_go(command, at_work)?;
+        command.map_or(Ok(()), |name| self.check_command(name))
+    }
+
+    fn let_taken_go(&mut self, command: Option<&str>, at_work: bool) -> CmdResult<()> {
         let Some(by) = self
             .store
             .as_ref()
@@ -394,7 +516,7 @@ impl Session {
         let mut store = self.store.clone().ok_or_else(no_store)?;
         let taker = store.held().and_then(|h| h.taken());
         self.writer.flush();
-        self.rewrite_history(&store)?;
+        self.settle_history(&store)?;
         // Two PCs that opened the song before either saw the other both write at the top of the
         // folder. The one that goes writes its draft where the other does not.
         let pc = self.pc();
@@ -406,9 +528,16 @@ impl Session {
             store.place = Place::Pc(pc.id);
         }
         let song = self.current.clone();
-        let draft = if (self.unsaved() || self.is_dirty())
-            && (shared || !self.same_as_newest_draft(&song))
+        let unsaved =
+            (self.unsaved() || self.is_dirty()) && (shared || !self.same_as_newest_draft(&song));
+        // The AI's work copy lives only here. Its draft goes in first, so that the song's is the
+        // newest.
+        if let Some(work) = self.draft_project().filter(|p| !alike(p, &song))
+            && !holds(&store, AI_DRAFT_NAME, &work)
         {
+            store.add_version(self.next_version, AI_DRAFT_NAME, VersionKind::Auto, &work)?;
+        }
+        let draft = if unsaved {
             Some(store.add_version(self.next_version, DRAFT_NAME, VersionKind::Auto, &song)?)
         } else {
             None
@@ -420,9 +549,8 @@ impl Session {
             .checked_sub(1)
             .and_then(|i| self.hist.steps.get(i))
             .map_or_else(now_ms, |s| s.at_ms);
-        let (state, left, error) = match (how, &taker) {
+        let (handed, error) = match (how, &taker) {
             (Leaving::Taken, Some(m)) if m.pc != pc.id => (
-                Opened::Closed,
                 None,
                 if m.state == Opened::Open {
                     open_on(&m.name)
@@ -434,7 +562,6 @@ impl Session {
                 },
             ),
             _ => (
-                Opened::Handed,
                 Some(Last {
                     sha256: song_hash(&song),
                     at_ms,
@@ -444,16 +571,14 @@ impl Session {
         };
         self.writer.flush();
         if let (Some(old), Some(lane)) = (self.store.take(), self.lane.take()) {
-            let_go(&old, lane, state, left);
-            if shared && let Some(m) = own_mark(&old.dir, pc.id) {
-                let _ = write_mark(
-                    &old.dir,
-                    &Mark {
-                        files: super::holder::Files::Own,
-                        ..m
-                    },
-                );
+            // Another process of this PC took the song up again after another PC had it: what is
+            // in this lane is older than the song, and the next to open it is not to go on from
+            // there.
+            let mine = old.held().map(|h| h.mine().opening.clone());
+            if taker.is_some_and(|m| m.pc == pc.id && Some(m.opening) != mine) {
+                old.remove_index();
             }
+            let_go(&old, lane, handed, shared);
         }
         self.unavailable = Some(Unavailable { error, left: true });
         Ok(Left { song, draft, at_ms })

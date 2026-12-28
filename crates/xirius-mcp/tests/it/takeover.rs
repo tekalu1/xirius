@@ -264,6 +264,23 @@ fn a_song_taken_in_the_middle_of_a_command_is_let_go_after_it_with_what_it_did()
     drop(t.took.lock().unwrap().take());
 }
 
+/// What the other PC saves meanwhile is not taken in: the song here would then be the other
+/// PC's with this one's take on top, and what stops the recording would be refused.
+#[test]
+fn a_song_that_stays_for_a_recording_takes_nothing_from_the_pc_that_took_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("song");
+    saved(&dir);
+    let t = slow(&dir);
+    t.working.store(true, std::sync::atomic::Ordering::SeqCst);
+    let mut other = take(&dir, &lock(&t.song));
+    add(&mut other, "on the other PC");
+    other.save().unwrap();
+    let r = run(&t.song, "track.list", json!({})).expect("answered");
+    assert!(r.events.is_empty(), "{:?}", r.events);
+    assert_eq!(names(lock(&t.song).project()), ["saved"]);
+}
+
 /// A recording or an export goes on to its end: only edits are refused till then.
 #[test]
 fn a_song_taken_while_it_records_is_let_go_once_that_ends() {

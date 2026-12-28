@@ -503,7 +503,7 @@ impl Store {
     }
 
     /// Whether this is lane 0 at the top, whose saved step is the manifest's.
-    fn is_first(&self) -> bool {
+    pub(crate) fn is_first(&self) -> bool {
         self.lane == 0 && self.place == Place::Song
     }
 
@@ -1081,6 +1081,11 @@ impl Store {
     pub fn write_index(&self, idx: &HistoryIndex) -> CmdResult<()> {
         let bytes = serde_json::to_vec(idx).map_err(|e| CmdError::io(e.to_string()))?;
         atomic_write(&self.p(&self.index_rel()), &bytes)
+    }
+
+    /// Lets the history go: the next session in this lane starts one from the song.
+    pub(crate) fn remove_index(&self) {
+        let _ = fs::remove_file(self.p(&self.index_rel()));
     }
 
     pub fn read_index(&self) -> CmdResult<Option<HistoryIndex>> {

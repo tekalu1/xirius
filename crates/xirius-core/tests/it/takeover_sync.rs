@@ -2,12 +2,14 @@
 //! (PRJ-036): late, in any order, in part, and not at all while a PC sleeps. People edit, save,
 //! close, take the song over with and without a connection, and go down, as a seed has it.
 //!
-//! `XIRIUS_SYNC_SEEDS=0..5000` runs those seeds; the failing ones are told by number.
+//! `XIRIUS_SYNC_SEEDS=0..5000` runs those seeds, with a second process (an AI's) on each PC when
+//! `XIRIUS_SYNC_TWO` is set; the failing ones are told by number.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use serde_json::json;
 use xirius_core::session::holder::{Marks, Opened};
@@ -17,10 +19,11 @@ use xirius_core::{ErrorCode, Project, Registry};
 
 use crate::cloud::{files, pc};
 
-/// Seeds that found something once.
-const FOUND: [u64; 0] = [];
+/// Seeds that found something once: these, that on a busy PC the end came before the marks were
+/// read (a look gives up after a second), when two PCs may both still have the song.
+const FOUND: [u64; 6] = [1758, 1769, 2411, 2412, 2418, 2433];
 /// The seeds of an ordinary run.
-const SEEDS: u64 = 12;
+const SEEDS: u64 = 8;
 const STEPS: usize = 90;
 
 struct Random(u64);
@@ -142,12 +145,16 @@ impl Service {
 struct Desk {
     dir: PathBuf,
     song: Option<Session>,
+    /// Another process of the PC with the song open, as the AI's server.
+    second: Option<Session>,
     asleep: bool,
 }
 
 struct World {
     seed: u64,
     random: Random,
+    /// What the second processes do, when there are any.
+    seconds: Option<Random>,
     desks: Vec<Desk>,
     service: Service,
     /// Every edit made, by its track's name.
@@ -189,13 +196,14 @@ fn kept(dir: &Path) -> BTreeSet<String> {
 }
 
 impl World {
-    fn new(root: &Path, seed: u64) -> World {
+    fn new(root: &Path, seed: u64, two: bool) -> World {
         let mut random = Random(seed);
         let n = 2 + random.below(2);
         let desks: Vec<Desk> = (0..n)
             .map(|i| Desk {
                 dir: root.join(format!("{i}")).join("song"),
                 song: None,
+                second: None,
                 asleep: false,
             })
             .collect();
@@ -204,6 +212,7 @@ impl World {
         let mut w = World {
             seed,
             random,
+            seconds: two.then_some(Random(!seed)),
             service: Service {
                 known: vec![BTreeMap::new(); n],
                 ..Service::default()
@@ -228,6 +237,14 @@ impl World {
             .insert(std::fs::read(self.desks[i].dir.join("project.json")).unwrap());
     }
 
+    /// [`World::note_save`] when a save wrote the song: one refused may have, when the mark of
+    /// the PC that took it was seen only after.
+    fn note_written(&mut self, i: usize, before: &[u8]) {
+        if std::fs::read(self.desks[i].dir.join("project.json")).unwrap() != before {
+            self.note_save(i);
+        }
+    }
+
     /// Brings everything everywhere.
     fn settle(&mut self) {
         for _ in 0..20 {
@@ -245,9 +262,11 @@ impl World {
         panic!("the service does not come to rest");
     }
 
-    fn edit(&mut self, i: usize) {
+    fn edit(&mut self, i: usize, second: bool) {
         let name = format!("{i}-{}", self.edits.len());
-        let Some(s) = &mut self.desks[i].song else {
+        let d = &mut self.desks[i];
+        let song = if second { &mut d.second } else { &mut d.song };
+        let Some(s) = song else {
             return;
         };
         s.run_value(
@@ -257,7 +276,8 @@ impl World {
         )
         .unwrap();
         self.edits.push(name.clone());
-        self.note(format!("{i} edits {name}"));
+        let who = if second { "'s second" } else { "" };
+        self.note(format!("{i}{who} edits {name}"));
     }
 
     /// `i` looks at the marks, as a window does every two seconds and the MCP server before a
@@ -270,6 +290,65 @@ impl World {
         if s.dir().is_none() {
             self.desks[i].song = None;
             self.note(format!("{i} lets the song go"));
+        }
+    }
+
+    /// Before each command of the second process, as the MCP server does.
+    fn look_second(&mut self, i: usize) {
+        let Some(s) = &mut self.desks[i].second else {
+            return;
+        };
+        s.step_aside().unwrap();
+        if s.dir().is_none() {
+            self.desks[i].second = None;
+            self.note(format!("{i}'s second lets the song go"));
+        } else if s.taken().is_none()
+            && let Err(e) = s.catch_up_with_disk()
+        {
+            assert_eq!(e.code, ErrorCode::Conflict, "{}", e.message);
+        }
+    }
+
+    fn step_second(&mut self, i: usize, what: usize) {
+        if self.desks[i].asleep {
+            return;
+        }
+        let before = std::fs::read(self.desks[i].dir.join("project.json")).unwrap();
+        if self.desks[i].second.is_none() {
+            if what < 4 {
+                let dir = &self.desks[i].dir;
+                match Session::open_as(dir, Arc::new(Registry::standard()), pc(i as u32), None) {
+                    Ok(s) => {
+                        self.desks[i].second = Some(s);
+                        self.note(format!("{i}'s second opens"));
+                    }
+                    Err(e) => assert_eq!(e.code, ErrorCode::Conflict, "{}", e.message),
+                }
+            }
+            return;
+        }
+        match what {
+            0..=6 => {
+                self.look_second(i);
+                self.edit(i, true);
+            }
+            7 | 8 => {
+                self.look_second(i);
+                let saved = self.desks[i].second.as_mut().is_some_and(save_over_none);
+                if saved {
+                    self.note(format!("{i}'s second saves"));
+                }
+                self.note_written(i, &before);
+            }
+            9 => self.look_second(i),
+            10 => {
+                self.desks[i].second = None;
+                self.note(format!("{i}'s second closes"));
+            }
+            _ => {
+                self.desks[i].second.take().unwrap().simulate_crash();
+                self.note(format!("{i}'s second goes down"));
+            }
         }
     }
 
@@ -338,6 +417,10 @@ impl World {
     }
 
     fn step(&mut self) {
+        if let Some(r) = &mut self.seconds {
+            let (i, what) = (r.below(self.desks.len()), r.below(12));
+            self.step_second(i, what);
+        }
         let i = self.random.below(self.desks.len());
         // The service, a few files at a time.
         if self.random.one_in(2) {
@@ -374,20 +457,19 @@ impl World {
             }
             return;
         }
+        let before = std::fs::read(self.desks[i].dir.join("project.json")).unwrap();
         match self.random.below(14) {
-            0..=5 => self.edit(i),
+            0..=5 => self.edit(i, false),
             6 | 7 => {
                 let s = self.desks[i].song.as_mut().unwrap();
-                match s.save() {
-                    Ok(()) => {
-                        self.note(format!("{i} saves"));
-                        self.note_save(i);
-                    }
-                    Err(e) => {
-                        assert_eq!(e.code, ErrorCode::Conflict, "{}", e.message);
-                        self.note(format!("{i} may not save"));
-                    }
-                }
+                let done = if self.seconds.is_some() {
+                    save_over_none(s)
+                } else {
+                    save(s)
+                };
+                let how = if done { "saves" } else { "may not save" };
+                self.note(format!("{i} {how}"));
+                self.note_written(i, &before);
             }
             8 => {
                 let s = self.desks[i].song.as_mut().unwrap();
@@ -437,17 +519,30 @@ impl World {
         for d in &mut self.desks {
             d.asleep = false;
         }
-        for _ in 0..3 {
+        // A look that takes too long goes by what was read before, so it may take a few.
+        let until = Instant::now() + Duration::from_secs(60);
+        let mut looks = 0;
+        let open = loop {
             self.settle();
             for i in 0..self.desks.len() {
                 self.look(i);
+                self.look_second(i);
             }
-        }
-        self.settle();
+            self.settle();
+            looks += 1;
+            let open: Vec<_> = (0..self.desks.len())
+                .filter(|&i| self.desks[i].song.is_some() || self.desks[i].second.is_some())
+                .collect();
+            let marks = Marks::read(&self.desks[0].dir).unwrap();
+            let one = open.iter().all(|&i| {
+                let m = marks.holder();
+                m.is_some_and(|m| m.pc == pc(i as u32).id && m.state == Opened::Open)
+            });
+            if looks >= 3 && one || Instant::now() > until {
+                break open;
+            }
+        };
         self.check();
-        let open: Vec<_> = (0..self.desks.len())
-            .filter(|&i| self.desks[i].song.is_some())
-            .collect();
         assert!(open.len() <= 1, "open on {open:?}");
         let marks = Marks::read(&self.desks[0].dir).unwrap();
         let holder = marks.holder().unwrap();
@@ -473,6 +568,7 @@ impl World {
             for i in 0..self.desks.len() {
                 for d in &mut self.desks {
                     d.song = None;
+                    d.second = None;
                 }
                 self.settle();
                 let dir = self.desks[i].dir.clone();
@@ -501,6 +597,21 @@ impl World {
     }
 }
 
+/// Saves the song unless another process has since: a person is asked then, and an AI refused.
+fn save_over_none(s: &mut Session) -> bool {
+    s.disk_changed().unwrap().is_none() && save(s)
+}
+
+fn save(s: &mut Session) -> bool {
+    match s.save() {
+        Ok(()) => true,
+        Err(e) => {
+            assert_eq!(e.code, ErrorCode::Conflict, "{}", e.message);
+            false
+        }
+    }
+}
+
 /// How often each kind of thing happened, over all the seeds: a run in which nobody took the
 /// song over would say nothing.
 static HAPPENED: std::sync::Mutex<BTreeMap<String, usize>> = std::sync::Mutex::new(BTreeMap::new());
@@ -526,9 +637,9 @@ fn count(log: &[String]) {
     }
 }
 
-fn run(seed: u64) -> Result<(), String> {
+fn run(seed: u64, two: bool) -> Result<(), String> {
     let tmp = tempfile::tempdir().unwrap();
-    let world = std::sync::Mutex::new(World::new(tmp.path(), seed));
+    let world = std::sync::Mutex::new(World::new(tmp.path(), seed, two));
     let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let mut w = world.lock().unwrap();
         for n in 0..STEPS {
@@ -547,7 +658,8 @@ fn run(seed: u64) -> Result<(), String> {
             .cloned()
             .or_else(|| e.downcast_ref::<&str>().map(ToString::to_string))
             .unwrap_or_default();
-        format!("seed {}: {why}\n  {}", w.seed, w.log.join("\n  "))
+        let two = if two { " with two processes" } else { "" };
+        format!("seed {}{two}: {why}\n  {}", w.seed, w.log.join("\n  "))
     })
 }
 
@@ -557,9 +669,15 @@ fn no_edit_is_lost_whatever_order_the_files_come_in() {
         let (a, b) = s.split_once("..").expect("a..b");
         a.parse::<u64>().unwrap()..b.parse::<u64>().unwrap()
     });
-    let seeds: Vec<u64> = match given {
-        Some(range) => range.collect(),
-        None => FOUND.into_iter().chain(0..SEEDS).collect(),
+    let seeds: Vec<(u64, bool)> = match given {
+        Some(range) => {
+            let two = std::env::var_os("XIRIUS_SYNC_TWO").is_some();
+            range.map(|seed| (seed, two)).collect()
+        }
+        None => {
+            let one = FOUND.into_iter().chain(0..SEEDS).map(|seed| (seed, false));
+            one.chain((0..SEEDS).map(|seed| (seed, true))).collect()
+        }
     };
     let next = AtomicU64::new(0);
     let failed = std::sync::Mutex::new(Vec::new());
@@ -567,8 +685,10 @@ fn no_edit_is_lost_whatever_order_the_files_come_in() {
     std::thread::scope(|s| {
         for _ in 0..threads {
             s.spawn(|| {
-                while let Some(&seed) = seeds.get(next.fetch_add(1, Ordering::Relaxed) as usize) {
-                    if let Err(e) = run(seed) {
+                while let Some(&(seed, two)) =
+                    seeds.get(next.fetch_add(1, Ordering::Relaxed) as usize)
+                {
+                    if let Err(e) = run(seed, two) {
                         failed.lock().unwrap().push((seed, e));
                     }
                 }

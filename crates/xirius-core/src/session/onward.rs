@@ -15,6 +15,7 @@ use serde_json::json;
 
 use super::holder::{Apart, Mark, Opened, PcId, song_hash};
 use super::opening::io as fs;
+use super::renames::{self, Renames};
 use super::{DRAFT_NAME, SAVE_NAME};
 use crate::error::{CmdError, CmdResult};
 use crate::model::Project;
@@ -68,9 +69,9 @@ pub(super) struct Found {
 pub(super) struct Onward {
     /// Where the song goes on from; none for `project.json`.
     pub(super) next: Option<Found>,
-    /// The end of its history when it does not say whether that came before `project.json` or
-    /// after it: kept as a draft.
-    pub(super) aside: Option<Project>,
+    /// The ends of its histories the song does not go on from (it does not say whether one came
+    /// before `project.json` or after it, or another process's is gone on from): kept as drafts.
+    pub(super) aside: Vec<Project>,
     /// All of it is in `project.json`.
     pub(super) whole: bool,
 }
@@ -141,6 +142,35 @@ impl Reader {
         Ok(self.get(move || store.read_index())?.flatten())
     }
 
+    /// The histories at `place` that can be read, each with its index.
+    fn histories(&self, dir: &Path, place: Place) -> CmdResult<Vec<(Store, HistoryIndex)>> {
+        let first = Store::at(dir, LaneId { place, k: 0 });
+        let of = first.clone();
+        // The first PC's own is there even when the list of the others does not come.
+        let lanes = self.get(move || Ok(of.lanes()))?.unwrap_or_else(|| vec![0]);
+        let mut out = Vec::new();
+        for k in lanes {
+            let store = Store::at(dir, LaneId { place, k });
+            if let Some(index) = self.index(&store)?
+                && (index.first..=index.first + index.steps.len() as u64).contains(&index.cursor)
+            {
+                out.push((store, index));
+            }
+        }
+        Ok(out)
+    }
+
+    fn saved_step(&self, store: &Store) -> CmdResult<Option<u64>> {
+        let store = store.clone();
+        Ok(self.get(move || Ok(store.saved_step()))?.flatten())
+    }
+
+    /// Whether a history ends at what was not saved. The first lane's end is asked about in any
+    /// case: its step is in a file every PC writes.
+    fn may_be_unsaved(&self, store: &Store, index: &HistoryIndex) -> CmdResult<bool> {
+        Ok(store.lane_id().k == 0 || self.saved_step(store)? != Some(index.cursor))
+    }
+
     fn versions(&self, store: &Store) -> CmdResult<Vec<VersionInfo>> {
         let store = store.clone();
         Ok(self.get(move || store.own_versions())?.unwrap_or_default())
@@ -195,32 +225,36 @@ pub(super) fn find(dir: &Path, from: &Mark, saved: &Project) -> CmdResult<Onward
             });
         }
     }
-    if let Some(index) = read.index(&first)?
-        && index.first <= index.cursor
-    {
+    // Each process of that PC has a history of its own. The song goes on from the first that went
+    // on from what is saved, the window's before the others'.
+    let mut onward = Onward::default();
+    let mut told = false;
+    for (store, index) in read.histories(dir, from.place())? {
+        if !read.may_be_unsaved(&store, &index)? {
+            continue;
+        }
         for n in (index.first..=index.cursor).rev() {
-            let Some(song) = read.state(&first, n)? else {
+            let Some(song) = read.state(&store, n)? else {
                 continue;
             };
-            return Ok(if alike(&song, saved) {
-                Onward::default()
-            } else if passed(&read, &first, &index, n, &song, saved)? {
-                Onward {
-                    next: Some(Found {
-                        song,
-                        source: Source::History,
-                        at_ms: made_at(&index, n, from.at_ms),
-                        whole: false,
-                    }),
-                    ..Onward::default()
-                }
+            told = true;
+            if alike(&song, saved) {
+                // It ends at what was saved.
+            } else if onward.next.is_none() && passed(&read, &store, &index, n, &song, saved)? {
+                onward.next = Some(Found {
+                    song,
+                    source: Source::History,
+                    at_ms: made_at(&index, n, from.at_ms),
+                    whole: false,
+                });
             } else {
-                Onward {
-                    aside: Some(song),
-                    ..Onward::default()
-                }
-            });
+                onward.aside.push(song);
+            }
+            break;
         }
+    }
+    if told {
+        return Ok(onward);
     }
     // The versions are in the order they were made, so a save after a draft is the later.
     for v in read.versions(&first)?.iter().rev() {
@@ -249,17 +283,8 @@ pub(super) fn find(dir: &Path, from: &Mark, saved: &Project) -> CmdResult<Onward
 /// history (another of its processes may have had the first lane) or in a draft.
 fn exactly(read: &Reader, first: &Store, sha256: &str) -> CmdResult<Option<(Project, Source)>> {
     let is = |p: &Project| song_hash(p) == sha256;
-    let of = first.clone();
-    for k in read.get(move || Ok(of.lanes()))?.unwrap_or_default() {
-        let lane = Store::at(
-            &first.dir,
-            LaneId {
-                place: first.place,
-                k,
-            },
-        );
-        if let Some(index) = read.index(&lane)?
-            && let Some(p) = read.state(&lane, index.cursor)?
+    for (lane, index) in read.histories(&first.dir, first.place)? {
+        if let Some(p) = read.state(&lane, index.cursor)?
             && is(&p)
         {
             return Ok(Some((p, Source::History)));
@@ -290,11 +315,9 @@ fn passed(
         // Only a plugin's state differs, and nothing says which is the later.
         return Ok(false);
     }
-    let of = store.clone();
     let last = index.first + index.steps.len() as u64;
     let step = read
-        .get(move || Ok(of.saved_step()))?
-        .flatten()
+        .saved_step(store)?
         .filter(|n| (index.first..=last).contains(n));
     let before = (index.first..at).rev().take(COMPARED);
     for n in step.into_iter().chain(before) {
@@ -308,10 +331,28 @@ fn passed(
     Ok(false)
 }
 
-/// Where the history at `place` ends, when it can be read.
-pub(super) fn end_of(dir: &Path, place: Place) -> Option<Project> {
-    let store = Store::at(dir, LaneId { place, k: 0 });
-    store.read_state(store.read_index().ok()??.cursor).ok()
+/// Where the histories at `place` end, as far as they can be read and were not saved.
+pub(super) fn ends_of(dir: &Path, place: Place) -> CmdResult<Vec<Project>> {
+    let read = Reader(Instant::now() + ALL);
+    let mut out = Vec::new();
+    for (store, index) in read.histories(dir, place)? {
+        if read.may_be_unsaved(&store, &index)? {
+            out.extend(read.state(&store, index.cursor)?);
+        }
+    }
+    Ok(out)
+}
+
+/// The files the PC at `place` renamed since it saved the song, for each of its histories.
+pub(super) fn renamed(dir: &Path, place: Place) -> CmdResult<Vec<Renames>> {
+    let read = Reader(Instant::now() + ALL);
+    let mut out = Vec::new();
+    for (store, index) in read.histories(dir, place)? {
+        if let Some(saved) = read.saved_step(&store)? {
+            out.push(renames::since_saved(&index, saved));
+        }
+    }
+    Ok(out)
 }
 
 /// When the song `from` had was last saved, to be shown.
