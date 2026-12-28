@@ -26,7 +26,7 @@ use crate::model::Project;
 use crate::recovery::Recovery;
 use crate::store::{
     FORMAT_VERSION, HISTORY_FORMAT_VERSION, HistoryIndex, LaneId, Manifest, Overwrite, Place,
-    Stamp, Store, VersionInfo, VersionKind, drafts_over, now_ms,
+    Stamp, Store, VersionInfo, VersionKind, drafts_over, new_state_id, now_ms,
 };
 use crate::time::Tick;
 
@@ -130,9 +130,23 @@ pub struct Step {
     /// together. 0 for a step on its own.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub group: u64,
+    /// [`HistoryIndex::id`] of the state it made.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub id: u64,
+    /// The state it made was written over with `project.json` as it was read
+    /// ([`Session::start_from_saved`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub from_file: bool,
 }
 
-fn is_zero(n: &u64) -> bool {
+/// The step that takes in `project.json` as another process or program left it.
+pub const RELOAD: &str = "project.reload";
+
+/// [`Session::saved_step`] of a song whose saved state is no step of its history: no step gets
+/// there. One that a manifest (TOML) can hold.
+const NO_STEP: u64 = i64::MAX as u64;
+
+pub(crate) fn is_zero(n: &u64) -> bool {
     *n == 0
 }
 
@@ -372,6 +386,8 @@ struct History {
     id_floor: u64,
     /// [`HistoryIndex::unread`].
     unread: Vec<u64>,
+    /// [`HistoryIndex::first_id`].
+    first_id: u64,
 }
 
 impl History {
@@ -383,6 +399,7 @@ impl History {
             id_floor: base.next_id,
             states: vec![Some(base)],
             unread: Vec::new(),
+            first_id: new_state_id(),
         }
     }
 
@@ -413,6 +430,15 @@ impl History {
             steps: self.steps.clone(),
             id_floor: self.id_floor,
             unread: self.unread.clone(),
+            first_id: self.first_id,
+        }
+    }
+
+    /// [`HistoryIndex::id`] of state `abs`, which is in the history.
+    fn id(&mut self, abs: u64) -> &mut u64 {
+        match self.rel(abs) {
+            0 => &mut self.first_id,
+            i => &mut self.steps[i - 1].id,
         }
     }
 
@@ -786,7 +812,7 @@ impl Session {
                         ok = false;
                     } else {
                         idx.first = 1;
-                        idx.steps.remove(0);
+                        idx.first_id = idx.steps.remove(0).id;
                     }
                 }
                 match store.read_state_report(idx.cursor) {
@@ -812,6 +838,7 @@ impl Session {
                                 states,
                                 id_floor,
                                 unread: idx.unread,
+                                first_id: idx.first_id,
                             },
                             cur,
                         )
@@ -881,15 +908,26 @@ impl Session {
         }
         let saved_step = if base_unwritten {
             hist.first
-        } else if k == 0 && id.place == Place::Song {
-            manifest.saved_step
         } else {
-            store
-                .saved_step()
-                .ok()
-                .flatten()
-                .filter(|n| (hist.first..=hist.last()).contains(n))
-                .unwrap_or(hist.first)
+            let step = if k == 0 && id.place == Place::Song {
+                Some(manifest.saved_step)
+            } else {
+                store.saved_step().ok().flatten()
+            };
+            match step {
+                None => hist.first,
+                // Its history had not got there on the disk: a later step would take its number.
+                Some(n) if n > hist.last() => NO_STEP,
+                // Undone and edited again, by an Xirius that went by the number alone.
+                Some(n)
+                    if n == hist.cursor
+                        && !onward::same_edits(&current, &saved)
+                        && !onward::was_saved(&store, &current) =>
+                {
+                    NO_STEP
+                }
+                Some(n) => n,
+            }
         };
 
         // Where the histories ended that could not be read before, as far as they can be now.
@@ -989,7 +1027,9 @@ impl Session {
             s.recovery = Some(Recovery::from_history(
                 &s.hist.steps,
                 s.hist.cursor,
-                saved::count_from(s.saved_step, &versions, &s.hist),
+                Some(s.saved_step)
+                    .filter(|&n| n <= s.hist.last())
+                    .unwrap_or(s.hist.first),
                 version,
             ));
             s.notices.push(msg);
@@ -1019,13 +1059,7 @@ impl Session {
             let mut base = (*saved).clone();
             base.next_id = base.next_id.max(s.hist.id_floor);
             let changes = diff(&s.current, &base);
-            s.push_step(
-                base,
-                "project.reload",
-                json!({}),
-                &Author::Human,
-                changes.summary(),
-            );
+            s.push_step(base, RELOAD, json!({}), &Author::Human, changes.summary());
             s.saved_step = s.hist.cursor;
             s.saved = Some(s.current.clone());
             // The lane's saved step is that file now. A run that does not save (AI-038) would
@@ -1949,11 +1983,14 @@ impl Session {
                 self.hist.cursor -= 1;
             }
         }
-        if let Err(e) = self.persist_base() {
-            warnings.push(writer::message(&e));
-        }
-        if let Err(e) = self.let_go_of_saved_after(self.hist.cursor) {
-            warnings.push(writer::message(&e));
+        let base = self.unwritten_base();
+        // The state saved goes with the steps ahead, and its number to another. Told first: the
+        // disk never calls the new one saved.
+        if self.saved_step > self.hist.cursor && self.saved_step <= self.hist.last() {
+            self.saved_step = NO_STEP;
+            if let Err(e) = self.persist_reload_manifest(true) {
+                warnings.push(writer::message(&e));
+            }
         }
         let h = &mut self.hist;
         h.id_floor = h.id_floor.max(new.next_id);
@@ -1981,12 +2018,14 @@ impl Session {
             at_ms: now_ms(),
             summary,
             group,
+            id: new_state_id(),
+            from_file: false,
         });
         h.states.push(Some(new.clone()));
         h.cursor = n;
         let mut dropped = Vec::new();
         while h.steps.len() > MAX_STEPS {
-            h.steps.remove(0);
+            h.first_id = h.steps.remove(0).id;
             h.states.remove(0);
             dropped.push(h.first);
             h.first += 1;
@@ -2067,11 +2106,17 @@ impl Session {
         let store = store.clone();
         self.writer.submit(if self.arriving() {
             // The manifest goes in once the song is this PC's.
-            Job::State { store, n, state }
+            Job::State {
+                store,
+                n,
+                id: self.hist.first_id,
+                state,
+            }
         } else {
             Job::Base {
                 store,
                 n,
+                id: self.hist.first_id,
                 state,
                 manifest: self.manifest(),
             }
@@ -2164,6 +2209,7 @@ impl Session {
             && let Err(e) = self.writer.submit(Job::State {
                 store,
                 n: self.hist.cursor,
+                id: *self.hist.id(self.hist.cursor),
                 state: new,
             })
         {
@@ -2308,7 +2354,7 @@ impl Session {
         }
         for abs in self.hist.first..=self.hist.last() {
             let p = self.hist.get(abs, old.as_ref())?;
-            new.write_state(abs, &p)?;
+            new.write_state(abs, *self.hist.id(abs), &p)?;
         }
         // Only the blobs the states point to were copied.
         self.prune_due = false;
@@ -2421,13 +2467,14 @@ impl Session {
     /// without the edits made since, though they were saved.
     fn write_history(&self, store: &Store) -> CmdResult<()> {
         let written = (|| {
+            let index = self.hist.index();
             for (i, state) in self.hist.states.iter().enumerate() {
                 let abs = self.hist.first + i as u64;
                 if let Some(p) = state {
-                    store.write_state(abs, p)?;
+                    store.write_state(abs, index.id(abs), p)?;
                 }
             }
-            store.write_index(&self.hist.index())
+            store.write_index(&index)
         })();
         if written.is_err() {
             self.writer.mark_behind();
@@ -2510,16 +2557,20 @@ impl Session {
         self.saved_step
     }
 
-    /// Goes back to the state last saved. The steps after it stay as redo, or before it when that
-    /// state is no longer in the history.
+    /// Goes back to the state last saved (the steps after it stay as redo, unless that state is
+    /// no longer in the history).
     pub fn discard_unsaved(&mut self) -> CmdResult<()> {
         self.check_available()?;
         match self.saved.clone() {
-            Some(saved) => self.go_to_saved(&saved)?,
-            None => self.jump(self.saved_step).map(|_| ())?,
+            Some(saved) if !self.has_step(self.saved_step) => self.go_to_saved(&saved)?,
+            _ => self.jump(self.saved_step).map(|_| ())?,
         }
         self.recovery = None;
         Ok(())
+    }
+
+    fn has_step(&self, n: u64) -> bool {
+        (self.hist.first..=self.hist.last()).contains(&n)
     }
 
     /// Starts the song from what was last saved (PRJ-032), as a person opening it sees it: what
@@ -2542,7 +2593,41 @@ impl Session {
             }
         }
         self.go_to_saved(&saved)?;
+        self.saved = Some(self.current.clone());
         self.auto_base = None;
+        Ok(())
+    }
+
+    /// Goes to the step last saved, or takes `saved`, which `project.json` holds, as a new step.
+    fn go_to_saved(&mut self, saved: &Arc<Project>) -> CmdResult<()> {
+        if self.hist.cursor != self.saved_step && self.has_step(self.saved_step) {
+            self.jump(self.saved_step)?;
+        }
+        if self.hist.cursor == self.saved_step {
+            if *self.current != **saved {
+                let mut base = (**saved).clone();
+                base.next_id = base.next_id.max(self.hist.id_floor);
+                // Another state than the one the steps after it went on from.
+                *self.hist.id(self.hist.cursor) = new_state_id();
+                let made = self.hist.rel(self.hist.cursor).checked_sub(1);
+                if let Some(step) = made.and_then(|i| self.hist.steps.get_mut(i)) {
+                    step.from_file = true;
+                }
+                self.amend(|p| *p = base)?;
+                self.persist_cursor();
+            }
+        } else if *self.current == **saved {
+            self.saved_step = self.hist.cursor;
+            self.write_manifest()?;
+        } else {
+            // The step saved is no longer in the history: the file comes back as a new step.
+            let mut base = (**saved).clone();
+            base.next_id = base.next_id.max(self.hist.id_floor);
+            let changes = diff(&self.current, &base);
+            self.push_step(base, RELOAD, json!({}), &Author::Human, changes.summary());
+            self.saved_step = self.hist.cursor;
+            self.write_manifest()?;
+        }
         Ok(())
     }
 
@@ -2819,7 +2904,7 @@ impl Session {
             self.persist_reload_manifest(queued)?;
             return Ok(None);
         }
-        let (n, _) = self.push_step(p, "project.reload", json!({}), author, changes.summary());
+        let (n, _) = self.push_step(p, RELOAD, json!({}), author, changes.summary());
         self.prune_selection();
         self.saved_step = n;
         self.saved = Some(self.current.clone());

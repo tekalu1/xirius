@@ -584,7 +584,8 @@ impl OpenJob {
                     }
                     match &request {
                         OpenRequest::Build(build) => {
-                            return Ok(Session::with_registry(build(), old.registry.clone()));
+                            return Ok(Session::with_registry(build(), old.registry.clone())
+                                .on_pc(old.pc()));
                         }
                         OpenRequest::Dawproject { path, media } => {
                             // A unique child, never the caller's directory, is our cleanup boundary.
@@ -611,7 +612,8 @@ impl OpenJob {
                                 .map_err(CmdError::io)?;
                             check()?;
                             delivery.skipped = Some(got.skipped);
-                            return Ok(Session::with_registry(got.project, old.registry.clone()));
+                            return Ok(Session::with_registry(got.project, old.registry.clone())
+                                .on_pc(old.pc()));
                         }
                         _ => {}
                     }

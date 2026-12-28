@@ -124,6 +124,8 @@ mod tests {
             at_ms: n * 1000,
             summary: String::new(),
             group: 0,
+            id: 0,
+            from_file: false,
         }
     }
 

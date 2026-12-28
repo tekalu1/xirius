@@ -51,6 +51,8 @@ pub enum Source {
 pub struct Arrival {
     /// The mark of the PC that had it.
     pub from: Mark,
+    /// The version that keeps what was not saved there, when the song does not go on from it.
+    pub aside: Option<String>,
     pub source: Source,
     /// When the state the song went on from was made, by that PC's clock.
     pub at_ms: u64,
@@ -115,6 +117,25 @@ fn bare(p: &Project) -> Project {
     p
 }
 
+/// Do the two differ in no edit of a person's?
+pub(super) fn same_edits(a: &Project, b: &Project) -> bool {
+    alike(a, b) || bare(a) == bare(b)
+}
+
+/// Does one of the last saves of this PC hold `p`?
+pub(super) fn was_saved(store: &Store, p: &Project) -> bool {
+    let versions = store.own_versions().unwrap_or_default();
+    let saves = versions
+        .iter()
+        .rev()
+        .filter(|v| v.kind == VersionKind::Named && v.name == SAVE_NAME);
+    saves.take(SAVES).any(|v| {
+        store
+            .read_listed_version(v)
+            .is_ok_and(|q| same_edits(&q, p))
+    })
+}
+
 /// Would a person take the two for the same song?
 pub(crate) fn alike(a: &Project, b: &Project) -> bool {
     a == b || plain(a) == plain(b)
@@ -140,6 +161,13 @@ impl Reader {
     fn state(&self, store: &Store, n: u64) -> CmdResult<Option<Project>> {
         let store = store.clone();
         self.get(move || store.read_state(n))
+    }
+
+    /// State `n` of another PC's history as `index` names it. One of another time counts as not
+    /// come: what is in it did not go on to, nor come from, the others `index` names.
+    fn state_of(&self, store: &Store, index: &HistoryIndex, n: u64) -> CmdResult<Option<Project>> {
+        let (store, index) = (store.clone(), index.clone());
+        Ok(self.get(move || store.read_state_of(&index, n))?.flatten())
     }
 
     fn index(&self, store: &Store) -> CmdResult<Option<HistoryIndex>> {
@@ -193,7 +221,7 @@ impl Reader {
             let likely =
                 index.first + index.steps.iter().filter(|s| s.at_ms <= made).count() as u64;
             for n in [likely].into_iter().chain((index.first..=last).rev()) {
-                match self.state(store, n)? {
+                match self.state_of(store, index, n)? {
                     Some(q) if bare(&q) == p => return Ok(Some(true)),
                     Some(_) => {}
                     None => {
@@ -325,7 +353,7 @@ pub(super) fn find(
             continue;
         }
         for n in (index.first..=index.cursor).rev() {
-            let Some(song) = read.state(store, n)? else {
+            let Some(song) = read.state_of(store, index, n)? else {
                 continue;
             };
             if alike(&song, saved) {
@@ -410,13 +438,15 @@ fn passed(
         return Ok(false);
     }
     let last = index.first + index.steps.len() as u64;
+    // Another PC may have saved a state this one went back from.
+    let root = index.root(at);
     let step = read
         .saved_step(store)?
-        .filter(|n| (index.first..=last).contains(n));
-    let before = (index.first..at).rev().take(COMPARED);
+        .filter(|n| (root..=last).contains(n));
+    let before = (root..at).rev().take(COMPARED);
     for n in step.into_iter().chain(before) {
         if n != at
-            && let Some(p) = read.state(store, n)?
+            && let Some(p) = read.state_of(store, index, n)?
             && bare(&p) == saved
         {
             return Ok(true);
@@ -486,8 +516,9 @@ fn position(
     p: &Project,
 ) -> CmdResult<Option<u64>> {
     let p = plain(p);
-    let last = index.first + index.steps.len() as u64;
-    let states = (index.first..=last).rev().take(COMPARED);
+    let states = (index.root(index.cursor)..=index.last())
+        .rev()
+        .take(COMPARED);
     for n in states.chain([likely]) {
         if read.state(store, n)?.is_some_and(|q| plain(&q) == p) {
             return Ok(Some(n));

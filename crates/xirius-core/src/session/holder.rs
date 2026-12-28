@@ -465,14 +465,17 @@ impl Marks {
     }
 }
 
-/// The mark of the PC that has the song in `dir` open, when it is another than this one: what
-/// is asked before a song is opened. It may wait for the drive.
-pub fn open_elsewhere(dir: &Path) -> CmdResult<Option<Mark>> {
+/// The mark of the PC that has the song in `dir` open, when it is another than `me` and has not
+/// handed it over: what is asked before a song is opened. It may wait for the drive.
+pub fn open_elsewhere(dir: &Path, me: PcId) -> CmdResult<Option<Mark>> {
     let marks = Marks::read(dir)?;
-    Ok(marks
-        .elsewhere(Pc::this().id)
-        .filter(|m| m.state == Opened::Open)
-        .cloned())
+    let Some(m) = marks.elsewhere(me).filter(|m| m.state == Opened::Open) else {
+        return Ok(None);
+    };
+    // Handed over the network, and its mark not come yet. One that cannot be read now is asked
+    // about.
+    let got = matches!(super::onward::received(dir, me, &m.opening), Ok(Some(_)));
+    Ok((!got).then(|| m.clone()))
 }
 
 /// What a command or an opening is told while another PC has the song.

@@ -316,7 +316,7 @@ impl Session {
         aside.extend(onward.aside.into_iter().map(Arc::new));
 
         if *self.current != *saved {
-            self.push_state((*saved).clone(), "project.reload", json!({}));
+            self.push_state((*saved).clone(), super::RELOAD, json!({}));
         }
         self.saved_step = self.hist.cursor;
         self.saved = Some(self.current.clone());
@@ -340,7 +340,7 @@ impl Session {
                 }
                 self.push_state(n.song, TAKE_OVER, args);
             }
-            if let Some(id) = put_aside {
+            if let Some(id) = &put_aside {
                 self.notices.push(format!(
                     "ほかで保存された曲から始めました。{} に残っていた未保存の編集は、バージョン {id} に残しました",
                     m.name
@@ -348,6 +348,7 @@ impl Session {
             }
             self.arrival = Some(Arrival {
                 from: m,
+                aside: put_aside,
                 source,
                 at_ms,
                 whole,
@@ -674,7 +675,8 @@ impl Session {
         }
         let store = self.store.clone().ok_or_else(no_store)?;
         let (saved, _, _) = store.read_project_hashed_report()?;
-        for n in (self.hist.first..=self.hist.cursor).rev().take(HOLDS) {
+        let root = self.hist.index().root(self.hist.cursor);
+        for n in (root..=self.hist.cursor).rev().take(HOLDS) {
             if alike(&*self.state_at(n)?, &saved) {
                 return Ok(None);
             }

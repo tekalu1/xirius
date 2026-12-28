@@ -417,3 +417,162 @@ fn a_draft_one_pc_put_aside_is_not_gone_on_from_by_the_next() {
     assert_eq!(names(&e), ["saved", "X", "Y", "W"]);
     assert_eq!(e.arrival().unwrap().source, Source::History);
 }
+
+/// A number of the history is used again once its step is undone, and what is at the step saved is
+/// written over by a song another PC saved: a state may come without the list that names it.
+#[test]
+fn states_of_two_times_are_not_taken_for_one_history() {
+    // Another edit takes the number of one undone.
+    let (_tmp, a_dir, b_dir) = two_folders();
+    let mut b = made(&b_dir, B);
+    add(&mut b, "X");
+    let n = b.cursor();
+    add(&mut b, "Y");
+    b.store().unwrap();
+    bring(&b_dir, &a_dir, |_| true);
+    b.undo(2).unwrap();
+    add(&mut b, "Z");
+    assert_eq!(b.cursor(), n);
+    b.save().unwrap();
+    let state = format!("history/{n}.json");
+    bring(&b_dir, &a_dir, |f| f == "project.json" || f == state);
+    let mut a = open(&a_dir, A, b.opening()).unwrap();
+    assert_eq!(names(&a), ["saved", "Z"]);
+    assert!(!a.arrival().unwrap().whole);
+    assert!(drafts(&a).contains(&list(&["saved", "X", "Y"])));
+    // Once the list is there too, it is one history again.
+    add(&mut b, "W");
+    b.store().unwrap();
+    let c_dir = b_dir.with_file_name("c");
+    bring(&b_dir, &c_dir, |_| true);
+    let c = open(&c_dir, C, b.opening()).unwrap();
+    assert_eq!(names(&c), ["saved", "Z", "W"]);
+    add(&mut a, "ends");
+
+    // The song another PC saved takes the place of the state at the step saved.
+    let (_tmp, a_dir, b_dir) = two_folders();
+    let mut b = made(&b_dir, B);
+    let saved = b.cursor();
+    add(&mut b, "X");
+    b.store().unwrap();
+    bring(&b_dir, &a_dir, |_| true);
+    let mut a = open(&a_dir, A, b.opening()).unwrap();
+    b.simulate_crash();
+    a.discard_unsaved().unwrap();
+    add(&mut a, "Y");
+    a.save().unwrap();
+    std::fs::remove_file(b_dir.join("history/lock")).ok();
+    bring(&a_dir, &b_dir, |f| f == "project.json");
+    let c_dir = b_dir.with_file_name("c");
+    bring(&b_dir, &c_dir, |_| true);
+    let mut b = open(&b_dir, B, None).unwrap();
+    b.clear_recovery();
+    b.start_from_saved().unwrap();
+    assert_eq!(names(&b), ["saved", "Y"]);
+    b.store().unwrap();
+    let state = format!("history/{saved}.json");
+    bring(&b_dir, &c_dir, |f| f == state || f.ends_with("open.json"));
+    let c = open(&c_dir, C, b.opening()).unwrap();
+    assert_eq!(names(&c), ["saved", "Y"]);
+    assert!(!c.arrival().unwrap().whole);
+}
+
+/// B took in another file over X, which A had taken and saved meanwhile: X is in B's history, but
+/// not in what B went on to.
+#[test]
+fn a_state_a_reload_went_back_from_is_not_what_the_song_went_on_from() {
+    for reopened in [false, true] {
+        let (_tmp, a_dir, b_dir) = two_folders();
+        let mut b = made(&b_dir, B);
+        let before = b.project().clone();
+        add(&mut b, "X");
+        b.store().unwrap();
+        bring(&b_dir, &a_dir, |_| true);
+        let mut a = open(&a_dir, A, b.opening()).unwrap();
+        a.save().unwrap();
+
+        let mut other = Session::new("Night Walk");
+        other.amend(|p| *p = before).unwrap();
+        add(&mut other, "other");
+        Store::new(&b_dir).write_project(other.project()).unwrap();
+        if reopened {
+            // Its unsaved X is kept as a draft, and the file takes the place of the state saved.
+            drop(b);
+            b = open(&b_dir, B, None).unwrap();
+            b.start_from_saved().unwrap();
+        } else {
+            let who = xirius_core::command::Author::Human;
+            b.reload_from_disk(&who).unwrap().unwrap();
+        }
+        add(&mut b, "W");
+        assert_eq!(names(&b), ["saved", "other", "W"]);
+        b.store().unwrap();
+
+        let c_dir = b_dir.with_file_name("c");
+        bring(&b_dir, &c_dir, |_| true);
+        bring(&a_dir, &c_dir, |f| f == "project.json");
+        let c = open(&c_dir, C, b.opening()).unwrap();
+        assert_eq!(names(&c), ["saved", "X"]);
+        assert!(drafts(&c).contains(&list(&["saved", "other", "W"])));
+
+        // B itself, whose own history it is, once it has gone down. A's mark has not come.
+        b.simulate_crash();
+        bring(&a_dir, &b_dir, |f| {
+            f == "project.json" || f.starts_with("pc-") && !f.ends_with("open.json")
+        });
+        let b = open(&b_dir, B, None).unwrap();
+        assert_eq!(names(&b), ["saved", "X"]);
+        assert!(drafts(&b).contains(&list(&["saved", "other", "W"])));
+    }
+}
+
+/// The PC went down between the number of the step saved and that step.
+#[test]
+fn a_step_that_takes_the_number_of_one_that_was_not_written_is_not_saved() {
+    let (_tmp, a_dir, b_dir) = two_folders();
+    let a = made(&a_dir, A);
+    bring(&a_dir, &b_dir, |_| true);
+    let mut b = open(&b_dir, B, a.opening()).unwrap();
+    add(&mut b, "X");
+    let n = b.cursor();
+    let rel = b.store().unwrap().history_rel();
+    b.simulate_crash();
+    let lane = b_dir.join(rel).join("lane.json");
+    std::fs::write(lane, json!({ "saved_step": n + 1 }).to_string()).unwrap();
+
+    let mut b = open(&b_dir, B, None).unwrap();
+    assert_eq!(names(&b), ["saved", "X"]);
+    add(&mut b, "Y");
+    assert_eq!(b.cursor(), n + 1);
+    assert!(b.unsaved());
+    drop(b);
+    let mut b = open(&b_dir, B, None).unwrap();
+    b.start_from_saved().unwrap();
+    assert_eq!(names(&b), ["saved"]);
+    assert!(drafts(&b).contains(&list(&["saved", "X", "Y"])));
+}
+
+/// The same, when the song is asked for while it is open: what A saved is handed over.
+#[test]
+fn a_state_a_reload_went_back_from_is_not_what_a_song_handed_over_holds() {
+    let (_tmp, a_dir, b_dir) = two_folders();
+    let mut b = made(&b_dir, B);
+    let before = b.project().clone();
+    add(&mut b, "X");
+    b.store().unwrap();
+    bring(&b_dir, &a_dir, |_| true);
+    let mut a = open(&a_dir, A, b.opening()).unwrap();
+    a.save().unwrap();
+    let mut other = Session::new("Night Walk");
+    other.amend(|p| *p = before).unwrap();
+    add(&mut other, "other");
+    Store::new(&b_dir).write_project(other.project()).unwrap();
+    let who = xirius_core::command::Author::Human;
+    b.reload_from_disk(&who).unwrap().unwrap();
+    add(&mut b, "W");
+    bring(&a_dir, &b_dir, |f| f == "project.json");
+    let left = b.leave(Leaving::Asked).unwrap();
+    assert_eq!(names_of(&left.song), ["saved", "X"]);
+    assert_eq!(names_of(&newest_left(&b_dir)), ["saved", "other", "W"]);
+    assert!(left.aside.is_some());
+}

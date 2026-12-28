@@ -24,8 +24,10 @@ use crate::cloud::{files, pc};
 /// read (a look gives up after a second), when two PCs may both still have the song.
 const FOUND: [u64; 6] = [1758, 1769, 2411, 2412, 2418, 2433];
 /// The same of three PCs whose reads fail at times: a song recovered beside a save was handed over
-/// without what was saved, and a draft was gone on from that did not hold what this PC saved.
-const FOUND_HARD: [u64; 2] = [3036, 3070];
+/// without what was saved, and a draft was gone on from that did not hold what this PC saved. From
+/// 3348 on: a state of the history that is of another time than its list, one the song went back
+/// from, and an edit that took the number of the step saved.
+const FOUND_HARD: [u64; 9] = [3036, 3070, 3348, 3428, 3486, 3487, 3569, 3593, 3695];
 /// The seeds of an ordinary run.
 const SEEDS: u64 = 8;
 const STEPS: usize = 90;
@@ -225,6 +227,11 @@ struct World {
     saved: BTreeSet<Vec<u8>>,
     /// `project.json` as it was when each opening of the song was closed.
     closed: BTreeMap<String, Vec<u8>>,
+    /// What was saved where a song handed over was opened that does not hold it: a PC saved the
+    /// song before it saw that another had taken it, and neither the one that handed it over nor
+    /// the one that got it can tell that from a save that is only older. It stays a step, and a
+    /// version of the PC that saved it.
+    over: BTreeSet<BTreeSet<String>>,
     log: Vec<String>,
     faults: Option<Arc<Faults>>,
     #[cfg(feature = "test-io")]
@@ -233,13 +240,6 @@ struct World {
 
 fn names(p: &Project) -> BTreeSet<String> {
     p.tracks.values().map(|t| t.name.clone()).collect()
-}
-
-/// Nobody undoes here: a song that does not hold what is saved in `dir` has gone back from it.
-fn goes_on_from_saved(dir: &Path, song: &Project) {
-    let saved = names(&Store::new(dir).read_project().unwrap());
-    let now = names(song);
-    assert!(saved.is_subset(&now), "gone back from {saved:?} to {now:?}");
 }
 
 /// The tracks of every state and version in the song's folder that can be read.
@@ -270,6 +270,17 @@ fn kept(dir: &Path) -> BTreeSet<String> {
 }
 
 impl World {
+    /// Nobody undoes here: a song that does not hold what is saved in `dir` has gone back from it,
+    /// unless a song handed over was opened over that ([`World::over`]).
+    fn goes_on_from_saved(&self, dir: &Path, song: &Project) {
+        let saved = names(&Store::new(dir).read_project().unwrap());
+        let now = names(song);
+        assert!(
+            saved.is_subset(&now) || self.over.contains(&saved),
+            "gone back from {saved:?} to {now:?}"
+        );
+    }
+
     fn new(root: &Path, seed: u64, kind: Kind) -> World {
         let mut random = Random(seed);
         let n = 2 + random.below(2);
@@ -312,6 +323,7 @@ impl World {
             edits: Vec::new(),
             saved: BTreeSet::new(),
             closed: BTreeMap::new(),
+            over: BTreeSet::new(),
             log: Vec::new(),
         };
         w.desks[0].song = Some(first);
@@ -480,7 +492,7 @@ impl World {
     fn check_arrival(&self, dir: &Path, before: &Marks, me: usize, song: &Session) {
         // What the other PC did not say is all of it goes on from what is saved here.
         if song.arrival().is_some_and(|a| !a.whole) {
-            goes_on_from_saved(dir, song.project());
+            self.goes_on_from_saved(dir, song.project());
         }
         if self.faults.is_some() {
             return;
@@ -580,7 +592,7 @@ impl World {
                     };
                     drop(held);
                     // As its own process may have saved it since.
-                    goes_on_from_saved(&self.desks[other].dir, &left.song);
+                    self.goes_on_from_saved(&self.desks[other].dir, &left.song);
                     keep_received(&dir, pc(i as u32).id, &from.opening, &left).unwrap();
                     handed = Some(names(&left.song));
                     self.desks[other].song = None;
@@ -603,6 +615,12 @@ impl World {
                 s
             }
         };
+        if song.arrival().is_some_and(|a| a.whole) {
+            let saved = names(&Store::new(&dir).read_project().unwrap());
+            if !saved.is_subset(&names(song.project())) {
+                self.over.insert(saved);
+            }
+        }
         // One that goes on from this PC's own history may be ahead of what is saved or, once
         // recovered, beside it.
         if song.recovery().is_none() {

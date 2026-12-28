@@ -1229,7 +1229,7 @@ fn a_state_only_repair_is_announced_too() {
             split(50, vec![vec![RackNode::Plugin(PluginId(99))], vec![]]),
         ],
     });
-    store.write_state(cursor, &bad).unwrap();
+    store.write_state(cursor, 0, &bad).unwrap();
     let s = Session::open(&dir).unwrap();
     assert!(
         s.notices.iter().any(|n| n.contains("ラック")),

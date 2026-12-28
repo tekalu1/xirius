@@ -58,7 +58,7 @@ use sha2::{Digest, Sha256};
 use crate::error::{CmdError, CmdResult, ErrorCode};
 use crate::model::Project;
 use crate::session::holder::{self, Held, PcId};
-use crate::session::{AiPermission, Step};
+use crate::session::{AiPermission, RELOAD, Step, is_zero};
 
 pub const FORMAT: &str = "xirius-project";
 pub const FORMAT_VERSION: u32 = 3;
@@ -157,6 +157,9 @@ struct ProjectFile {
 #[derive(Serialize, Deserialize)]
 struct RawProjectFile {
     format_version: u32,
+    /// Of a state of the history: [`HistoryIndex::id`].
+    #[serde(default, skip_serializing_if = "is_zero")]
+    id: u64,
     project: Value,
 }
 
@@ -341,9 +344,43 @@ pub struct HistoryIndex {
     /// as a version.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unread: Vec<u64>,
+    /// [`HistoryIndex::id`] of the state `first`.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub first_id: u64,
+}
+
+/// A number no other state of a history has. Never 0.
+pub(crate) fn new_state_id() -> u64 {
+    use std::hash::{BuildHasher, Hasher};
+    let random = std::collections::hash_map::RandomState::new()
+        .build_hasher()
+        .finish();
+    random.max(1)
 }
 
 impl HistoryIndex {
+    /// Which state `n` it names, written with the state too: a number is used again once its step
+    /// is undone, and where a service brings the files one at a time, the state there may be of
+    /// another time than this list (PRJ-036). 0 for one an older Xirius made.
+    pub fn id(&self, n: u64) -> u64 {
+        match n.checked_sub(self.first) {
+            Some(0) => self.first_id,
+            Some(i) => self.steps.get(i as usize - 1).map_or(0, |s| s.id),
+            None => 0,
+        }
+    }
+
+    /// The oldest state that `at` came from by edits: `project.json` as it was read took the place
+    /// of the song there, and nothing of the states before it need be in the ones after.
+    pub fn root(&self, at: u64) -> u64 {
+        let steps = at.saturating_sub(self.first) as usize;
+        let steps = &self.steps[..steps.min(self.steps.len())];
+        let read = steps
+            .iter()
+            .rposition(|s| s.from_file || s.command == RELOAD);
+        self.first + read.map_or(0, |i| i as u64 + 1)
+    }
+
     /// The number of its last state.
     pub fn last(&self) -> u64 {
         self.first + self.steps.len() as u64
@@ -860,7 +897,8 @@ impl Store {
         format!("{}/index.json", self.history_rel())
     }
 
-    pub fn write_state(&self, abs: u64, p: &Project) -> CmdResult<()> {
+    /// Writes state `abs`, whose [`HistoryIndex::id`] is `id`.
+    pub fn write_state(&self, abs: u64, id: u64, p: &Project) -> CmdResult<()> {
         let mut v = serde_json::to_value(p).map_err(|e| CmdError::io(e.to_string()))?;
         let mut blobs = Vec::new();
         extract_blobs(&mut v, &mut blobs);
@@ -881,6 +919,7 @@ impl Store {
         }
         let f = RawProjectFile {
             format_version: HISTORY_FORMAT_VERSION,
+            id,
             project: v,
         };
         let bytes = serde_json::to_vec(&f).map_err(|e| CmdError::io(e.to_string()))?;
@@ -891,12 +930,26 @@ impl Store {
         Ok(self.read_state_report(abs)?.0)
     }
 
+    /// State `abs` as `index` names it; none when the one there is of another time.
+    pub fn read_state_of(&self, index: &HistoryIndex, abs: u64) -> CmdResult<Option<Project>> {
+        let (p, _, id) = self.read_state_whole(abs)?;
+        Ok((id == index.id(abs)).then_some(p))
+    }
+
     /// A history state, repaired the way a song is read (PRJ-026), with the
     /// rows of what the repair changed.
     pub fn read_state_report(
         &self,
         abs: u64,
     ) -> CmdResult<(Project, Vec<crate::track_preset::Adjust>)> {
+        let (p, rows, _) = self.read_state_whole(abs)?;
+        Ok((p, rows))
+    }
+
+    fn read_state_whole(
+        &self,
+        abs: u64,
+    ) -> CmdResult<(Project, Vec<crate::track_preset::Adjust>, u64)> {
         let rel = self.state_rel(abs);
         let bytes = self.read_bytes(&rel)?;
         let mut f: RawProjectFile =
@@ -916,7 +969,7 @@ impl Store {
             p.migrate_folder_rows();
         }
         p.validate().map_err(|e| Self::corrupt(&rel, e.message))?;
-        Ok((p, rows))
+        Ok((p, rows, f.id))
     }
 
     /// A history state with the blobs it points to left unread: each long text held in

@@ -66,6 +66,7 @@ pub(super) enum Job {
     State {
         store: Store,
         n: u64,
+        id: u64,
         state: Arc<Project>,
     },
     /// The first state of a history started afresh on open, and that it is the one saved: the
@@ -73,6 +74,7 @@ pub(super) enum Job {
     Base {
         store: Store,
         n: u64,
+        id: u64,
         state: Arc<Project>,
         manifest: Manifest,
     },
@@ -107,7 +109,7 @@ fn run(job: Job) -> CmdResult<()> {
             if let Some(b) = before {
                 store.write_index(&b)?;
             }
-            store.write_state(n, &state)?;
+            store.write_state(n, index.id(n), &state)?;
             store.write_index(&index)?;
             for abs in remove {
                 store.remove_state(abs);
@@ -136,14 +138,20 @@ fn run(job: Job) -> CmdResult<()> {
             store.count_version(&manifest)?;
             store.prune_auto(AUTO_KEEP)?;
         }
-        Job::State { store, n, state } => store.write_state(n, &state)?,
+        Job::State {
+            store,
+            n,
+            id,
+            state,
+        } => store.write_state(n, id, &state)?,
         Job::Base {
             store,
             n,
+            id,
             state,
             manifest,
         } => {
-            store.write_state(n, &state)?;
+            store.write_state(n, id, &state)?;
             // The manifest is every PC's: only the one whose step is in it writes it.
             if store.is_first() {
                 store.count_version(&manifest)?;

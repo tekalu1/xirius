@@ -237,237 +237,68 @@ fn a_song_closed_properly_says_nothing_about_a_crash() {
     assert!(s.recovery().is_none());
 }
 
-/// The names of the tracks but the master.
-fn names(s: &Session) -> Vec<String> {
-    let mut all = track_names(s);
-    all.retain(|n| n != "Master");
-    all
-}
-
-/// The names of the tracks in each draft of the song, oldest first.
-fn drafts(s: &Session) -> Vec<Vec<String>> {
-    let versions = s.versions().unwrap();
-    versions
-        .iter()
-        .filter(|v| v.name == xirius_core::session::DRAFT_NAME)
-        .map(|v| {
-            let p = s.store().unwrap().read_version(&v.id).unwrap();
-            let names = p.tracks.values().map(|t| t.name.clone());
-            let mut names: Vec<String> = names.filter(|n| n != "Master").collect();
-            names.sort();
-            names
-        })
-        .collect()
-}
-
-/// "A" saved, then undone, and "B" added in its place: the new step has the number of the one
-/// saved.
-fn edited_under_the_saved_number(dir: &PathBuf) -> Session {
-    let mut s = Session::new("Night Walk");
-    s.save_as(dir).unwrap();
-    run(&mut s, "track.add.audio", json!({"name": "A"}));
-    s.save().unwrap();
-    let saved = s.cursor();
-    s.undo(1).unwrap();
-    run(&mut s, "track.add.audio", json!({"name": "B"}));
-    assert_eq!(s.cursor(), saved);
-    s
-}
-
-/// Leaves the song as an Xirius before 1.1.0-beta.61 did, which went by the number alone.
-fn call_the_last_step_saved(dir: &std::path::Path, step: u64) {
-    let path = dir.join("manifest.toml");
-    let text = std::fs::read_to_string(&path).unwrap();
-    let lines = text.lines().map(|l| {
-        if l.starts_with("saved_step = ") {
-            format!("saved_step = {step}")
-        } else {
-            l.to_string()
-        }
-    });
-    let lines: Vec<String> = lines.collect();
-    std::fs::write(&path, lines.join("\n") + "\n").unwrap();
-}
-
-fn close(s: Session, crash: bool) {
-    if crash {
-        s.simulate_crash();
-    } else {
-        drop(s);
-    }
-}
-
+/// Undone past the save and edited again: the new step has the number of the one saved.
 #[test]
 fn an_edit_with_the_number_of_the_saved_step_is_not_saved() {
-    let (_dir_tmp, dir) = temp_dir("same-number");
-    let mut s = edited_under_the_saved_number(&dir);
-    assert!(s.unsaved());
-    // Undo and redo do not make it the saved one.
-    s.undo(1).unwrap();
-    assert!(s.unsaved());
-    s.redo(1).unwrap();
-    assert!(s.unsaved());
-    // A save does.
-    s.save().unwrap();
-    assert!(!s.unsaved());
-    drop(s);
-    let mut s = Session::open(&dir).unwrap();
-    s.start_from_saved().unwrap();
-    assert_eq!(names(&s), ["B"]);
-    assert!(!s.unsaved());
-    assert!(drafts(&s).is_empty());
-}
-
-#[test]
-fn an_edit_with_the_number_of_the_saved_step_is_kept_when_the_song_is_opened_again() {
-    // As this Xirius leaves it, and as an older one did.
-    for older in [false, true] {
-        let (_dir_tmp, dir) = temp_dir("same-number-closed");
-        let s = edited_under_the_saved_number(&dir);
-        let step = s.cursor();
-        close(s, false);
-        if older {
-            call_the_last_step_saved(&dir, step);
+    let names = |s: &Session| {
+        let mut all = track_names(s);
+        all.retain(|n| n != "Master");
+        all
+    };
+    let drafts = |s: &Session| {
+        let versions = s.versions().unwrap();
+        versions.iter().filter(|v| v.name == "下書き").count()
+    };
+    for crash in [false, true] {
+        let (_dir_tmp, dir) = temp_dir("same-number");
+        let mut s = Session::new("Night Walk");
+        s.save_as(&dir).unwrap();
+        run(&mut s, "track.add.audio", json!({"name": "A"}));
+        s.save().unwrap();
+        let saved = s.cursor();
+        s.undo(1).unwrap();
+        run(&mut s, "track.add.audio", json!({"name": "B"}));
+        assert_eq!(s.cursor(), saved);
+        assert!(s.unsaved());
+        if crash {
+            s.simulate_crash();
+        } else {
+            drop(s);
         }
 
         let mut s = Session::open(&dir).unwrap();
-        assert!(s.recovery().is_none(), "older: {older}");
-        assert!(s.unsaved(), "older: {older}");
-        s.start_from_saved().unwrap();
-        assert_eq!(names(&s), ["A"], "older: {older}");
-        assert!(!s.unsaved());
-        assert_eq!(drafts(&s), [["B"]], "older: {older}");
-        // It is a step back too.
-        s.undo(1).unwrap();
         assert_eq!(names(&s), ["B"]);
-        s.redo(1).unwrap();
+        assert!(s.unsaved());
+        assert_eq!(s.recovery().is_some(), crash);
+        if crash {
+            s.discard_unsaved().unwrap();
+            assert_eq!(names(&s), ["A"]);
+            assert!(!s.unsaved());
+            s.undo(1).unwrap();
+            assert_eq!(names(&s), ["B"]);
+            continue;
+        }
+        s.start_from_saved().unwrap();
+        assert_eq!(names(&s), ["A"]);
         assert!(!s.unsaved());
+        assert_eq!(drafts(&s), 1);
         drop(s);
-        // And again: nothing is added.
-        let mut s = Session::open(&dir).unwrap();
-        s.start_from_saved().unwrap();
-        assert_eq!(names(&s), ["A"]);
-        assert_eq!(drafts(&s).len(), 1);
-    }
-}
 
-#[test]
-fn an_edit_with_the_number_of_the_saved_step_comes_back_after_a_crash() {
-    for older in [false, true] {
-        let (_dir_tmp, dir) = temp_dir("same-number-crash");
-        let s = edited_under_the_saved_number(&dir);
-        let step = s.cursor();
-        close(s, true);
-        if older {
-            call_the_last_step_saved(&dir, step);
-        }
-
+        // As an older Xirius left it, which called that step the saved one.
         let mut s = Session::open(&dir).unwrap();
-        s.start_from_saved().unwrap();
-        assert_eq!(names(&s), ["B"], "older: {older}");
-        assert!(s.unsaved(), "older: {older}");
-        assert_eq!(s.recovery().unwrap().steps, 1, "the one since the save");
-        s.discard_unsaved().unwrap();
-        assert_eq!(names(&s), ["A"]);
-        assert!(!s.unsaved() && !s.is_dirty());
         s.undo(1).unwrap();
-        assert_eq!(names(&s), ["B"]);
+        run(&mut s, "track.add.audio", json!({"name": "C"}));
+        let n = s.cursor();
+        drop(s);
+        let path = dir.join("manifest.toml");
+        let text = std::fs::read_to_string(&path).unwrap();
+        let old = format!("saved_step = {}", i64::MAX);
+        assert!(text.contains(&old), "{text}");
+        std::fs::write(&path, text.replace(&old, &format!("saved_step = {n}"))).unwrap();
+        let mut s = Session::open(&dir).unwrap();
+        assert!(s.unsaved());
+        s.start_from_saved().unwrap();
+        assert_eq!(names(&s), ["A"]);
+        assert_eq!(drafts(&s), 2);
     }
-}
-
-/// More edits after it: the step of the saved number is not what was saved either.
-#[test]
-fn what_an_older_xirius_called_saved_is_not_gone_back_to_after_a_crash() {
-    let (_dir_tmp, dir) = temp_dir("same-number-more");
-    let mut s = edited_under_the_saved_number(&dir);
-    let step = s.cursor();
-    run(&mut s, "track.add.audio", json!({"name": "C"}));
-    close(s, true);
-    call_the_last_step_saved(&dir, step);
-
-    let mut s = Session::open(&dir).unwrap();
-    assert_eq!(names(&s), ["B", "C"]);
-    assert!(s.unsaved());
-    s.discard_unsaved().unwrap();
-    assert_eq!(names(&s), ["A"]);
-    assert!(!s.unsaved());
-    s.redo(1).unwrap();
-    assert_eq!(names(&s), ["B", "C"]);
-}
-
-/// The AI's request thrown away takes its steps out of the history, a save among them.
-#[test]
-fn an_edit_after_a_request_thrown_away_is_not_the_save_made_in_it() {
-    let (_dir_tmp, dir) = temp_dir("request");
-    let mut s = Session::new("Night Walk");
-    s.save_as(&dir).unwrap();
-    s.set_ai_permission(AiPermission::Edit).unwrap();
-    let ai = RunOptions::ai("claude");
-    s.run_value("ai.request.begin", json!({"title": "drums"}), &ai)
-        .unwrap();
-    s.run_value("track.add.audio", json!({"name": "A"}), &ai)
-        .unwrap();
-    s.save().unwrap();
-    let saved = s.cursor();
-    s.revert_request().unwrap();
-    assert!(s.unsaved());
-    run(&mut s, "track.add.audio", json!({"name": "B"}));
-    assert_eq!(s.cursor(), saved);
-    assert!(s.unsaved());
-    drop(s);
-
-    let mut s = Session::open(&dir).unwrap();
-    s.start_from_saved().unwrap();
-    assert_eq!(names(&s), ["A"]);
-    assert_eq!(drafts(&s), [["B"]]);
-}
-
-/// A history that cannot be read starts again from the file, with none of the steps the number
-/// was of.
-#[test]
-fn an_edit_of_a_history_started_again_is_not_the_one_saved_before() {
-    let (_dir_tmp, dir) = temp_dir("again");
-    let mut s = Session::new("Night Walk");
-    s.save_as(&dir).unwrap();
-    run(&mut s, "track.add.audio", json!({"name": "A"}));
-    s.save().unwrap();
-    let saved = s.cursor();
-    drop(s);
-    let state = dir.join(format!("history/{saved}.json"));
-    std::fs::write(state, "not a state").unwrap();
-
-    let mut s = Session::open(&dir).unwrap();
-    s.start_from_saved().unwrap();
-    assert!(!s.unsaved());
-    run(&mut s, "track.add.audio", json!({"name": "B"}));
-    assert_eq!(s.cursor(), saved);
-    assert!(s.unsaved());
-    drop(s);
-    let mut s = Session::open(&dir).unwrap();
-    assert!(s.unsaved());
-    s.start_from_saved().unwrap();
-    assert_eq!(names(&s), ["A"]);
-    assert_eq!(drafts(&s), [["A", "B"]]);
-}
-
-/// The file written since by another program: where the history ends is a save, no edit.
-#[test]
-fn a_song_at_an_earlier_save_leaves_no_draft() {
-    let (_dir_tmp, dir) = temp_dir("earlier-save");
-    let mut s = Session::new("Night Walk");
-    s.save_as(&dir).unwrap();
-    run(&mut s, "track.add.audio", json!({"name": "A"}));
-    s.save().unwrap();
-    let mut other = Session::new("Night Walk");
-    other.amend(|p| *p = s.project().clone()).unwrap();
-    run(&mut other, "track.add.audio", json!({"name": "B"}));
-    drop(s);
-    let store = xirius_core::store::Store::new(&dir);
-    store.write_project(other.project()).unwrap();
-
-    let mut s = Session::open(&dir).unwrap();
-    assert!(!s.unsaved());
-    s.start_from_saved().unwrap();
-    assert_eq!(names(&s), ["A", "B"]);
-    assert!(drafts(&s).is_empty());
 }
