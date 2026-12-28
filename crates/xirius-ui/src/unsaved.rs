@@ -57,7 +57,7 @@ pub(crate) struct DraftAsk {
     pub ago: String,
 }
 pub(crate) struct Question {
-    pending: Pending,
+    pub(crate) pending: Pending,
     /// The button the keys are on, counted from the left.
     pub(crate) focus: usize,
 }
