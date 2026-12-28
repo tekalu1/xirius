@@ -9235,7 +9235,7 @@ area = "PRJ"
 phase = "v1.1"
 source = "2026-12-28 の持ち主の承認（Issue #275）"
 after = ["PRJ-023", "PRJ-032", "ARC-066"]
-done_when = "曲のフォルダーを同期のサービスで 2 台以上に置いても、別の PC で開いたままの曲を落ちた曲と見なさず、2 台が同じファイルを書かない。形は 3 つの規則で決める（2026-12-28）。(1) 曲の持ち主は番（turn）の一番大きい開き方。開くたびに見えている番の最大 + 1 を自分の印 pc-<id>/open.json に書き、同じ番は開き方の id（乱数 128 bit）で決める。PC の時計は比べない。印は消さない。(2) 履歴と版は PC ごとの置き場所に書く。最初の PC は今までの場所、ほかは pc-<id>/ の下で、ほかの PC の置き場所は読むだけ。(3) project.json・manifest.toml・view.json を書くのは持ち主だけで、書く直前に印を見る（1 秒で答えが無ければ最後に読めた印で決める）。session.lock は番号だけのまま、印の無い曲と 1 台だけの曲と同じ PC の中の動きは今までと同じ。自分より大きい番を見た PC は、下書きを自分の置き場所に残して曲を閉じる。録音中・書き出し中は終わってから、下書きを書けなければ閉じない。続きは、接続で受け取ったもの、前の PC の履歴の最後、版の下書き、保存した状態の順で、読めないものは次へ進み、保存した状態の上に 1 手（「ほかの PC の続き」）として積む。人が保存するまで project.json は変わらない。元に戻す履歴は PC をまたいで続かない。CLI・MCP は、別の PC が開いている曲にはその PC の名前と「Xirius の画面で開くと引き継げます」を返して何も書かず、開いたままの間に取られたら次の命令から同じ文を返す。直下を使わない PC の録音・バウンス・フリーズの名前に id の頭を入れ、ほかの PC も開いた曲は自動で片付けない。接続では、登録済みで接続を許した PC どうしで、開き方の id だけを送って閉じてもらい、曲を SHA-256 で確かめて受け取る（PROTOCOL_VERSION は 6 のまま）。画面では、開く前に「閉じてから開く」の窓を出し、前の PC では曲を閉じて知らせを残し、続きが最新と限らないときは時刻を知らせる。遅れ・順番の入れ替わり・途中までの到着をまねる試験で、どの途中でも曲が開けて編集が失われないことを確かめる"
+done_when = "曲のフォルダーを同期のサービスで 2 台以上に置いても、別の PC で開いたままの曲を落ちた曲と見なさず、2 台が同じファイルを書かない。形は 3 つの規則で決める（2026-12-28）。(1) 曲の持ち主は番（turn）の一番大きい開き方。開くたびに見えている番の最大 + 1 を自分の印 pc-<id>/open.json に書き、同じ番は開き方の id（乱数 128 bit）で決める。PC の時計は比べない。印は消さない。(2) 履歴と版は PC ごとの置き場所に書く。最初の PC は今までの場所、ほかは pc-<id>/ の下で、ほかの PC の置き場所は読むだけ。(3) project.json・manifest.toml・view.json を書くのは持ち主だけで、書く直前に印を見る（1 秒で答えが無ければ最後に読めた印で決める）。session.lock は番号だけのまま、印の無い曲と 1 台だけの曲と同じ PC の中の動きは今までと同じ。自分より大きい番を見た PC は、下書きを自分の置き場所に残して曲を閉じる。録音中・書き出し中は終わってから、下書きを書けなければ閉じない。続きは、接続で受け取ったもの、前の PC の履歴の最後、版の下書き、保存した状態の順で、読めないものは次へ進み、保存した状態の上に 1 手（「ほかの PC の続き」）として積む。前の PC の 2 つ以上のプロセスに未保存の編集があれば、採らないほうは下書きに残す。印は続きを自分の履歴に書けてから書き、曲のフォルダーの一覧が読めないときは印なしと見なさずに開かない。保存していないファイル名の変更（file.rename）は、元に戻すか保存した状態から開くとディスクの名前も戻る。人が保存するまで project.json は変わらない。元に戻す履歴は PC をまたいで続かない。CLI・MCP は、別の PC が開いている曲にはその PC の名前と「Xirius の画面で開くと引き継げます」を返して何も書かず、開いたままの間に取られたら次の命令から同じ文を返す。直下を使わない PC の録音・バウンス・フリーズの名前に id の頭を入れ、ほかの PC も開いた曲は自動で片付けない。接続では、登録済みで接続を許した PC どうしで、開き方の id だけを送って閉じてもらい、曲を SHA-256 で確かめて受け取る（PROTOCOL_VERSION は 6 のまま）。画面では、開く前に「閉じてから開く」の窓を出し、前の PC では曲を閉じて知らせを残し、続きが最新と限らないときは時刻を知らせる。遅れ・順番の入れ替わり・途中までの到着をまねる試験で、どの途中でも曲が開けて編集が失われないことを確かめる"
 status = "partial"
 remaining = "画面（xirius-ui）: 開く前の窓、前の PC の側で閉じて知らせる動き、接続の要求に答える側、最新とは限らない知らせ、遠隔で開くときの窓、届いた音声の組み直し。本物の 2 台と同期のサービスでの確認。コマンドラインと MCP、曲のファイルの形、接続の要求と受け渡しは済み"
 note = "PC の id は %LOCALAPPDATA%/Xirius/pc-id に 1 回だけ作る。設定のフォルダー（%APPDATA%・XIRIUS_CONFIG_DIR）は PC をまたぐことも、同じ PC の中で分けることもあるので使わない。試験で 1 台を 2 台にするときは XIRIUS_PC_ID で渡す。2 台とも、この直しの入った版にするまで効かない（古い版は印を知らず、開いたまま書き続ける）"
@@ -9248,13 +9248,20 @@ tests = [
     "xirius-core::it takeover::a_draft_that_cannot_be_written_keeps_the_song_open",
     "xirius-core::it takeover::a_state_that_has_not_come_gives_way_to_the_one_before_it_and_then_to_the_draft",
     "xirius-core::it takeover::a_look_reads_the_marks_only_when_they_change",
+    "xirius-core::it takeover::a_process_left_behind_brings_no_old_state_back",
+    "xirius-core::it takeover::the_song_goes_on_from_any_process_of_the_other_pc_and_the_rest_are_drafts",
+    "xirius-core::it takeover::a_file_renamed_on_the_other_pc_goes_back_with_the_undo_to_what_was_saved",
+    "xirius-core::it takeover::a_file_renamed_and_not_saved_has_its_name_back_when_the_song_starts_from_what_was_saved",
     "xirius-core::it takeover_sync::no_edit_is_lost_whatever_order_the_files_come_in",
     "xirius-core session::holder::tests::a_mark_that_does_not_come_keeps_no_edit_and_no_save_waiting",
+    "xirius-core session::holder::tests::a_song_is_not_opened_while_the_pcs_that_have_it_cannot_be_listed",
+    "xirius-core session::holder::tests::the_mark_waits_for_the_song_to_be_in_the_history_here",
     "xirius-session::it other_pc::audio_made_in_a_place_of_its_own_is_named_after_the_pc_and_the_first_pc_s_as_ever",
     "xirius-session::it other_pc::a_song_another_pc_opened_is_not_cleaned_up_by_itself_once_it_is_closed",
     "xirius-mcp::it takeover::a_song_taken_between_two_commands_is_let_go_with_a_draft_and_the_next_one_is_told",
     "xirius-mcp::it takeover::a_song_taken_while_it_records_is_let_go_once_that_ends",
     "xirius-cli::it takeover_cli::a_song_open_on_another_pc_is_refused_with_its_name_and_nothing_is_written",
+    "xirius-cli::it takeover_cli::nothing_is_played_or_recorded_once_the_song_is_let_go",
     "xirius-remote::it close::a_song_closed_on_the_host_goes_on_where_it_was_asked_for_with_what_was_not_saved",
     "xirius-remote::it close::a_link_cut_or_silent_while_the_song_closes_ends_the_ask",
     "xirius-remote::it close::a_device_operating_the_host_goes_on_while_another_asks",
