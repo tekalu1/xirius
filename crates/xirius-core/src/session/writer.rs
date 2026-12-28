@@ -30,7 +30,7 @@ use crate::store::{HistoryIndex, Manifest, Store, VersionInfo};
 const ERRORS_KEPT: usize = 20;
 
 pub(super) enum Job {
-    /// Saved cursor after adopting an external project; ordered after its step.
+    /// The step saved, ordered after the steps handed over before.
     Manifest {
         store: Store,
         manifest: Manifest,
@@ -69,15 +69,6 @@ pub(super) enum Job {
         id: u64,
         state: Arc<Project>,
     },
-    /// The first state of a history started afresh on open, and that it is the one saved: the
-    /// step kept so far is one of the history before.
-    Base {
-        store: Store,
-        n: u64,
-        id: u64,
-        state: Arc<Project>,
-        manifest: Manifest,
-    },
     /// The blobs no kept state points to go (after a save).
     Prune {
         store: Store,
@@ -95,8 +86,12 @@ fn run(job: Job) -> CmdResult<()> {
             manifest,
             saved_step,
         } => {
-            store.update_manifest(&manifest)?;
-            store.write_saved_step(saved_step)?;
+            // The manifest is every PC's: only the one whose step is in it writes it.
+            if store.is_first() {
+                store.count_version(&manifest)?;
+            } else {
+                store.write_saved_step(saved_step)?;
+            }
         }
         Job::Step {
             store,
@@ -144,21 +139,6 @@ fn run(job: Job) -> CmdResult<()> {
             id,
             state,
         } => store.write_state(n, id, &state)?,
-        Job::Base {
-            store,
-            n,
-            id,
-            state,
-            manifest,
-        } => {
-            store.write_state(n, id, &state)?;
-            // The manifest is every PC's: only the one whose step is in it writes it.
-            if store.is_first() {
-                store.count_version(&manifest)?;
-            } else {
-                store.write_saved_step(manifest.saved_step)?;
-            }
-        }
         Job::Prune {
             store,
             first,

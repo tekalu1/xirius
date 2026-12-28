@@ -627,8 +627,14 @@ impl World {
             self.check_arrival(&dir, &before, i, &song);
         }
         // As a person opens it.
-        if song.arrival().is_none() {
-            song.start_from_saved().unwrap();
+        if song.arrival().is_none()
+            && let Err(e) = song.start_from_saved()
+        {
+            // The mark of a PC that has it could not be read as it was opened, and can be now.
+            let held = Faults::while_on(&self.faults);
+            drop(song);
+            drop(held);
+            return self.told(i, &e);
         }
         let from = song.arrival().map(|a| (a.from.name.clone(), a.source));
         self.note(format!(

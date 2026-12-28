@@ -16,6 +16,7 @@ use serde_json::json;
 use super::holder::{Apart, Mark, Opened, PcId, song_hash};
 use super::opening::io as fs;
 use super::renames::{self, Renames};
+use super::saved::{SAVES, bare, saves};
 use super::{DRAFT_NAME, Left, SAVE_NAME};
 use crate::error::{CmdError, CmdResult};
 use crate::model::Project;
@@ -28,8 +29,6 @@ const EACH: Duration = Duration::from_millis(if cfg!(test) { 500 } else { 5000 }
 const ALL: Duration = Duration::from_secs(30);
 /// How many states are compared with `project.json` to tell which came later.
 const COMPARED: usize = 64;
-/// How many of a place's saves are compared with `project.json`.
-const SAVES: usize = 8;
 /// The song another PC handed over the network, in the folder of the PC that got it.
 const RECEIVED: &str = "received.json";
 
@@ -95,45 +94,6 @@ fn plain(p: &Project) -> Project {
         }
     }
     p
-}
-
-/// [`plain`], without the plugins' own states and values too, which are written into a state of
-/// the history after it was made. A built-in device has none of its own: its values are edits.
-fn bare(p: &Project) -> Project {
-    let mut p = plain(p);
-    p.ara = Default::default();
-    let own = |x: &crate::model::Plugin| {
-        x.format != "builtin" && (x.state.is_some() || !x.params.is_empty())
-    };
-    for t in p.tracks.values_mut() {
-        if t.inserts.iter().any(own) {
-            let inserts = &mut std::sync::Arc::make_mut(t).inserts;
-            for x in inserts.iter_mut().filter(|x| own(x)) {
-                x.state = None;
-                x.params.clear();
-            }
-        }
-    }
-    p
-}
-
-/// Do the two differ in no edit of a person's?
-pub(super) fn same_edits(a: &Project, b: &Project) -> bool {
-    alike(a, b) || bare(a) == bare(b)
-}
-
-/// Does one of the last saves of this PC hold `p`?
-pub(super) fn was_saved(store: &Store, p: &Project) -> bool {
-    let versions = store.own_versions().unwrap_or_default();
-    let saves = versions
-        .iter()
-        .rev()
-        .filter(|v| v.kind == VersionKind::Named && v.name == SAVE_NAME);
-    saves.take(SAVES).any(|v| {
-        store
-            .read_listed_version(v)
-            .is_ok_and(|q| same_edits(&q, p))
-    })
 }
 
 /// Would a person take the two for the same song?
@@ -266,12 +226,7 @@ impl Reader {
     /// When the PC at `place` saved `p`; none when none of its saves holds it.
     fn save_of(&self, dir: &Path, place: Place, p: &Project) -> CmdResult<Option<u64>> {
         let store = Store::at(dir, LaneId { place, k: 0 });
-        let versions = self.versions(&store)?;
-        let saves = versions
-            .iter()
-            .rev()
-            .filter(|v| v.kind == VersionKind::Named && v.name == SAVE_NAME);
-        for v in saves.take(SAVES) {
+        for v in saves(&self.versions(&store)?).take(SAVES) {
             if self.version(&store, v)?.is_some_and(|q| alike(&q, p)) {
                 return Ok(Some(v.created_ms));
             }
@@ -484,10 +439,7 @@ pub(super) fn behind(
         return Ok(false);
     }
     let versions = read.versions(store)?;
-    let save = versions
-        .iter()
-        .rfind(|v| v.kind == VersionKind::Named && v.name == SAVE_NAME);
-    if let Some(v) = save
+    if let Some(v) = saves(&versions).next()
         && made_at(index, index.cursor, 0) > v.created_ms
         && read.version(store, v)?.is_some_and(|p| alike(&p, saved))
     {

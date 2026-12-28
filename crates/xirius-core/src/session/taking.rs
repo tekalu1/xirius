@@ -374,11 +374,8 @@ impl Session {
 
     /// Does the newest save of this PC hold `p`?
     fn saved_here(store: &Store, p: &Project) -> bool {
-        store
-            .own_versions()
-            .unwrap_or_default()
-            .iter()
-            .rfind(|v| v.kind == VersionKind::Named && v.name == SAVE_NAME)
+        saved::saves(&store.own_versions().unwrap_or_default())
+            .next()
             .is_some_and(|v| store.read_listed_version(v).is_ok_and(|q| alike(&q, p)))
     }
 
