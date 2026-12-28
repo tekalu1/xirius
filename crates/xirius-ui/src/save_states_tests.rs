@@ -266,7 +266,11 @@ fn copy_dir(from: &std::path::Path, to: &std::path::Path) {
         if entry.file_type().unwrap().is_dir() {
             copy_dir(&entry.path(), &to);
         } else if entry.file_name() != "lock" {
-            std::fs::copy(entry.path(), to).unwrap();
+            match std::fs::copy(entry.path(), to) {
+                // The window's own temporary file, put in its place meanwhile.
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                copied => drop(copied.unwrap()),
+            }
         }
     }
 }
@@ -700,6 +704,144 @@ fn a_plugin_whose_bytes_change_by_themselves_makes_no_edit_and_no_draft() {
     d.save();
     assert!(d.close(), "the close asks nothing: {}", d.question());
     d.s.transport.reset();
+}
+
+/// Issue #280: a lane on a plug-in whose bytes are never twice the same. The value heard at the
+/// position is not the song's, and a save must not take it for a change of the song's: the
+/// plug-in answers every save, however many follow, and a patch chosen in its window without a
+/// word (PLG-057) is in the next one.
+fn a_lane_leaves_every_save_its_answer(answers: &str, base: bool, playing: bool) {
+    let mut d = Desk::new("xirius-ui-save-lane-");
+    if base {
+        assert!(d.s.run_command(
+            "plugin.param.set",
+            json!({ "id": d.spoiled.to_string(), "param": "Gain", "value": 0.9 })
+        ));
+    }
+    let track =
+        d.s.project()
+            .tracks
+            .values()
+            .find(|t| t.name == "Vocal")
+            .unwrap()
+            .id;
+    for (at, value) in [(0, 0.25), (7680, 0.75)] {
+        assert!(d.s.run_command(
+            "auto.point.add",
+            json!({ "track": track.to_string(), "target": format!("param:{}:Gain", d.spoiled),
+                "at": at, "value": value })
+        ));
+    }
+    d.answers(answers);
+    if !playing {
+        assert!(d.s.toggle_play());
+    }
+    let mut last = state(&d.s.project(), d.spoiled);
+    for n in 1..=10 {
+        d.s.toast = None;
+        d.save();
+        assert_eq!(d.told(), None, "save {n} left it out");
+        let now = state(&d.file(), d.spoiled);
+        assert_ne!(now, last, "save {n} has what it holds");
+        last = now;
+    }
+    for patch in [77u32, 78] {
+        d.answers(&format!("patch={patch}"));
+        d.save();
+        assert_eq!(d.told(), None, "the save after its patch changed");
+        let saved = xirius_plugins::decode_state(&state(&d.file(), d.spoiled).unwrap()).unwrap();
+        assert_eq!(saved.component[..4], patch.to_le_bytes());
+    }
+    d.end();
+}
+
+#[test]
+fn a_lane_on_a_plugin_leaves_every_save_its_answer() {
+    a_lane_leaves_every_save_its_answer("volatile", true, false);
+}
+#[test]
+fn a_lane_without_a_value_of_the_songs_leaves_every_save_its_answer() {
+    a_lane_leaves_every_save_its_answer("volatile", false, false);
+}
+#[test]
+fn a_lane_on_a_plugin_that_tells_of_each_value_leaves_every_save_its_answer() {
+    a_lane_leaves_every_save_its_answer("volatile tells", true, false);
+}
+#[test]
+fn a_lane_that_plays_leaves_every_save_its_answer() {
+    a_lane_leaves_every_save_its_answer("volatile tells", true, true);
+}
+
+/// Saves until the new mix a change asked for plays, and three times more, with a patch no word
+/// was said of: every save has it (PLG-057).
+fn the_new_mix_leaves_every_save_its_answer(mut d: Desk, gain: Option<f64>) {
+    d.step();
+    d.frames("the new mix", |s| {
+        !s.input_blocked() && !s.transport.host().unwrap().swap_pending()
+    });
+    let host = d.s.transport.host().unwrap();
+    assert!(!host.has_failed_graph(), "{:?}", d.s.error);
+    assert_eq!(d.s.error, None);
+    for patch in [77u32, 78, 79] {
+        d.answers(&format!("patch={patch}"));
+        d.save();
+        assert_eq!(d.told(), None, "the save of patch {patch}");
+        let song = d.file();
+        let saved = xirius_plugins::decode_state(&state(&song, d.spoiled).unwrap()).unwrap();
+        assert_eq!(saved.component[..4], patch.to_le_bytes());
+        let x = song
+            .tracks
+            .values()
+            .flat_map(|t| &t.inserts)
+            .find(|x| x.id == d.spoiled)
+            .unwrap();
+        // The plug-in keeps it as an `f32`.
+        let kept = x.params.get("Gain").map(|v| *v as f32);
+        assert_eq!(kept, gain.map(|v| v as f32));
+    }
+    d.end();
+}
+
+/// A value and a plug-in more in the same step: the new mix is made with the value, and the
+/// plug-in still answers.
+#[test]
+fn a_value_that_comes_with_a_new_mix_leaves_every_save_its_answer() {
+    let mut d = Desk::new("xirius-ui-save-value-mix-");
+    let song = d.s.project();
+    let (track, sound) = song
+        .tracks
+        .iter()
+        .find_map(|(id, t)| {
+            let x = t.inserts.iter().find(|x| x.id == d.sound)?;
+            Some((*id, x.clone()))
+        })
+        .unwrap();
+    assert!(d.s.run_command(
+        "ai.batch",
+        json!({ "commands": [
+            { "command": "plugin.param.set",
+              "args": { "id": d.spoiled.to_string(), "param": "Gain", "value": 0.9 } },
+            { "command": "plugin.add",
+              "args": { "track": track.to_string(), "name": sound.name, "kind": "effect",
+                "format": "clap", "uid": sound.uid } },
+        ] })
+    ));
+    the_new_mix_leaves_every_save_its_answer(d, Some(0.9));
+}
+
+/// The song's first value for a parameter, undone: the song names none, so the plug-in is
+/// opened again without it.
+#[test]
+fn a_first_value_undone_leaves_every_save_its_answer() {
+    let mut d = Desk::new("xirius-ui-save-value-undone-");
+    assert!(d.s.run_command(
+        "plugin.param.set",
+        json!({ "id": d.spoiled.to_string(), "param": "Gain", "value": 0.9 })
+    ));
+    d.step();
+    let g = d.s.geometry(1600.0, 1000.0);
+    d.s.undo(&g);
+    the_new_mix_leaves_every_save_its_answer(d, None);
 }
 
 /// A write that failed before (UI-288) does not hold the close back either: the usual question

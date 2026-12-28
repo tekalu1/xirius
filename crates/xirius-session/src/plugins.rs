@@ -229,6 +229,29 @@ struct Remote {
     placement: PluginIsolation,
     owner: String,
     applied: Plugin,
+    owed: Owed,
+}
+
+/// A change of the song's that has moved the plugin's intent on
+/// ([`PluginServer::invalidate`]) and has not been sent. Its host is still at the intent
+/// before, so every state it answers with is out of date until the values go to it
+/// ([`apply_remote`]) or the plugin is opened again (PLG-057).
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Owed {
+    replace: bool,
+    params: std::collections::BTreeSet<String>,
+}
+
+impl Remote {
+    fn invalidate(&mut self, replace: bool, params: &[String]) {
+        self.server.invalidate(&self.link, replace, params);
+        self.owed.replace |= replace;
+        self.owed.params.extend(params.iter().cloned());
+    }
+
+    fn owes(&self) -> bool {
+        self.owed != Owed::default()
+    }
 }
 
 /// The instance that plays a plugin while the build in progress opens it in another host
@@ -537,11 +560,14 @@ struct Values {
     params: Vec<(String, f64)>,
 }
 
+/// Gives the plugin the values of `x` it does not have, and every one it is owed even when it
+/// has it already: the value heard from a lane can be the one the song now asks for. `false`
+/// when only opening it again does.
 fn apply_remote(r: &mut Remote, x: &Plugin) -> bool {
     if r.applied.isolation != x.isolation {
         return false;
     }
-    if r.applied.state == x.state && r.applied.params == x.params {
+    if !r.owes() && r.applied.state == x.state && r.applied.params == x.params {
         r.link.set_bypassed(x.bypass);
         r.applied = x.clone();
         return true;
@@ -549,7 +575,10 @@ fn apply_remote(r: &mut Remote, x: &Plugin) -> bool {
     if r.applied.params.keys().any(|k| !x.params.contains_key(k)) {
         return false;
     }
-    let state_changed = r.applied.state != x.state;
+    // A parameter the song names no more and the plugin was never given has no value to send:
+    // the state says it.
+    let unnamed = r.owed.params.iter().any(|k| !x.params.contains_key(k));
+    let state_changed = r.applied.state != x.state || r.owed.replace || unnamed;
     if state_changed {
         match x.state.as_deref().filter(|s| !s.is_empty()) {
             Some(text) => match decode_state(text) {
@@ -560,10 +589,12 @@ fn apply_remote(r: &mut Remote, x: &Plugin) -> bool {
         }
     }
     for (key, value) in &x.params {
-        if state_changed || r.applied.params.get(key) != Some(value) {
+        if state_changed || r.applied.params.get(key) != Some(value) || r.owed.params.contains(key)
+        {
             r.server.set_param(&r.link, key, *value);
         }
     }
+    r.owed = Owed::default();
     r.applied = x.clone();
     r.link.set_bypassed(x.bypass);
     true
@@ -754,17 +785,30 @@ impl PluginLoader {
                 .map(|(old, now)| StateIntent(old.clone()).protected_params(now))
                 .unwrap_or_default();
             if old != now && (replace || !keys.is_empty()) {
-                if let Some(r) = self.remotes.get(&id) {
-                    r.server.invalidate(&r.link, replace, &keys);
+                if let Some(r) = self.remotes.get_mut(&id) {
+                    r.invalidate(replace, &keys);
                 }
-                if let Some(leaving) = self.leaving.get_mut(&id) {
-                    let Leaving::Remote(r) = leaving;
-                    r.server.invalidate(&r.link, replace, &keys);
+                if let Some(Leaving::Remote(r)) = self.leaving.get_mut(&id) {
+                    r.invalidate(replace, &keys);
                 }
             }
             self.intents.insert(id, now);
         }
     }
+
+    /// Whether plugin `id` has not been sent the change its intent moved on for ([`Owed`]).
+    pub(crate) fn owes(&self, id: PluginId) -> bool {
+        self.remotes.get(&id).is_some_and(Remote::owes)
+            || matches!(self.leaving.get(&id), Some(Leaving::Remote(r)) if r.owes())
+    }
+
+    pub(crate) fn any_owed(&self) -> bool {
+        self.remotes
+            .keys()
+            .chain(self.leaving.keys())
+            .any(|id| self.owes(*id))
+    }
+
     fn update_gate(&self, id: PluginId) -> Option<UpdateGate> {
         self.remotes
             .get(&id)
@@ -837,7 +881,11 @@ impl PluginLoader {
         let wanted = crate::starting::hosted(target)
             .into_iter()
             .filter(|(_, next)| {
-                !kept.contains(&next.id) && basis.get(&next.id).is_some_and(|old| old.accepts(next))
+                // One that still is owed a change opens with the song's state: what it holds
+                // is from before that change.
+                !kept.contains(&next.id)
+                    && !self.owes(next.id)
+                    && basis.get(&next.id).is_some_and(|old| old.accepts(next))
             })
             .map(|(_, next)| next.id)
             .collect();
@@ -1340,6 +1388,7 @@ impl PluginLoader {
                 placement,
                 owner: owner.to_string(),
                 applied: x.clone(),
+                owed: Owed::default(),
             },
         );
         self.fresh.push(x.id);
@@ -1813,10 +1862,12 @@ impl PluginLoader {
     }
 
     /// Records that the song now holds `state` and `params` for a plugin because they were
-    /// taken from the plugin itself, so they are not sent back to it.
+    /// taken from the plugin itself, so they are not sent back to it. `song` is the plugin as
+    /// the last sync had it.
     pub fn taken(
         &mut self,
         id: PluginId,
+        song: Option<&Plugin>,
         state: Option<String>,
         params: &[(String, f64)],
         stamp: Stamp,
@@ -1846,8 +1897,17 @@ impl PluginLoader {
                 r.applied.params.insert(k.clone(), *v);
             }
         }
-        if let Some(applied) = self.remotes.get(&id).map(|r| &r.applied) {
-            self.intents.insert(id, Some(applied.clone()));
+        // Only what was taken joins the song's intent. The values the plugin was last given
+        // are those heard at the position (AUT-002): with them the next sync would find a
+        // change of the song's where there is none.
+        let intent = self.intents.entry(id).or_insert_with(|| song.cloned());
+        if let Some(intent) = intent {
+            if state.is_some() {
+                intent.state.clone_from(&state);
+            }
+            for (k, v) in params {
+                intent.params.insert(k.clone(), *v);
+            }
         }
         let applied = match self.leaving.get_mut(&id) {
             Some(Leaving::Remote(r)) => &mut r.applied,
@@ -1985,10 +2045,11 @@ impl PluginLoader {
         again
     }
 
-    /// The song holds what plugin `id` held after `touches` (see [`PluginLink::hear`]).
-    pub(crate) fn heard(&self, id: PluginId, touches: u64) {
+    /// The song holds what plugin `id` held after `touches`, answered at `read` (see
+    /// [`PluginLink::hear`]).
+    pub(crate) fn heard(&self, id: PluginId, touches: u64, read: Stamp) {
         if let Some(r) = self.playing_remote(id) {
-            r.link.hear(touches);
+            r.link.hear(touches, read);
         }
     }
 
@@ -2930,6 +2991,7 @@ mod tests {
                     samples: Vec::new(),
                     isolation: PluginIsolation::Shared,
                 },
+                owed: Owed::default(),
             },
         );
         assert!(!loader.answered(id), "built, not opened yet");
@@ -2986,6 +3048,7 @@ mod tests {
                 placement: PluginIsolation::Shared,
                 owner: String::new(),
                 applied: plugin.clone(),
+                owed: Owed::default(),
             },
         );
         loader.advance_intents(&initial, &initial);
@@ -3008,6 +3071,7 @@ mod tests {
         assert!(!link.update_gate().accepts(old, Field::State));
         loader.taken(
             plugin.id,
+            Some(&plugin),
             Some("observed".into()),
             &[("1".into(), 0.5)],
             restored,
@@ -3023,6 +3087,122 @@ mod tests {
             restored,
             "accepted state is an observation, not another explicit change"
         );
+    }
+
+    /// A plugin in a host process as the song `values` names it, given `heard` last: the value
+    /// a lane has at the position (AUT-002).
+    fn remote_with_a_lane(values: f64, heard: f64) -> (PluginLoader, xirius_core::model::Project) {
+        use xirius_core::{
+            id::{Node, TrackId},
+            model::{Project, Track, TrackKind},
+        };
+        let plugin = Plugin {
+            pad_outputs: Default::default(),
+            id: PluginId(42),
+            name: "Fixture".into(),
+            kind: PluginKind::Effect,
+            format: "vst3".into(),
+            uid: "fixture".into(),
+            bypass: false,
+            deactivated: false,
+            params: [("1".into(), values)].into_iter().collect(),
+            state: None,
+            sidechain: None,
+            note_source: None,
+            preset: None,
+            samples: Vec::new(),
+            isolation: PluginIsolation::Shared,
+        };
+        let mut song = Project::new("Fixture");
+        let mut row = Track::new(TrackId(1), TrackKind::Audio, "A");
+        row.inserts.push(plugin.clone());
+        song.root.push(Node::Track(TrackId(1)));
+        song.tracks.insert(TrackId(1), Arc::new(row));
+        let mut loader = PluginLoader::new(None);
+        let mut applied = plugin;
+        applied.params.insert("1".into(), heard);
+        loader.remotes.insert(
+            applied.id,
+            Remote {
+                link: PluginLink::new(),
+                server: PluginServer::new(None),
+                placement: PluginIsolation::Shared,
+                owner: String::new(),
+                applied,
+                owed: Owed::default(),
+            },
+        );
+        loader.advance_intents(&song, &song);
+        (loader, song)
+    }
+
+    fn with_value(song: &xirius_core::model::Project, value: f64) -> xirius_core::model::Project {
+        let mut song = song.clone();
+        let row = Arc::make_mut(song.tracks.get_mut(&xirius_core::id::TrackId(1)).unwrap());
+        row.inserts[0].params.insert("1".into(), value);
+        song
+    }
+
+    /// PLG-057, issue #280: the state a save took is the song's, the value heard from a lane
+    /// is not. The next sync finds no change where the song has none, so the plugin's intent
+    /// stands still and its next answer is taken.
+    #[test]
+    fn a_state_taken_while_a_lane_is_heard_moves_no_intent_on() {
+        let (mut loader, song) = remote_with_a_lane(0.25, 0.75);
+        let id = PluginId(42);
+        let before = loader.remotes[&id].link.update_gate().stamp();
+        for state in ["first", "second", "third"] {
+            let was = song.tracks[&xirius_core::id::TrackId(1)].inserts[0].clone();
+            loader.taken(
+                id,
+                Some(&was),
+                Some(state.into()),
+                &[],
+                before,
+                Origin::Capture,
+            );
+            let mut next = song.clone();
+            Arc::make_mut(next.tracks.get_mut(&xirius_core::id::TrackId(1)).unwrap()).inserts[0]
+                .state = Some(state.into());
+            loader.advance_intents(&next, &next);
+            assert_eq!(loader.remotes[&id].link.update_gate().stamp(), before);
+            assert!(!loader.owes(id));
+        }
+    }
+
+    /// PLG-057, issue #280: every change that moves the intent on is sent, also when the
+    /// plugin has the value already, so the host comes to the intent the song is at.
+    #[test]
+    fn a_change_to_the_value_heard_is_sent_all_the_same() {
+        let (mut loader, song) = remote_with_a_lane(0.25, 0.75);
+        let id = PluginId(42);
+        let changed = with_value(&song, 0.75);
+        loader.advance_intents(&song, &changed);
+        assert!(loader.owes(id) && loader.any_owed());
+        let link = loader.remotes[&id].link.clone();
+        let moved = (link.update_gate().stamp().generation, link.touches());
+        let now = changed.tracks[&xirius_core::id::TrackId(1)].inserts[0].clone();
+        assert!(loader.apply(&now));
+        assert!(!loader.any_owed());
+        // `set_param` is what sends, and counts as a touch.
+        assert_eq!(link.touches(), moved.1 + 1);
+        assert!(link.update_gate().stamp().generation > moved.0);
+        assert!(loader.apply(&now));
+        assert_eq!(link.touches(), moved.1 + 1, "sent once");
+    }
+
+    /// A value the song names no more is still owed until the plugin is opened again.
+    #[test]
+    fn a_change_that_cannot_be_sent_stays_owed() {
+        let (mut loader, song) = remote_with_a_lane(0.25, 0.25);
+        let id = PluginId(42);
+        let mut bare = song.clone();
+        let row = Arc::make_mut(bare.tracks.get_mut(&xirius_core::id::TrackId(1)).unwrap());
+        row.inserts[0].params.clear();
+        let now = row.inserts[0].clone();
+        loader.advance_intents(&song, &bare);
+        assert!(!loader.apply(&now));
+        assert!(loader.owes(id));
     }
 
     #[test]
@@ -3064,6 +3244,7 @@ mod tests {
                 placement: PluginIsolation::Shared,
                 owner: String::new(),
                 applied: plugin.clone(),
+                owed: Owed::default(),
             },
         );
         let edit = |origin| RemoteEdit {

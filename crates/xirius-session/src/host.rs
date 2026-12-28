@@ -1599,6 +1599,7 @@ impl SessionHost {
         let graph = Graph::of(p);
         let scope = Scope::new(p, Select::All);
         let structure = Structure::of(p, &graph, &scope);
+        let reopen = !self.send_owed(p, &graph, &scope);
         if (structure != self.structure || !restore_params.is_empty())
             && graph == self.graph
             && self.builder.plugins().live()
@@ -1607,16 +1608,7 @@ impl SessionHost {
                 // A base-value edit and a playing parameter lane travel on different
                 // channels. Give the host the value heard at this position on both,
                 // so either arrival order leaves the same value in the plugin.
-                let timing = crate::automation_timing::Timing::new(
-                    p,
-                    &graph,
-                    &self.controller.shape(),
-                    self.builder.plugins(),
-                )
-                .with_start(self.automation_start);
-                let heard =
-                    timing.song_at(p, self.status.frame, &self.tmap, f64::from(self.rate()));
-                let heard = Structure::of(&heard, &graph, &scope);
+                let heard = self.heard_structure(p, &graph, &scope);
                 self.apply_plugin_values(&structure, &heard, &restore_params, &mut report)
             }
         {
@@ -1624,7 +1616,7 @@ impl SessionHost {
         }
         // Ordinary edits retain the player, output and plugin controllers. Only
         // changed material is prepared on a worker; cheap mix commands still run.
-        if self.windowed && (graph != self.graph || structure != self.structure) {
+        if self.windowed && (graph != self.graph || structure != self.structure || reopen) {
             self.send_pending_mix(p, &mut report);
             self.sync_thru(p, &mut report);
             self.retarget_swap(p);
@@ -1634,7 +1626,7 @@ impl SessionHost {
             self.queue_sample_retries(p, &mut report);
             self.begin_material(p, &mut report);
         }
-        if graph != self.graph || structure != self.structure {
+        if graph != self.graph || structure != self.structure || reopen {
             if later {
                 self.retarget_swap(p);
                 return report;
@@ -1738,6 +1730,40 @@ impl SessionHost {
         report
     }
 
+    /// `p` with the values its lanes give at the position, as the mix is made of it.
+    fn heard_structure(&self, p: &Project, graph: &Graph, scope: &Scope) -> Structure {
+        let timing = crate::automation_timing::Timing::new(
+            p,
+            graph,
+            &self.controller.shape(),
+            self.builder.plugins(),
+        )
+        .with_start(self.automation_start);
+        let heard = timing.song_at(p, self.status.frame, &self.tmap, f64::from(self.rate()));
+        Structure::of(&heard, graph, scope)
+    }
+
+    /// Sends every plugin that plays the change its intent moved on for
+    /// ([`PluginLoader::owes`]), before anything else is made of the song: the song can have
+    /// the values the running mix was made with, so that nothing differs that would send them,
+    /// and a new mix first asks the plugins for their states, which are taken only at the
+    /// intent the song is at (PLG-057). `false` when one has to be opened again to get it.
+    fn send_owed(&mut self, p: &Project, graph: &Graph, scope: &Scope) -> bool {
+        let plugins = self.builder.plugins();
+        if !plugins.live() || !plugins.any_owed() {
+            return true;
+        }
+        let heard = plugin_rows(&self.heard_structure(p, graph, scope));
+        let loader = self.builder.plugins_mut();
+        let mut sent = true;
+        for x in &heard {
+            if loader.owes(x.id) {
+                sent &= loader.apply(x);
+            }
+        }
+        sent
+    }
+
     /// Gives running plugins the state and parameters the song now has for them. `false` when
     /// one needs a new mix.
     fn apply_plugin_values(
@@ -1747,15 +1773,11 @@ impl SessionHost {
         restore_params: &[PluginId],
         report: &mut SyncReport,
     ) -> bool {
-        let rows = |s: &Structure| -> Vec<Plugin> {
-            s.tracks
-                .iter()
-                .chain(&s.buses)
-                .flat_map(|n| n.inserts.iter().cloned())
-                .chain(s.master_inserts.iter().cloned())
-                .collect()
-        };
-        let (old, new, heard) = (rows(&self.structure), rows(new), rows(heard));
+        let (old, new, heard) = (
+            plugin_rows(&self.structure),
+            plugin_rows(new),
+            plugin_rows(heard),
+        );
         for ((a, b), effective) in old.iter().zip(&new).zip(&heard) {
             if !same_values(a, b) || restore_params.contains(&b.id) {
                 let running = is_hosted(b) || self.builder.plugins().is_stock(b.id);
@@ -2234,6 +2256,16 @@ fn without_plugin_values(s: &Structure) -> Structure {
     s
 }
 
+/// Every insert of the mix, the tracks' first, then the buses' and the master's.
+fn plugin_rows(s: &Structure) -> Vec<Plugin> {
+    s.tracks
+        .iter()
+        .chain(&s.buses)
+        .flat_map(|n| n.inserts.iter().cloned())
+        .chain(s.master_inserts.iter().cloned())
+        .collect()
+}
+
 fn same_stock_device(a: &Plugin, b: &Plugin) -> bool {
     let mut a = a.clone();
     a.params.clone_from(&b.params);
@@ -2454,7 +2486,7 @@ fn collect_edits(
         };
         let before = commands.len();
         if e.origin == Origin::Capture {
-            heard_of.push((e.plugin, e.touches));
+            heard_of.push((e.plugin, e.touches, e.stamp));
         }
         let set_state = (x.state.as_deref() != Some(state.as_str())).then(|| {
             json!({
@@ -2545,9 +2577,14 @@ fn collect_edits(
         session.touch(format!("param:{}:{name}", last.plugin));
     }
     for (id, state, params, stamp, origin) in &taken {
-        host.builder
-            .plugins_mut()
-            .taken(*id, Some(state.clone()), params, *stamp, *origin);
+        host.builder.plugins_mut().taken(
+            *id,
+            find_plugin(&host.song, *id),
+            Some(state.clone()),
+            params,
+            *stamp,
+            *origin,
+        );
     }
     if !drifted.is_empty() {
         session.amend(|p| {
@@ -2574,8 +2611,8 @@ fn collect_edits(
         }
         out.changed = true;
     }
-    for (id, touches) in heard_of {
-        host.builder.plugins().heard(id, touches);
+    for (id, touches, read) in heard_of {
+        host.builder.plugins().heard(id, touches, read);
     }
     if !taken.is_empty() {
         host.sync(session.project());

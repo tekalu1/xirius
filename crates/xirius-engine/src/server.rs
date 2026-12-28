@@ -519,10 +519,22 @@ impl PluginLink {
         inner.editor_open || inner.touches != inner.heard_touches
     }
 
-    /// The song holds the plugin's state as it was after `touches`, read before it was asked.
-    pub fn hear(&self, touches: u64) {
+    /// The song holds the plugin's state as it was after `touches`, read before it was asked,
+    /// answered at `read`. A state the plugin told of before that answer and nobody has taken
+    /// yet is older than what the song holds, so it goes: taken later, it would put the song
+    /// back. The host moves its revision on for every state it tells of, so one the plugin
+    /// tells of after the answer has a higher one and stays.
+    pub fn hear(&self, touches: u64, read: Stamp) {
         let mut inner = self.lock();
         inner.heard_touches = inner.heard_touches.max(touches);
+        let older = |at: &Stamp| at.instance == read.instance && at.revision <= read.revision;
+        if inner.state.as_ref().is_some_and(|(at, _)| older(at)) {
+            inner.state = None;
+        }
+        // Its values go with it. What a hand moved stays: a lane may be written from it.
+        inner
+            .params
+            .retain(|(at, p)| p.phase != EditPhase::Snapshot || !older(at));
     }
 
     /// Editor notifications have their own revision; draining automation edits
@@ -1510,6 +1522,49 @@ mod capture_tests {
         assert_eq!(captured.params[0].value, Some(0.75));
         assert_eq!(captured.params[0].phase, EditPhase::Snapshot);
         assert_eq!(link.take_edits().state, Some(state(4)));
+    }
+
+    /// PLG-057: the song took an answer; what the plugin told of before it does not come after
+    /// it. What it tells of later does, and so does what a hand moved.
+    #[test]
+    fn an_answer_the_song_took_outlasts_what_the_plugin_told_of_before_it() {
+        let at = |instance, revision| Stamp {
+            instance,
+            generation: 0,
+            revision,
+        };
+        let edit = |phase| ParamEdit {
+            id: 1,
+            title: "Delay".into(),
+            value: Some(0.5),
+            phase,
+            at: Instant::now(),
+        };
+        let tell = |link: &PluginLink, from: Stamp| {
+            let mut inner = link.lock();
+            inner.updates = UpdateGate::new(from);
+            inner.state = Some((from, state(1)));
+            inner.params = vec![
+                (from, edit(EditPhase::Snapshot)),
+                (from, edit(EditPhase::Change)),
+            ];
+        };
+        for (told, stays) in [
+            (at(1, 4), false),
+            (at(1, 5), false),
+            (at(1, 6), true),
+            (at(2, 4), true),
+        ] {
+            let link = PluginLink::new();
+            tell(&link, told);
+            link.hear(0, at(1, 5));
+            assert_eq!(link.has_pending_state(), stays, "{told:?}");
+            let edits = link.take_edits();
+            assert_eq!(edits.state.is_some(), stays);
+            let phases: Vec<_> = edits.params.iter().map(|p| p.phase).collect();
+            assert_eq!(phases.contains(&EditPhase::Snapshot), stays);
+            assert!(phases.contains(&EditPhase::Change));
+        }
     }
 
     #[test]
