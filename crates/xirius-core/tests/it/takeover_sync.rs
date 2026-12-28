@@ -23,14 +23,18 @@ use crate::cloud::{files, pc};
 /// Seeds that found something once: these, that on a busy PC the end came before the marks were
 /// read (a look gives up after a second), when two PCs may both still have the song.
 const FOUND: [u64; 6] = [1758, 1769, 2411, 2412, 2418, 2433];
+/// The same with two processes on a PC: the one left behind took in what another PC saved, which was
+/// no longer its to write, and never let the song go.
+const FOUND_TWO: [u64; 1] = [3084];
 /// The same of three PCs whose reads fail at times: a song recovered beside a save was handed over
 /// without what was saved, and a draft was gone on from that did not hold what this PC saved. From
 /// 3348 on: a state of the history that is of another time than its list, one the song went back
 /// from, and an edit that took the number of the step saved.
 const FOUND_HARD: [u64; 9] = [3036, 3070, 3348, 3428, 3486, 3487, 3569, 3593, 3695];
 /// The same with two processes on a PC: a save whose version was not written was counted as done,
-/// and a process that could not read its PC's mark once wrote where the other one does not.
-const FOUND_HARD_TWO: [u64; 4] = [3024, 3027, 3029, 3042];
+/// and a process that could not read its PC's mark once wrote where the other one does not. In 3314
+/// the second process opens a song handed over that does not hold what is saved ([`World::over`]).
+const FOUND_HARD_TWO: [u64; 5] = [3024, 3027, 3029, 3042, 3314];
 /// The seeds of an ordinary run.
 const SEEDS: u64 = 8;
 const STEPS: usize = 90;
@@ -284,6 +288,16 @@ impl World {
         );
     }
 
+    /// Notes what is saved in `dir` when a song handed over was opened there that does not hold it.
+    fn note_over(&mut self, dir: &Path, song: &Session) {
+        if song.arrival().is_some_and(|a| a.whole) {
+            let saved = names(&Store::new(dir).read_project().unwrap());
+            if !saved.is_subset(&names(song.project())) {
+                self.over.insert(saved);
+            }
+        }
+    }
+
     fn new(root: &Path, seed: u64, kind: Kind) -> World {
         let mut random = Random(seed);
         let n = 2 + random.below(2);
@@ -390,8 +404,9 @@ impl World {
     }
 
     /// `e` is one of those a person is told and tries again after.
+    #[track_caller]
     fn told(&mut self, i: usize, e: &xirius_core::CmdError) {
-        assert!(self.faults.is_some(), "{}", e.message);
+        assert!(self.faults.is_some(), "{i} is refused: {}", e.message);
         self.note(format!("{i} is refused: {}", e.message));
     }
 
@@ -442,13 +457,14 @@ impl World {
         let before = std::fs::read(self.desks[i].dir.join("project.json")).unwrap();
         if self.desks[i].second.is_none() {
             if what < 4 {
-                let dir = &self.desks[i].dir;
+                let dir = self.desks[i].dir.clone();
                 let held = Faults::while_on(&self.faults);
                 let opened =
-                    Session::open_as(dir, Arc::new(Registry::standard()), pc(i as u32), None);
+                    Session::open_as(&dir, Arc::new(Registry::standard()), pc(i as u32), None);
                 drop(held);
                 match opened {
                     Ok(s) => {
+                        self.note_over(&dir, &s);
                         self.desks[i].second = Some(s);
                         self.note(format!("{i}'s second opens"));
                     }
@@ -618,12 +634,7 @@ impl World {
                 s
             }
         };
-        if song.arrival().is_some_and(|a| a.whole) {
-            let saved = names(&Store::new(&dir).read_project().unwrap());
-            if !saved.is_subset(&names(song.project())) {
-                self.over.insert(saved);
-            }
-        }
+        self.note_over(&dir, &song);
         // One that goes on from this PC's own history may be ahead of what is saved or, once
         // recovered, beside it.
         if song.recovery().is_none() {
@@ -965,6 +976,11 @@ fn no_edit_is_lost_whatever_order_the_files_come_in() {
                 hard: cfg!(feature = "test-io"),
             };
             let found = FOUND.into_iter().map(|seed| (seed, Kind::default()));
+            let two = Kind {
+                two: true,
+                ..Kind::default()
+            };
+            let found = found.chain(FOUND_TWO.into_iter().map(|seed| (seed, two)));
             let found = found.chain(FOUND_HARD.into_iter().map(|seed| (seed, hard(false))));
             let found = found.chain(FOUND_HARD_TWO.into_iter().map(|seed| (seed, hard(true))));
             let kinds = [(false, false), (true, false), (false, true), (true, true)];

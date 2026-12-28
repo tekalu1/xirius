@@ -673,6 +673,25 @@ fn a_session_hands_over_for_the_others_of_its_pc() {
     });
 }
 
+/// What the next PC saved may come before its mark does: the process that is still there has nothing
+/// to write of it.
+#[test]
+fn a_process_left_behind_lets_the_song_go_though_another_pc_saved_it_since() {
+    each(|c| {
+        let mut screen = c.opened_by_b();
+        let mut mcp = open(&c.b, B, None).unwrap();
+        screen.leave(Leaving::Asked).unwrap();
+        c.sync();
+        let mut a = open(&c.a, A, None).unwrap();
+        add(&mut a, "by A");
+        a.save().unwrap();
+        let saved = std::fs::read(c.a.join("project.json")).unwrap();
+        std::fs::write(c.b.join("project.json"), &saved).unwrap();
+        go(&mut mcp);
+        assert_eq!(std::fs::read(c.b.join("project.json")).unwrap(), saved);
+    });
+}
+
 #[test]
 fn a_song_closed_as_usual_starts_from_what_was_saved_on_the_next_pc() {
     each(|c| {

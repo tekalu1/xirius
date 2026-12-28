@@ -595,7 +595,12 @@ impl Session {
         let pc = self.pc();
         // A PC that has taken the song has started from what is there, and may have saved it.
         let gone = how == Leaving::Taken && taker.as_ref().is_some_and(|m| m.pc != pc.id);
-        let saved = if gone { None } else { self.saved_since()? };
+        // Taken by either, how it is handed over is said already: what is saved is not taken in,
+        // which would write what is no longer this session's.
+        let saved = match &taker {
+            Some(_) if how == Leaving::Taken => None,
+            _ => self.saved_since()?,
+        };
         // The draft holds the song without the history too.
         let _ = self.settle_history(&store);
         // Two PCs that opened the song before either saw the other both write at the top of the
