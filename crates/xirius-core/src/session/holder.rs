@@ -1,0 +1,711 @@
+//! Which PC has a song open, when a service keeps its folder the same on several (PRJ-035).
+//!
+//! No lock of the OS reaches another PC, so each PC leaves a mark of its own in the song's
+//! folder, `pc-<id>/open.json`, and only ever writes that one. A mark carries a turn, one more
+//! than the greatest its writer saw: the mark with the greatest turn is the holder's, and a PC
+//! that sees a greater one than its own lets the song go. No clock is compared; the times are
+//! there to be shown.
+//!
+//! The marks come late, out of order and in part. One that cannot be read counts as not there
+//! yet, and is read again. A mark is never removed: gone would look the same as not come yet.
+//!
+//! [`Held`] looks at the marks for an open song on a thread of its own, so that nothing the
+//! person does waits for a drive that does not answer.
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
+use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
+
+use super::opening::io as fs;
+use crate::error::{CmdError, CmdResult};
+use crate::store::{Place, Stamp, Store, now_ms, sha256_hex};
+
+/// The mark's file, in the PC's folder.
+pub const MARK: &str = "open.json";
+const FORMAT: u32 = 1;
+/// How often an open song's marks are looked at.
+pub const LOOK_EVERY: Duration = Duration::from_secs(2);
+/// How long a write to the song's shared files waits for a look at the marks. Past it, what
+/// was read last decides.
+pub const LOOK_LIMIT: Duration = Duration::from_secs(1);
+/// How long opening a song waits for the marks.
+const READ_LIMIT: Duration = Duration::from_secs(5);
+/// How long a mark that is there and cannot be read is tried as a song is opened.
+const AGAIN_FOR: Duration = Duration::from_secs(1);
+/// How long after a mark that could not be written is tried again.
+const REWRITE_EVERY: Duration = Duration::from_secs(10);
+
+// ---- the PC ---------------------------------------------------------------
+
+/// A PC's id: 12 hex digits, made at random once.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct PcId([u8; 12]);
+
+impl PcId {
+    pub fn parse(s: &str) -> Option<PcId> {
+        let b: [u8; 12] = s.as_bytes().try_into().ok()?;
+        b.iter()
+            .all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
+            .then_some(PcId(b))
+    }
+
+    pub fn as_str(&self) -> &str {
+        std::str::from_utf8(&self.0).unwrap_or_default()
+    }
+
+    /// The first six digits, which name what this PC made next to another's.
+    pub fn short(&self) -> &str {
+        &self.as_str()[..6]
+    }
+
+    /// The PC's folder in a song's.
+    pub fn folder(&self) -> String {
+        format!("{PREFIX}{}", self.as_str())
+    }
+
+    /// The PC whose folder `name` is. A copy a service made (`pc-… (1)`) is nobody's.
+    pub fn of_folder(name: &str) -> Option<PcId> {
+        PcId::parse(name.strip_prefix(PREFIX)?)
+    }
+
+    fn of_hash(text: &str) -> PcId {
+        PcId::parse(&sha256_hex(text.as_bytes())[..12]).expect("hex digits")
+    }
+}
+
+const PREFIX: &str = "pc-";
+
+impl fmt::Display for PcId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+impl fmt::Debug for PcId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+impl From<PcId> for String {
+    fn from(id: PcId) -> String {
+        id.as_str().to_string()
+    }
+}
+impl TryFrom<String> for PcId {
+    type Error = String;
+    fn try_from(s: String) -> Result<PcId, String> {
+        PcId::parse(&s).ok_or_else(|| format!("`{s}` is not a PC's id"))
+    }
+}
+
+/// 128 random bits in hex.
+fn random_hex() -> String {
+    use std::hash::{BuildHasher, Hasher};
+    let mut seed = format!("{}-{}", now_ms(), std::process::id());
+    for _ in 0..4 {
+        // Each has keys of its own from the OS's random numbers.
+        let h = std::collections::hash_map::RandomState::new()
+            .build_hasher()
+            .finish();
+        seed.push_str(&format!("-{h:016x}"));
+    }
+    sha256_hex(seed.as_bytes())[..32].to_string()
+}
+
+/// The PC a session runs on, as its marks name it.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Pc {
+    pub id: PcId,
+    /// The name shown on the other PCs.
+    pub name: String,
+}
+
+static THIS: OnceLock<Arc<Pc>> = OnceLock::new();
+static DEVICE: Mutex<Option<String>> = Mutex::new(None);
+
+/// What tells this PC among those registered to operate it, for its marks: the hash of its
+/// public key, never the key (the folder may be shared with people who have none). None while
+/// the remote is not used.
+pub fn set_device(device: Option<String>) {
+    *DEVICE.lock().unwrap_or_else(PoisonError::into_inner) = device;
+}
+
+fn device() -> Option<String> {
+    DEVICE
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone()
+}
+
+impl Pc {
+    pub fn new(id: PcId, name: impl Into<String>) -> Pc {
+        Pc {
+            id,
+            name: name.into(),
+        }
+    }
+
+    /// This PC. Its id is read (made the first time) once in a process.
+    pub fn this() -> Arc<Pc> {
+        THIS.get_or_init(|| {
+            let name = ["COMPUTERNAME", "HOSTNAME"]
+                .iter()
+                .find_map(|k| std::env::var(k).ok())
+                .filter(|n| !n.trim().is_empty());
+            let id = kept_id(&id_folder()).unwrap_or_else(|| {
+                // No file can be kept here: the same id every time all the same, or each run
+                // would be a PC of its own and find the last one's song open elsewhere.
+                let user = ["USERNAME", "USER"]
+                    .iter()
+                    .find_map(|k| std::env::var(k).ok())
+                    .unwrap_or_default();
+                PcId::of_hash(&format!("{}\n{user}", name.clone().unwrap_or_default()))
+            });
+            Arc::new(Pc::new(id, name.unwrap_or_else(|| "PC".into())))
+        })
+        .clone()
+    }
+}
+
+/// Where the id is kept: a folder that stays on this PC. The settings (`%APPDATA%`) may be
+/// carried to another one, and two PCs with one id would each take the other's marks for their
+/// own. `XIRIUS_CONFIG_DIR` comes first, so one PC can be two for a test.
+fn id_folder() -> PathBuf {
+    if let Some(p) = std::env::var_os("XIRIUS_CONFIG_DIR") {
+        return PathBuf::from(p);
+    }
+    #[cfg(windows)]
+    let base = std::env::var_os("LOCALAPPDATA").map(|p| PathBuf::from(p).join("Xirius"));
+    #[cfg(target_os = "macos")]
+    let base = std::env::var_os("HOME")
+        .map(|h| PathBuf::from(h).join("Library/Application Support/Xirius"));
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let base = std::env::var_os("XDG_STATE_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")))
+        .map(|p| p.join("xirius"));
+    base.unwrap_or_else(|| std::env::temp_dir().join("Xirius"))
+}
+
+/// The id in `dir/pc-id`, made there the first time. Of two processes that make it at once,
+/// one's stands: the file appears whole, under its name, once.
+fn kept_id(dir: &Path) -> Option<PcId> {
+    let path = dir.join("pc-id");
+    let read = || PcId::parse(std::fs::read_to_string(&path).ok()?.trim());
+    if let Some(id) = read() {
+        return Some(id);
+    }
+    std::fs::create_dir_all(dir).ok()?;
+    let tmp = dir.join(format!("pc-id.tmp{}", random_hex()));
+    std::fs::write(&tmp, &random_hex()[..12]).ok()?;
+    // A link does not take the place of a file that is there. Where there are no links, or the
+    // file there holds no id, a rename does.
+    if std::fs::hard_link(&tmp, &path).is_err() && read().is_none() {
+        let _ = std::fs::rename(&tmp, &path);
+    }
+    let _ = std::fs::remove_file(&tmp);
+    read()
+}
+
+// ---- the marks --------------------------------------------------------------
+
+/// Where a PC's history and versions are.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Files {
+    /// At the top of the song's folder, as before there were marks.
+    Song,
+    /// In the PC's own folder.
+    Own,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Opened {
+    Open,
+    Closed,
+    /// Closed for another PC to go on: what it left is where the song goes on from.
+    Handed,
+}
+
+/// The state a PC that handed the song over left it in.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct Last {
+    /// The SHA-256 of the song ([`song_hash`]), which tells whether all of it has come.
+    pub sha256: String,
+    pub at_ms: u64,
+}
+
+/// `pc-<id>/open.json`.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct Mark {
+    pub format: u32,
+    pub pc: PcId,
+    pub name: String,
+    #[serde(default)]
+    pub device: Option<String>,
+    pub files: Files,
+    pub turn: u64,
+    /// This opening of the song, 128 random bits in hex.
+    pub opening: String,
+    pub state: Opened,
+    #[serde(default)]
+    pub left: Option<Last>,
+    /// To be shown only: no two are compared.
+    #[serde(default)]
+    pub at_ms: u64,
+}
+
+impl Mark {
+    /// The greater is the holder's. Two PCs that did not see each other may take the same
+    /// turn; the opening then decides, the same way on both.
+    fn rank(&self) -> (u64, &str) {
+        (self.turn, &self.opening)
+    }
+
+    pub fn beats(&self, other: &Mark) -> bool {
+        self.rank() > other.rank()
+    }
+
+    pub fn place(&self) -> Place {
+        match self.files {
+            Files::Song => Place::Song,
+            Files::Own => Place::Pc(self.pc),
+        }
+    }
+
+    fn opened(pc: &Pc, place: Place, turn: u64) -> Mark {
+        Mark {
+            format: FORMAT,
+            pc: pc.id,
+            name: pc.name.clone(),
+            device: device(),
+            files: if place == Place::Song {
+                Files::Song
+            } else {
+                Files::Own
+            },
+            turn,
+            opening: random_hex(),
+            state: Opened::Open,
+            left: None,
+            at_ms: now_ms(),
+        }
+    }
+}
+
+/// The SHA-256 of the song as [`Last`] gives it.
+pub fn song_hash(p: &crate::model::Project) -> String {
+    sha256_hex(&serde_json::to_vec(p).unwrap_or_default())
+}
+
+fn mark_path(dir: &Path, pc: PcId) -> PathBuf {
+    dir.join(pc.folder()).join(MARK)
+}
+
+/// The mark of `pc`. None when there is none, or it cannot be read (yet).
+fn read_mark(dir: &Path, pc: PcId) -> Option<Mark> {
+    let bytes = fs::read(mark_path(dir, pc)).ok()?;
+    serde_json::from_slice::<Mark>(&bytes)
+        .ok()
+        .filter(|m| m.pc == pc)
+}
+
+/// [`read_mark`] for a song about to be opened. A mark that is there but cannot be read (half
+/// written, or held for a moment by the service that brings it) is tried for a while: taken for
+/// none, the song would be opened and written to under the PC that has it.
+fn read_mark_well(dir: &Path, pc: PcId) -> Option<Mark> {
+    let until = Instant::now() + AGAIN_FOR;
+    loop {
+        let mark = read_mark(dir, pc);
+        if mark.is_some() || Instant::now() >= until || !fs::exists(&mark_path(dir, pc)) {
+            return mark;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// The mark `pc` has on the disk, read here and now (its own, which no service brings).
+pub(super) fn own_mark(dir: &Path, pc: PcId) -> Option<Mark> {
+    read_mark(dir, pc)
+}
+
+/// Writes `mark`. A service may have the old one open for a moment as it takes it up, which
+/// refuses the rename: it is tried a few times.
+pub(super) fn write_mark(dir: &Path, mark: &Mark) -> CmdResult<()> {
+    let bytes = serde_json::to_vec_pretty(mark).map_err(|e| CmdError::io(e.to_string()))?;
+    let path = mark_path(dir, mark.pc);
+    let mut tries = 0;
+    loop {
+        match crate::store::atomic_write(&path, &bytes) {
+            Err(e) if tries < 4 && e.io_kind == Some(std::io::ErrorKind::PermissionDenied) => {
+                tries += 1;
+                std::thread::sleep(Duration::from_millis(20 << tries));
+            }
+            done => return done,
+        }
+    }
+}
+
+/// The PCs with a folder in the song's, whether or not their mark has come.
+pub(crate) fn pcs(dir: &Path) -> std::io::Result<Vec<PcId>> {
+    let mut out: Vec<PcId> = fs::read_dir(dir)?
+        .flatten()
+        .filter_map(|e| PcId::of_folder(e.file_name().to_str()?))
+        .collect();
+    out.sort_unstable();
+    Ok(out)
+}
+
+/// The marks in a song's folder, as they were read.
+#[derive(Clone, Default, Debug)]
+pub struct Marks {
+    /// Every PC with a folder there.
+    pub pcs: Vec<PcId>,
+    pub read: Vec<Mark>,
+}
+
+impl Marks {
+    /// Reads them, each apart from the others: one that does not come keeps none waiting.
+    /// Ends with an error only when the opening that asked is cancelled.
+    pub fn read(dir: &Path) -> CmdResult<Marks> {
+        let until = Instant::now() + READ_LIMIT;
+        let at = dir.to_path_buf();
+        let Some(Ok(pcs)) = Apart::start(move || pcs(&at)).wait(until)? else {
+            return Ok(Marks::default());
+        };
+        let reads: Vec<_> = pcs
+            .iter()
+            .map(|&pc| {
+                let at = dir.to_path_buf();
+                Apart::start(move || read_mark_well(&at, pc))
+            })
+            .collect();
+        let mut read = Vec::new();
+        for r in reads {
+            read.extend(r.wait(until)?.flatten());
+        }
+        Ok(Marks { pcs, read })
+    }
+
+    pub fn holder(&self) -> Option<&Mark> {
+        self.read.iter().max_by(|a, b| a.rank().cmp(&b.rank()))
+    }
+
+    pub fn of(&self, pc: PcId) -> Option<&Mark> {
+        self.read.iter().find(|m| m.pc == pc)
+    }
+
+    /// The holder's mark when it is another PC's than `me`.
+    pub fn elsewhere(&self, me: PcId) -> Option<&Mark> {
+        self.holder().filter(|m| m.pc != me)
+    }
+}
+
+/// The mark of the PC that has the song in `dir` open, when it is another than this one: what
+/// is asked before a song is opened. It may wait for the drive.
+pub fn open_elsewhere(dir: &Path) -> CmdResult<Option<Mark>> {
+    let marks = Marks::read(dir)?;
+    Ok(marks
+        .elsewhere(Pc::this().id)
+        .filter(|m| m.state == Opened::Open)
+        .cloned())
+}
+
+/// What a command or an opening is told while another PC has the song.
+pub fn open_on(name: &str) -> CmdError {
+    CmdError::conflict(format!(
+        "この曲は {name} で開いたままです。Xirius の画面で開くと引き継げます"
+    ))
+}
+
+// ---- reads that may not come back ---------------------------------------------
+
+/// Work on a thread of its own, which the one that wants it waits for only so long. A file a
+/// service has not brought yet is brought when it is read, and that may take minutes or fail;
+/// the thread is then left to end by itself.
+pub(super) struct Apart<T>(Option<mpsc::Receiver<T>>);
+
+impl<T: Send + 'static> Apart<T> {
+    pub(super) fn start(f: impl FnOnce() -> T + Send + 'static) -> Apart<T> {
+        let (tx, rx) = mpsc::channel();
+        let made = std::thread::Builder::new()
+            .name("xirius-song-read".into())
+            .spawn(move || {
+                let _ = tx.send(f());
+            });
+        Apart(made.is_ok().then_some(rx))
+    }
+
+    /// What it gave, or none when it had not by `until`. An error once the opening is
+    /// cancelled, however long the read still takes.
+    pub(super) fn wait(self, until: Instant) -> CmdResult<Option<T>> {
+        let Some(rx) = self.0 else { return Ok(None) };
+        loop {
+            super::opening::check()?;
+            let left = until.saturating_duration_since(Instant::now());
+            match rx.recv_timeout(left.min(Duration::from_millis(20))) {
+                Ok(v) => return Ok(Some(v)),
+                Err(RecvTimeoutError::Timeout) if !left.is_zero() => {}
+                Err(_) => return Ok(None),
+            }
+        }
+    }
+}
+
+// ---- the watch ------------------------------------------------------------------
+
+/// A mark as it was last read.
+#[derive(Default)]
+struct Seen {
+    stamp: Option<Stamp>,
+    mark: Option<Mark>,
+    /// When it was read, until it has been read again [`super::STAMP_SETTLES`] later: a write
+    /// in the same tick of a coarse clock leaves the same size and time.
+    unsettled: Option<Instant>,
+    /// A read that has not come back.
+    reading: Option<(Option<Stamp>, mpsc::Receiver<Option<Mark>>)>,
+}
+
+#[derive(Default)]
+struct Watch {
+    /// Looks asked for, and the last of them a look that began after it has answered.
+    asked: u64,
+    answered: u64,
+    /// When the look under way began.
+    since: Option<Instant>,
+    stopped: bool,
+    /// The mark that beats this opening's.
+    taken: Option<Mark>,
+    looks: u64,
+    reads: u64,
+}
+
+/// A song this process has open, as far as the other PCs are concerned: its mark, and a thread
+/// that looks whether another PC has taken the song. Each look lists the song's folder and asks
+/// for the size and time of the marks; a mark is read only when those changed.
+pub struct Held {
+    dir: PathBuf,
+    mine: Mark,
+    watch: Mutex<Watch>,
+    wake: Condvar,
+}
+
+impl fmt::Debug for Held {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Held({}, turn {})", self.mine.opening, self.mine.turn)
+    }
+}
+
+impl Held {
+    /// Takes the song in `store` for `pc`: its mark goes in, with the turn after the greatest
+    /// there is. While another process of this PC has the song open and nobody has taken it
+    /// since, this one joins that opening. The caller holds a lane there.
+    ///
+    /// A folder that cannot be written to has no mark, and the song opens all the same.
+    pub(super) fn take(store: &Store, pc: &Pc, marks: &Marks) -> Arc<Held> {
+        let locked = store.lock_versions();
+        // This PC's own mark as it is now: another of its processes may have written it.
+        let own = own_mark(&store.dir, pc.id).or_else(|| marks.of(pc.id).cloned());
+        let top = marks
+            .read
+            .iter()
+            .filter(|m| m.pc != pc.id)
+            .chain(&own)
+            .max_by(|a, b| a.rank().cmp(&b.rank()));
+        let joined = own.as_ref().filter(|m| {
+            m.state == Opened::Open
+                && top.is_some_and(|t| t.opening == m.opening)
+                && super::lane::others_here(&store.dir, store.place, Some(store.lane_id()))
+        });
+        let mine = match joined {
+            Some(m) => m.clone(),
+            None => {
+                let mine = Mark::opened(pc, store.place, top.map_or(0, |t| t.turn) + 1);
+                if locked.is_ok() {
+                    let _ = write_mark(&store.dir, &mine);
+                }
+                mine
+            }
+        };
+        drop(locked);
+        let held = Arc::new(Held {
+            dir: store.dir.clone(),
+            mine,
+            watch: Mutex::default(),
+            wake: Condvar::new(),
+        });
+        let watched = held.clone();
+        let _ = std::thread::Builder::new()
+            .name("xirius-holder".into())
+            .spawn(move || watch(&watched));
+        held
+    }
+
+    pub fn mine(&self) -> &Mark {
+        &self.mine
+    }
+
+    /// The mark of the opening that took the song from this one, as last seen. Reads nothing.
+    /// It is this PC's own mark when it handed the song over from another of its processes.
+    pub fn taken(&self) -> Option<Mark> {
+        self.lock().taken.clone()
+    }
+
+    /// [`Held::taken`] after a look that begins now, waited for no longer than `limit`: past
+    /// it, what was seen last answers. A look that is already that late is not waited for.
+    pub fn look(&self, limit: Duration) -> Option<Mark> {
+        let mut w = self.lock();
+        w.asked += 1;
+        let ticket = w.asked;
+        self.wake.notify_all();
+        let until = Instant::now() + limit;
+        while w.answered < ticket && !w.stopped {
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() || w.since.is_some_and(|t| t.elapsed() > limit) {
+                break;
+            }
+            w = self
+                .wake
+                .wait_timeout(w, left)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
+        w.taken.clone()
+    }
+
+    /// How many looks were made, and how many times a mark was read.
+    pub fn looked(&self) -> (u64, u64) {
+        let w = self.lock();
+        (w.looks, w.reads)
+    }
+
+    /// Ends the watch. A look under way is given a moment, so that a folder about to be moved
+    /// or removed is not open here; one that hangs is left.
+    pub(super) fn stop(&self) {
+        let mut w = self.lock();
+        w.stopped = true;
+        self.wake.notify_all();
+        let _ = self
+            .wake
+            .wait_timeout_while(w, Duration::from_millis(200), |w| w.since.is_some());
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Watch> {
+        self.watch.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Writes this opening's mark again when it is not there: the first try may have failed.
+    fn write_again(&self, seen: Option<&Mark>) {
+        if seen.is_none_or(|m| self.mine.beats(m)) {
+            let _ = write_mark(&self.dir, &self.mine);
+        }
+    }
+}
+
+/// The thread of a [`Held`], until it is stopped.
+fn watch(h: &Held) {
+    let mut seen: BTreeMap<PcId, Seen> = BTreeMap::new();
+    let mut rewritten: Option<Instant> = None;
+    let mut answered = 0;
+    loop {
+        let asked = {
+            let mut w = h.lock();
+            w.answered = answered;
+            w.since = None;
+            h.wake.notify_all();
+            let (mut w, _) = h
+                .wake
+                .wait_timeout_while(w, LOOK_EVERY, |w| !w.stopped && w.asked == w.answered)
+                .unwrap_or_else(PoisonError::into_inner);
+            if w.stopped {
+                return;
+            }
+            w.since = Some(Instant::now());
+            w.looks += 1;
+            w.asked
+        };
+        let reads = look(&h.dir, &mut seen);
+        let own = seen.get(&h.mine.pc).and_then(|s| s.mark.as_ref());
+        if own.is_none_or(|m| h.mine.beats(m))
+            && rewritten.is_none_or(|t| t.elapsed() >= REWRITE_EVERY)
+        {
+            rewritten = Some(Instant::now());
+            h.write_again(own);
+        }
+        let taken = seen
+            .values()
+            .filter_map(|s| s.mark.as_ref())
+            .filter(|m| {
+                m.beats(&h.mine) || (m.opening == h.mine.opening && m.state == Opened::Handed)
+            })
+            .max_by(|a, b| a.rank().cmp(&b.rank()))
+            .cloned();
+        let mut w = h.lock();
+        w.reads += reads;
+        if taken.is_some() {
+            w.taken = taken;
+        }
+        answered = asked;
+    }
+}
+
+/// One look at the marks in `dir`; how many were read. A PC whose mark was seen keeps it when
+/// the file goes or cannot be read: a song taken stays taken.
+fn look(dir: &Path, seen: &mut BTreeMap<PcId, Seen>) -> u64 {
+    for pc in pcs(dir).unwrap_or_default() {
+        seen.entry(pc).or_default();
+    }
+    let mut reads = 0;
+    for (&pc, s) in seen.iter_mut() {
+        // Only the look that began the read waits for it.
+        let mut wait = Duration::ZERO;
+        if s.reading.is_none() {
+            let stamp = fs::metadata(mark_path(dir, pc)).ok().map(|m| Stamp {
+                len: m.len(),
+                modified: m.modified().ok(),
+            });
+            let settle = match s.unsettled {
+                Some(at) => at.elapsed() >= super::STAMP_SETTLES,
+                None => false,
+            };
+            if stamp.is_none() || (stamp == s.stamp && !settle) {
+                continue;
+            }
+            reads += 1;
+            let at = dir.to_path_buf();
+            // On a thread of its own: one mark that does not come hides no other.
+            let Some(rx) = Apart::start(move || read_mark(&at, pc)).0 else {
+                continue;
+            };
+            s.reading = Some((stamp, rx));
+            wait = Duration::from_millis(500);
+        }
+        let Some((stamp, rx)) = &s.reading else {
+            continue;
+        };
+        match rx.recv_timeout(wait) {
+            Err(RecvTimeoutError::Timeout) => {}
+            got => {
+                let mark = got.ok().flatten();
+                let again = *stamp == s.stamp && s.unsettled.is_some();
+                s.stamp = *stamp;
+                s.reading = None;
+                // One that cannot be read is read again until it can.
+                s.unsettled = (mark.is_none() || !again).then(Instant::now);
+                if mark.is_some() {
+                    s.mark = mark;
+                }
+            }
+        }
+    }
+    reads
+}
+
+#[cfg(test)]
+mod tests;

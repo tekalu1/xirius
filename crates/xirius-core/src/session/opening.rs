@@ -24,6 +24,12 @@ pub struct OpenId {
 #[derive(Clone, Debug)]
 pub enum OpenRequest {
     Song(PathBuf),
+    /// A song another PC has open, whose opening `opening` a person agreed to end (PRJ-035):
+    /// it goes on from what that PC left.
+    TakeOver {
+        path: PathBuf,
+        opening: String,
+    },
     /// Construct an unsaved song on the owner worker.
     Build(fn() -> crate::model::Project),
     Dawproject {
@@ -153,6 +159,7 @@ impl CreatedSong {
 
     fn publish(&mut self, candidate: Session) -> CmdResult<Session> {
         let registry = candidate.registry.clone();
+        let who = candidate.who();
         // Windows can refuse to rename a directory with open descendants.
         // Retire the private candidate before publication. Never carry its lane
         // across the unlocked publication gap: a public opener may take lane 0.
@@ -167,7 +174,9 @@ impl CreatedSong {
         // A failure to reopen leaves the complete published song untouched and
         // returns the original session. Normal lane acquisition also handles a
         // concurrent public opener without sharing its history lane.
-        Session::open_inner(&self.destination, registry, &mut None)
+        let mut song = Session::open_inner(&self.destination, registry, &who, &mut None)?;
+        song.land();
+        Ok(song)
     }
 
     fn cleanup(self) -> CmdResult<()> {
@@ -547,7 +556,7 @@ impl OpenJob {
                 let built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     let _scope = Scope::enter(report.clone());
                     let path = match &request {
-                        OpenRequest::Song(path) => path,
+                        OpenRequest::Song(path) | OpenRequest::TakeOver { path, .. } => path,
                         OpenRequest::Version { destination, .. }
                         | OpenRequest::CopyVersion { destination, .. } => destination,
                         OpenRequest::Dawproject { path, .. } => path,
@@ -606,8 +615,13 @@ impl OpenJob {
                         }
                         _ => {}
                     }
+                    let mut who = old.who();
                     let path = match &request {
                         OpenRequest::Song(path) => path,
+                        OpenRequest::TakeOver { path, opening } => {
+                            who.agreed = Some(opening.clone());
+                            path
+                        }
                         OpenRequest::Build(_) | OpenRequest::Dawproject { .. } => unreachable!(),
                         OpenRequest::Version { id, destination }
                         | OpenRequest::CopyVersion { id, destination } => {
@@ -622,9 +636,11 @@ impl OpenJob {
                         delivery.loan = old.lane.take();
                     }
                     let mut song =
-                        Session::open_inner(path, old.registry.clone(), &mut delivery.loan)?;
+                        Session::open_inner(path, old.registry.clone(), &who, &mut delivery.loan)?;
+                    // One from another PC is put together from what was saved already.
                     if report.from_saved.load(Ordering::Relaxed)
                         && matches!(request, OpenRequest::Song(_))
+                        && !song.arriving()
                     {
                         song.start_from_saved()?;
                     }
@@ -639,7 +655,7 @@ impl OpenJob {
                 }
                 let _retirement = Scope::enter(report.clone());
                 let handoff_path = match &request {
-                    OpenRequest::Song(path) => path,
+                    OpenRequest::Song(path) | OpenRequest::TakeOver { path, .. } => path,
                     OpenRequest::Version { destination, .. }
                     | OpenRequest::CopyVersion { destination, .. } => destination,
                     OpenRequest::Dawproject { path, .. } => path,
@@ -674,6 +690,9 @@ impl OpenJob {
                         }
                     }
                 }
+                if committed && let Some(candidate) = &mut delivery.candidate {
+                    candidate.land();
+                }
                 if committed && matches!(request, OpenRequest::CopyVersion { .. }) {
                     // Publication owns only the new copy. No old extensions, writer,
                     // history, request or lane is moved into that copy.
@@ -691,7 +710,7 @@ impl OpenJob {
                             registry: &candidate.registry,
                             audition: None,
                             work_copy: false,
-                            lane: candidate.lane.as_ref().map(|l| l.k),
+                            lane: candidate.lane.as_ref().map(|l| l.id),
                             uses: candidate.uses.id(),
                         };
                         for extension in &mut old.extensions {

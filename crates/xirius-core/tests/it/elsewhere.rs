@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::json;
 use xirius_core::Project;
+use xirius_core::session::holder::{Pc, PcId};
 use xirius_core::session::{RunOptions, Session};
 use xirius_core::store::{Store, VersionKind};
 
@@ -24,15 +25,18 @@ fn add(s: &mut Session, name: &str) {
 
 /// Leaves in `dir` a song another PC has open: saved with one track, one more added since.
 fn open_on_another_pc(dir: &Path) {
-    let mut s = Session::create(dir, Project::new("Night Walk")).unwrap();
+    let id = PcId::parse("4f1c09b27ae3").unwrap();
+    let mut s = Session::from_project(Project::new("Night Walk"))
+        .on_pc(std::sync::Arc::new(Pc::new(id, OTHER_PC)));
+    s.save_as(dir).unwrap();
     add(&mut s, "saved");
     s.save().unwrap();
     add(&mut s, "not saved");
     // Its files stay as they are while it has the song open, and no lock of it is seen here.
     s.simulate_crash();
     std::fs::write(dir.join("session.lock"), "4242").unwrap();
+    // Written out here, so that a change of the format on the disk is seen.
     let mark = dir.join("pc-4f1c09b27ae3").join("open.json");
-    std::fs::create_dir_all(mark.parent().unwrap()).unwrap();
     let text = json!({
         "format": 1,
         "pc": "4f1c09b27ae3",

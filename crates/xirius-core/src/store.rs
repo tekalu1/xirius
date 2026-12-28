@@ -13,6 +13,10 @@
 //!   versions/index.json  named versions and automatic save points
 //!   versions/<id>.json   the song at that version
 //!   backups/project-<ms>.json  project.json as it was before the AI wrote over it (the last 20)
+//!   pc-<id>/open.json    a PC's mark: whether it has the song open, and since which turn
+//!   pc-<id>/             the history/, versions/ and session.lock of a PC that came after the
+//!                        first (the same inside), and received.json, the song another PC handed
+//!                        to it over the network
 //! ```
 //!
 //! Every file is written to a temporary name, flushed, then renamed over the
@@ -31,6 +35,11 @@
 //! points to it. Writing a state holds `history/lanes/blobs.lock` shared, and the blob pruning
 //! holds it alone, so a blob written for a state that is not yet on disk is never removed.
 //!
+//! On two PCs that a service keeps the folder the same on (PRJ-035), each PC writes its history
+//! and versions in a [`Place`] of its own and only reads the others'. `project.json`,
+//! `manifest.toml` and `view.json` are shared: a store that belongs to an open song writes them
+//! only while its PC still has the song ([`crate::session::holder`]).
+//!
 //! The AI writes over `project.json` only through [`Store::overwrite_project`] (AI-018): the file
 //! has to still be the one the session knows by its SHA-256, a copy goes to `backups/` and is
 //! read back first, and the new file is read back after.
@@ -39,6 +48,7 @@ use crate::session::opening::io::{self as fs, File};
 use std::collections::HashSet;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -47,6 +57,7 @@ use sha2::{Digest, Sha256};
 
 use crate::error::{CmdError, CmdResult, ErrorCode};
 use crate::model::Project;
+use crate::session::holder::{self, Held, PcId};
 use crate::session::{AiPermission, Step};
 
 pub const FORMAT: &str = "xirius-project";
@@ -204,14 +215,26 @@ fn collect_blob_refs(v: &Value, used: &mut HashSet<String>) {
     }
 }
 
-/// A version's ID is `v` and a number, so it can only name a file in `versions/`.
-fn check_version_id(id: &str) -> CmdResult<()> {
-    if !id.starts_with('v') || !id[1..].chars().all(|c| c.is_ascii_digit()) {
-        return Err(CmdError::invalid(format!(
-            "バージョンの ID `{id}` が正しくありません（v1・v2 の形式）"
-        )));
+/// The tag of a version at the top of the folder, seen from a PC whose place is another.
+const SONG_TAG: &str = "song";
+
+/// A version's ID: `v` and a number for one of this place, and `-` with the first digits of the
+/// PC's id (or [`SONG_TAG`]) after it for one of another. So it can only name a file in a
+/// `versions/` of the song.
+fn split_version_id(id: &str) -> Option<(u64, Option<&str>)> {
+    let rest = id.strip_prefix('v')?;
+    let (number, tag) = match rest.split_once('-') {
+        Some((n, t)) => (n, Some(t)),
+        None => (rest, None),
+    };
+    let digits = !number.is_empty() && number.bytes().all(|c| c.is_ascii_digit());
+    let tagged = tag.is_none_or(|t| {
+        t == SONG_TAG || t.len() == 6 && t.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
+    });
+    if !digits || !tagged {
+        return None;
     }
-    Ok(())
+    Some((number.parse().ok()?, tag))
 }
 
 /// Each `{"$blob": "<hash>"}` in `v` as [`UNREAD_BLOB`], for [`Store::read_state_unresolved`].
@@ -275,6 +298,16 @@ pub struct VersionInfo {
     pub created_ms: u64,
 }
 
+impl VersionInfo {
+    /// Its number, when it is of the place it was listed from.
+    pub fn own_number(&self) -> Option<u64> {
+        match split_version_id(&self.id)? {
+            (n, None) => Some(n),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct HistoryIndex {
     /// Absolute number of the oldest kept state.
@@ -295,11 +328,50 @@ pub struct Stamp {
     pub modified: Option<std::time::SystemTime>,
 }
 
+/// Whose history and versions, in a folder several PCs write to: each PC writes in one and only
+/// reads the others (PRJ-035). The first PC keeps them where they always were, so a song of one
+/// PC, and an older Xirius, find nothing changed.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub enum Place {
+    /// The top of the song's folder.
+    Song,
+    /// `pc-<id>/`.
+    Pc(PcId),
+}
+
+impl Place {
+    /// `rel` in this place, relative to the song folder.
+    pub fn rel(self, rel: &str) -> String {
+        match self {
+            Place::Song => rel.to_string(),
+            Place::Pc(id) => format!("{}/{rel}", id.folder()),
+        }
+    }
+
+    /// The folder that holds its `history/` and `versions/`.
+    pub fn base(self, dir: &Path) -> PathBuf {
+        match self {
+            Place::Song => dir.to_path_buf(),
+            Place::Pc(id) => dir.join(id.folder()),
+        }
+    }
+}
+
+/// A history lane of a place.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct LaneId {
+    pub place: Place,
+    pub k: u32,
+}
+
 #[derive(Clone, Debug)]
 pub struct Store {
     pub dir: PathBuf,
+    pub place: Place,
     /// The history lane this store writes steps to: 0 is `history/`, k is `history/lanes/<k>/`.
     pub lane: u32,
+    /// The song as this process has it open; none for a store that only looks at a folder.
+    held: Option<Arc<Held>>,
 }
 
 /// The folder holding the other processes' history lanes and their lock files (PRJ-023).
@@ -359,6 +431,7 @@ impl Store {
     }
 
     pub fn write_view(&self, view: &crate::session::View) -> CmdResult<()> {
+        self.check_held()?;
         let bytes = serde_json::to_vec_pretty(view).map_err(|e| CmdError::io(e.to_string()))?;
         atomic_write(&self.p("view.json"), &bytes)
     }
@@ -368,9 +441,76 @@ impl Store {
 
     /// The song in `dir`, writing its history steps to lane `lane` (PRJ-023).
     pub fn in_lane(dir: impl Into<PathBuf>, lane: u32) -> Store {
+        Store::at(
+            dir,
+            LaneId {
+                place: Place::Song,
+                k: lane,
+            },
+        )
+    }
+
+    /// The song in `dir`, with the history and the versions of `lane`'s place.
+    pub fn at(dir: impl Into<PathBuf>, lane: LaneId) -> Store {
         Store {
             dir: dir.into(),
-            lane,
+            place: lane.place,
+            lane: lane.k,
+            held: None,
+        }
+    }
+
+    pub fn lane_id(&self) -> LaneId {
+        LaneId {
+            place: self.place,
+            k: self.lane,
+        }
+    }
+
+    /// Every place there is in the song's folder, the top first.
+    pub fn places(dir: &Path) -> Vec<Place> {
+        let mut all = vec![Place::Song];
+        all.extend(
+            holder::pcs(dir)
+                .unwrap_or_default()
+                .into_iter()
+                .map(Place::Pc),
+        );
+        all
+    }
+
+    /// Every history in the song's folder: each lane of each place.
+    pub fn histories(dir: &Path) -> Vec<Store> {
+        Store::places(dir)
+            .into_iter()
+            .flat_map(|place| {
+                Store::at(dir, LaneId { place, k: 0 })
+                    .lanes()
+                    .into_iter()
+                    .map(move |k| Store::at(dir, LaneId { place, k }))
+            })
+            .collect()
+    }
+
+    /// Whether this is lane 0 at the top, whose saved step is the manifest's.
+    fn is_first(&self) -> bool {
+        self.lane == 0 && self.place == Place::Song
+    }
+
+    pub(crate) fn set_held(&mut self, held: Option<Arc<Held>>) {
+        self.held = held;
+    }
+
+    pub(crate) fn held(&self) -> Option<&Arc<Held>> {
+        self.held.as_ref()
+    }
+
+    /// Another PC may have taken the song: the files the PCs share are its to write. Looks at
+    /// the marks first, for no longer than [`holder::LOOK_LIMIT`].
+    fn check_held(&self) -> CmdResult<()> {
+        match self.held.as_ref().and_then(|h| h.look(holder::LOOK_LIMIT)) {
+            Some(m) => Err(holder::open_on(&m.name)),
+            None => Ok(()),
         }
     }
 
@@ -420,17 +560,27 @@ impl Store {
 
     /// Writes `m` over a manifest another process may also write (PRJ-023): the version
     /// counter never goes back, and a process in a lane other than 0 keeps the saved step on
-    /// disk (its own steps are not in `history/`).
+    /// disk (its own steps are not in `history/`), as does one of another place.
     pub fn update_manifest(&self, m: &Manifest) -> CmdResult<()> {
+        self.check_held()?;
         let _guard = self.lock_versions()?;
         let mut m = m.clone();
         if let Ok(disk) = self.read_manifest() {
             m.next_version = m.next_version.max(disk.next_version);
-            if self.lane != 0 {
+            if !self.is_first() {
                 m.saved_step = disk.saved_step;
             }
         }
         self.write_manifest(&m)
+    }
+
+    /// The manifest after a version was added, for its number. The list says which numbers are
+    /// taken too, so a song another PC has taken, whose manifest is not written, loses nothing.
+    pub(crate) fn count_version(&self, m: &Manifest) -> CmdResult<()> {
+        match self.update_manifest(m) {
+            Err(_) if self.held.as_ref().is_some_and(|h| h.taken().is_some()) => Ok(()),
+            done => done,
+        }
     }
 
     pub fn read_project(&self) -> CmdResult<Project> {
@@ -466,7 +616,7 @@ impl Store {
         Self::parse_project(rel, &self.read_bytes(rel)?)
     }
 
-    fn parse_project(
+    pub(crate) fn parse_project(
         rel: &str,
         bytes: &[u8],
     ) -> CmdResult<(Project, Vec<crate::track_preset::Adjust>)> {
@@ -490,6 +640,7 @@ impl Store {
     }
 
     pub fn write_project(&self, p: &Project) -> CmdResult<()> {
+        self.check_held()?;
         self.write_project_file("project.json", p, true)
     }
 
@@ -538,6 +689,7 @@ impl Store {
     /// `expected`, after a copy of it is in `backups/` and reads back the same, and reading the
     /// new file back must give what was written, or the copy goes back in its place.
     pub fn overwrite_project(&self, p: &Project, expected: &str) -> CmdResult<Overwrite> {
+        self.check_held()?;
         self.overwrite_project_with(p, expected, &mut |path, bytes| atomic_write(path, bytes))
     }
 
@@ -621,7 +773,11 @@ impl Store {
 
     /// The folder of this store's history lane, relative to the song folder.
     pub fn history_rel(&self) -> String {
-        lane_rel(self.lane)
+        self.place.rel(&lane_rel(self.lane))
+    }
+
+    fn blob_rel(&self, name: &str) -> String {
+        self.place.rel(&format!("history/blobs/{name}"))
     }
 
     fn state_rel(&self, abs: u64) -> String {
@@ -646,7 +802,7 @@ impl Store {
         for (hash, text) in blobs {
             // Same name, same text: a blob already there is kept. One cut short or made over
             // by hand is written again (a full check would read every blob on every edit).
-            let blob_path = self.p(&format!("history/blobs/{hash}"));
+            let blob_path = self.p(&self.blob_rel(&hash));
             if !fs::metadata(&blob_path).is_ok_and(|m| m.len() == text.len() as u64) {
                 atomic_write(&blob_path, text.as_bytes())?;
             }
@@ -719,7 +875,7 @@ impl Store {
                     if !is_valid_blob_hash(hash) {
                         return Err(Self::corrupt(rel, "不正な blob ハッシュ"));
                     }
-                    let blob_rel = format!("history/blobs/{hash}");
+                    let blob_rel = self.blob_rel(hash);
                     count_read();
                     let bytes = fs::read(self.p(&blob_rel)).map_err(|e| {
                         Self::corrupt(rel, format!("{blob_rel} を読み込めません: {e}"))
@@ -757,7 +913,7 @@ impl Store {
                 let _ = fs::remove_file(path);
             }
         }
-        let blobs_dir = self.p("history/blobs");
+        let blobs_dir = self.p(&self.place.rel("history/blobs"));
         if !blobs_dir.is_dir() {
             return Ok(0);
         }
@@ -771,7 +927,7 @@ impl Store {
             if lane == self.lane {
                 continue;
             }
-            for (_, path) in numbered_states(&self.p(&lane_rel(lane))) {
+            for (_, path) in numbered_states(&self.p(&self.place.rel(&lane_rel(lane)))) {
                 match fs::read(&path) {
                     Ok(bytes) => {
                         Self::collect_state_refs(&path.display().to_string(), &bytes, &mut used)?
@@ -813,9 +969,10 @@ impl Store {
         Ok(())
     }
 
-    /// The history lanes that have a folder: 0 (`history/`) and every `history/lanes/<k>/`.
+    /// The history lanes of this place that have a folder: 0 (`history/`) and every
+    /// `history/lanes/<k>/`.
     pub fn lanes(&self) -> Vec<u32> {
-        let mut lanes: Vec<u32> = fs::read_dir(self.p(LANES))
+        let mut lanes: Vec<u32> = fs::read_dir(self.p(&self.place.rel(LANES)))
             .into_iter()
             .flatten()
             .flatten()
@@ -831,23 +988,30 @@ impl Store {
     /// Takes the OS lock on `history/lanes/<name>`, waiting for it: alone, or shared with the
     /// others that take it shared. It is let go when the returned file is dropped.
     fn lock(&self, name: &str, alone: bool) -> CmdResult<File> {
-        let path = self.p(&format!("{LANES}/{name}"));
+        let path = self.p(&self.place.rel(&format!("{LANES}/{name}")));
         let f = open_lock(&path)?;
         crate::session::opening::before("lock_acquire", &path)?;
         if alone { f.lock() } else { f.lock_shared() }.map_err(CmdError::from)?;
         Ok(f)
     }
 
-    /// The step `project.json` was last written at by this lane (lanes other than 0 keep it in
-    /// `lane.json`; lane 0's is the manifest's `saved_step`).
-    pub fn lane_saved_step(&self) -> Option<u64> {
+    /// The step `project.json` was last written at by this lane. The first PC's lane 0 has it
+    /// in the manifest, the others in `lane.json`.
+    pub fn saved_step(&self) -> Option<u64> {
+        if self.is_first() {
+            return self.read_manifest().ok().map(|m| m.saved_step);
+        }
         let bytes = fs::read(self.p(&format!("{}/lane.json", self.history_rel()))).ok()?;
         serde_json::from_slice::<LaneFile>(&bytes)
             .ok()
             .map(|f| f.saved_step)
     }
 
-    pub fn write_lane_saved_step(&self, saved_step: u64) -> CmdResult<()> {
+    /// Keeps [`Store::saved_step`] where [`Store::update_manifest`] does not.
+    pub fn write_saved_step(&self, saved_step: u64) -> CmdResult<()> {
+        if self.is_first() {
+            return Ok(());
+        }
         let bytes = serde_json::to_vec(&LaneFile { saved_step })
             .map_err(|e| CmdError::io(e.to_string()))?;
         atomic_write(
@@ -861,7 +1025,7 @@ impl Store {
         if lane == 0 {
             return Ok(());
         }
-        let path = self.p(&lane_rel(lane));
+        let path = self.p(&self.place.rel(&lane_rel(lane)));
         match fs::remove_dir_all(&path) {
             Ok(()) => Ok(()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -922,20 +1086,67 @@ impl Store {
 
     // ---- versions --------------------------------------------------------
 
+    /// The versions of every place, each place's in the order they were made. Another PC's list
+    /// that cannot be read (yet) is left out.
     pub fn list_versions(&self) -> CmdResult<Vec<VersionInfo>> {
         #[cfg(any(test, feature = "test-io"))]
         crate::io_test::before("store_version_list", &self.dir)?;
-        let path = self.p("versions/index.json");
-        if !fs::is_file(&path) {
+        let mut all = self.own_versions()?;
+        let mut others = false;
+        for place in Store::places(&self.dir) {
+            if place == self.place {
+                continue;
+            }
+            let tag = match &place {
+                Place::Song => SONG_TAG,
+                Place::Pc(id) => id.short(),
+            };
+            let other = Store::at(&self.dir, LaneId { place, k: 0 });
+            for mut v in other.own_versions().unwrap_or_default() {
+                v.id = format!("{}-{tag}", v.id);
+                all.push(v);
+                others = true;
+            }
+        }
+        if others {
+            // Only to be shown: the clocks of two PCs say nothing for sure.
+            all.sort_by_key(|v| v.created_ms);
+        }
+        Ok(all)
+    }
+
+    /// The versions of this place.
+    pub(crate) fn own_versions(&self) -> CmdResult<Vec<VersionInfo>> {
+        let rel = self.place.rel("versions/index.json");
+        if !fs::is_file(&self.p(&rel)) {
             return Ok(Vec::new());
         }
-        let bytes = self.read_bytes("versions/index.json")?;
-        serde_json::from_slice(&bytes).map_err(|e| Self::corrupt("versions/index.json", e))
+        let bytes = self.read_bytes(&rel)?;
+        serde_json::from_slice(&bytes).map_err(|e| Self::corrupt(&rel, e))
+    }
+
+    /// The file of version `id`, relative to the song folder.
+    pub fn version_rel(&self, id: &str) -> CmdResult<String> {
+        let Some((n, tag)) = split_version_id(id) else {
+            return Err(CmdError::invalid(format!(
+                "バージョンの ID `{id}` が正しくありません（v1・v2 の形式）"
+            )));
+        };
+        let place = match tag {
+            None => Some(self.place),
+            Some(SONG_TAG) => Some(Place::Song),
+            Some(t) => Store::places(&self.dir)
+                .into_iter()
+                .find(|p| matches!(p, Place::Pc(id) if id.short() == t)),
+        };
+        let place = place
+            .ok_or_else(|| CmdError::not_found(format!("バージョン {id} が見つかりません")))?;
+        Ok(place.rel(&format!("versions/v{n}.json")))
     }
 
     fn write_versions(&self, v: &[VersionInfo]) -> CmdResult<()> {
         let bytes = serde_json::to_vec_pretty(v).map_err(|e| CmdError::io(e.to_string()))?;
-        atomic_write(&self.p("versions/index.json"), &bytes)
+        atomic_write(&self.p(&self.place.rel("versions/index.json")), &bytes)
     }
 
     /// Writes the song as a new version and adds it to the list. Its number is `number` (from
@@ -949,10 +1160,10 @@ impl Store {
         p: &Project,
     ) -> CmdResult<VersionInfo> {
         let _guard = self.lock_versions()?;
-        let mut all = self.list_versions()?;
+        let mut all = self.own_versions()?;
         let number = all
             .iter()
-            .filter_map(|v| v.id.strip_prefix('v')?.parse::<u64>().ok())
+            .filter_map(VersionInfo::own_number)
             .fold(number, |n, used| n.max(used + 1));
         let info = VersionInfo {
             id: format!("v{number}"),
@@ -960,7 +1171,7 @@ impl Store {
             kind,
             created_ms: now_ms(),
         };
-        self.write_project_file(&format!("versions/{}.json", info.id), p, true)?;
+        self.write_project_file(&self.version_rel(&info.id)?, p, true)?;
         all.push(info.clone());
         self.write_versions(&all)?;
         Ok(info)
@@ -968,8 +1179,8 @@ impl Store {
 
     /// Held while the version list or the manifest is read and written back, so that two
     /// processes do not write over each other's change.
-    fn lock_versions(&self) -> CmdResult<File> {
-        let path = self.p("versions/index.lock");
+    pub(crate) fn lock_versions(&self) -> CmdResult<File> {
+        let path = self.p(&self.place.rel("versions/index.lock"));
         let f = open_lock(&path)?;
         crate::session::opening::before("lock_acquire", &path)?;
         f.lock()?;
@@ -977,7 +1188,7 @@ impl Store {
     }
 
     pub fn read_version(&self, id: &str) -> CmdResult<Project> {
-        check_version_id(id)?;
+        self.version_rel(id)?;
         let all = self.list_versions()?;
         let Some(info) = all.iter().find(|v| v.id == id) else {
             return Err(CmdError::not_found(format!(
@@ -990,16 +1201,13 @@ impl Store {
     /// A version from [`Store::list_versions`], read without reading the list again (REC-026:
     /// the cleanup reads every version of the list it read once).
     pub fn read_listed_version(&self, info: &VersionInfo) -> CmdResult<Project> {
-        check_version_id(&info.id)?;
-        Ok(self
-            .read_project_file(&format!("versions/{}.json", info.id))?
-            .0)
+        Ok(self.read_project_file(&self.version_rel(&info.id)?)?.0)
     }
 
     /// Keeps only the newest `keep` automatic versions.
     pub fn prune_auto(&self, keep: usize) -> CmdResult<()> {
         let _guard = self.lock_versions()?;
-        let all = self.list_versions()?;
+        let all = self.own_versions()?;
         let autos: Vec<&VersionInfo> = all.iter().filter(|v| v.kind == VersionKind::Auto).collect();
         if autos.len() <= keep {
             return Ok(());
@@ -1011,7 +1219,7 @@ impl Store {
         let rest: Vec<VersionInfo> = all.into_iter().filter(|v| !drop.contains(&v.id)).collect();
         self.write_versions(&rest)?;
         for id in drop {
-            let _ = fs::remove_file(self.p(&format!("versions/{id}.json")));
+            let _ = fs::remove_file(self.p(&self.version_rel(&id)?));
         }
         Ok(())
     }
@@ -1020,7 +1228,7 @@ impl Store {
     /// leave, PRJ-032).
     pub fn prune_named(&self, name: &str, keep: usize) -> CmdResult<()> {
         let _guard = self.lock_versions()?;
-        let all = self.list_versions()?;
+        let all = self.own_versions()?;
         let named: Vec<&VersionInfo> = all
             .iter()
             .filter(|v| v.kind == VersionKind::Named && v.name == name)
@@ -1035,21 +1243,38 @@ impl Store {
         let rest: Vec<VersionInfo> = all.into_iter().filter(|v| !drop.contains(&v.id)).collect();
         self.write_versions(&rest)?;
         for id in drop {
-            let _ = fs::remove_file(self.p(&format!("versions/{id}.json")));
+            let _ = fs::remove_file(self.p(&self.version_rel(&id)?));
         }
         Ok(())
     }
 
-    /// Copies every version into another song folder.
+    /// Copies every version into another song folder, where all are of one place: the ones of
+    /// other PCs get numbers of their own. One of another PC that has not all come is left out.
     pub fn copy_versions_to(&self, other: &Store) -> CmdResult<()> {
         let all = self.list_versions()?;
-        for v in &all {
-            let rel = format!("versions/{}.json", v.id);
-            fs::create_dir_all(other.p("versions"))?;
-            crate::session::saving::copy_file_atomic(&self.p(&rel), &other.p(&rel))?;
+        let mut next = all
+            .iter()
+            .filter_map(VersionInfo::own_number)
+            .max()
+            .unwrap_or(0);
+        let mut copied = Vec::new();
+        for v in all {
+            let own = v.own_number().is_some();
+            let mut to = v.clone();
+            if !own {
+                next += 1;
+                to.id = format!("v{next}");
+            }
+            let from = self.p(&self.version_rel(&v.id)?);
+            if !own && !fs::is_file(&from) {
+                continue;
+            }
+            fs::create_dir_all(other.p(&other.place.rel("versions")))?;
+            crate::session::saving::copy_file_atomic(&from, &other.p(&other.version_rel(&to.id)?))?;
+            copied.push(to);
         }
-        if !all.is_empty() {
-            other.write_versions(&all)?;
+        if !copied.is_empty() {
+            other.write_versions(&copied)?;
         }
         Ok(())
     }

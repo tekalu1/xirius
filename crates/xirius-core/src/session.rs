@@ -24,8 +24,8 @@ use crate::id::AnyId;
 use crate::model::Project;
 use crate::recovery::Recovery;
 use crate::store::{
-    FORMAT_VERSION, HISTORY_FORMAT_VERSION, HistoryIndex, Manifest, Overwrite, Stamp, Store,
-    VersionInfo, VersionKind, now_ms,
+    FORMAT_VERSION, HISTORY_FORMAT_VERSION, HistoryIndex, LaneId, Manifest, Overwrite, Place,
+    Stamp, Store, VersionInfo, VersionKind, now_ms,
 };
 use crate::time::Tick;
 
@@ -41,6 +41,8 @@ pub const AUTO_INTERVAL_MS: u64 = 30 * 1000;
 pub const DRAFT_NAME: &str = "下書き";
 /// The name of the version an explicit save leaves (PRJ-032).
 pub const SAVE_NAME: &str = "保存";
+/// The step that goes on from where another PC left the song (PRJ-035): 「ほかの PC の続き」.
+pub const TAKE_OVER: &str = "project.take-over";
 /// Versions left by explicit saves kept (the oldest beyond go, PRJ-032).
 pub const SAVE_KEEP: usize = 50;
 /// How long after a file was written its size and time can be trusted to tell the next
@@ -62,10 +64,17 @@ mod writer;
 use writer::{Job, Writer};
 pub(crate) mod saving;
 pub use saving::SaveProgress;
+pub mod holder;
 mod lane;
+mod onward;
 pub mod opening;
+mod taking;
+use holder::{Held, Marks, Opened, Pc};
 use lane::Lane;
 pub use lane::{MAX_LANES, lock_files, locks_tried, others_open, others_open_among};
+pub use onward::{Arrival, Source, keep_received};
+use taking::{Landing, Unavailable, Who, let_go};
+pub use taking::{Leaving, Left};
 
 /// What the AI may do (AI-012). Each level includes the ones before it.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Default, Serialize, Deserialize)]
@@ -451,8 +460,14 @@ impl ExternalProject {
 }
 
 pub struct Session {
-    /// A presentation left after an unrecoverable handoff cannot be edited.
-    unavailable: bool,
+    /// Set once it takes no more commands: a presentation left after an unrecoverable handoff,
+    /// or a song that went to another PC.
+    unavailable: Option<Unavailable>,
+    /// The PC the session is on; none for the one this runs on ([`Session::pc`]).
+    pc: Option<Arc<Pc>>,
+    /// What is written once the opened session is sure to be used.
+    landing: Option<Landing>,
+    arrival: Option<Arrival>,
     registry: Arc<Registry>,
     hist: History,
     current: Arc<Project>,
@@ -519,12 +534,12 @@ impl Drop for Session {
         let _retiring = opening::Retiring::enter();
         // The lock goes only once the history is on the disk.
         self.writer.flush();
-        if let (Some(lane), Some(s)) = (&self.lane, &self.store) {
-            let _ = fs::remove_file(lane::marker(&s.dir, lane.k));
+        if let (Some(lane), Some(s)) = (self.lane.take(), &self.store) {
             // Another process's lane that holds no step has nothing to keep.
-            if lane.k != 0 && !s.has_index() {
-                let _ = s.remove_lane(lane.k);
+            if lane.id.k != 0 && !s.has_index() {
+                let _ = s.remove_lane(lane.id.k);
             }
+            let_go(s, lane, Opened::Closed, None);
         }
     }
 }
@@ -533,17 +548,24 @@ impl Session {
     /// Last-resort protection if no owner can return a real session. Keep its
     /// picture, detach its store, and reject commands and all save entry points.
     pub fn fail_closed(&mut self) {
-        self.unavailable = true;
+        self.unavailable = Some(broken());
         self.store = None;
     }
 
     fn check_available(&self) -> CmdResult<()> {
-        if self.unavailable {
-            Err(CmdError::conflict(
-                "曲の読み込みに失敗したため操作できません",
-            ))
-        } else {
-            Ok(())
+        match &self.unavailable {
+            Some(u) => Err(u.error.clone()),
+            None => Ok(()),
+        }
+    }
+
+    /// [`Session::check_available`] for the command `name`: a session whose song went to another
+    /// PC can still open one (the MCP server goes on with it).
+    fn check_command(&self, name: &str) -> CmdResult<()> {
+        let opens = matches!(name, "project.open" | "project.new");
+        match &self.unavailable {
+            Some(u) if u.left && opens => Ok(()),
+            _ => self.check_available(),
         }
     }
     /// Goes down as a process that crashes would (for the tests): the writes handed over are
@@ -551,6 +573,9 @@ impl Session {
     #[doc(hidden)]
     pub fn simulate_crash(mut self) {
         self.writer.flush();
+        if let Some(held) = self.store.as_ref().and_then(Store::held) {
+            held.stop();
+        }
         if let Some(lane) = &mut self.lane {
             lane.drop_lock();
         }
@@ -571,7 +596,10 @@ impl Session {
     pub fn with_registry(p: Project, registry: Arc<Registry>) -> Session {
         let cur = Arc::new(p);
         let s = Session {
-            unavailable: false,
+            unavailable: None,
+            pc: None,
+            landing: None,
+            arrival: None,
             registry,
             hist: History::new(cur.clone()),
             current: cur,
@@ -637,15 +665,19 @@ impl Session {
     /// (PRJ-023): it goes on with the one its last run in that place left, or starts at where
     /// the first process's history is.
     pub fn open_with(dir: impl AsRef<Path>, registry: Arc<Registry>) -> CmdResult<Session> {
-        Session::open_inner(dir.as_ref(), registry, &mut None)
+        Session::open_as(dir, registry, Pc::this(), None)
     }
 
     /// Opens `dir` in the lane `lane` holds (the song this session has open, opened again), or
     /// in the first one free. The lane is the session's once the song is open; till then it
     /// stays in `lane`.
+    ///
+    /// Nothing that another PC goes by is written until [`Session::land`], which the caller
+    /// runs once the session is sure to be used.
     fn open_inner(
         dir: &Path,
         registry: Arc<Registry>,
+        who: &Who,
         lane: &mut Option<Lane>,
     ) -> CmdResult<Session> {
         // A cleanup of this song closed before moves nothing while it opens, and finds it open
@@ -657,22 +689,35 @@ impl Session {
                 dir.display()
             )));
         }
+        let decided = taking::decide(dir, who)?;
         let reopened = lane.is_some();
         if lane.is_none() {
-            *lane = Some(Lane::take(dir, false)?);
+            *lane = Some(Lane::take(dir, decided.place, false)?);
         }
-        let k = lane.as_ref().map_or(0, |l| l.k);
-        let store = Store::in_lane(dir, k);
+        let id = lane.as_ref().map_or(
+            LaneId {
+                place: decided.place,
+                k: 0,
+            },
+            |l| l.id,
+        );
+        let k = id.k;
+        // Another PC had it last, or this PC's history moves: what is there of this PC's is not
+        // where the song goes on, and says nothing of a crash.
+        let arriving = decided.from.is_some() || (decided.moved_from.is_some() && !reopened);
+        let store = Store::at(dir, id);
         let view = store.read_view()?;
         let manifest = store.read_manifest()?;
         let (saved_p, mut repairs, project_hash) = store.read_project_hashed_report()?;
         let saved = Arc::new(saved_p);
-        let was_locked = !reopened && opening::io::exists(&lane::marker(dir, k));
+        let was_locked = !reopened && !arriving && opening::io::exists(&lane::marker(dir, id));
         let mut notices = Vec::new();
         let mut prune_due = false;
         let mut base_unwritten = false;
 
-        let (hist, current) = match store.read_index()? {
+        let index = store.read_index()?;
+        let own_history = index.is_some();
+        let (hist, current) = match index {
             Some(mut idx) => {
                 // A song written before the arguments were kept short: the next index written
                 // is short too.
@@ -737,8 +782,14 @@ impl Session {
                 base_unwritten = true;
                 // Another process's history starts at where the first process's is (which
                 // may not be saved yet).
-                let first = Store::new(dir);
-                let base = (k != 0)
+                let first = Store::at(
+                    dir,
+                    LaneId {
+                        place: id.place,
+                        k: 0,
+                    },
+                );
+                let base = (k != 0 && !arriving)
                     .then(|| first.read_index().ok().flatten())
                     .flatten()
                     .and_then(|idx| first.read_state(idx.cursor).ok())
@@ -751,27 +802,29 @@ impl Session {
         if let Some(n) = Project::rack_notice(&repairs) {
             notices.push(n);
         }
-        let mut next_version = manifest.next_version.max(1);
-        let versions = store.list_versions()?;
-        let saved_step = if base_unwritten {
-            // A history started afresh has none of the steps the number was of.
-            hist.first
+        let saved_step = if k == 0 && id.place == Place::Song {
+            manifest.saved_step
         } else {
-            let written = if k == 0 {
-                Some(manifest.saved_step)
-            } else {
-                store.lane_saved_step()
-            };
-            saved::step_on_open(&store, written, &versions, &hist, &current, &saved)
+            store
+                .saved_step()
+                .filter(|n| (hist.first..=hist.last()).contains(n))
+                .unwrap_or(hist.first)
         };
-        for v in &versions {
-            if let Some(n) = v.id.strip_prefix('v').and_then(|n| n.parse::<u64>().ok()) {
-                next_version = next_version.max(n + 1);
-            }
+
+        let mut next_version = manifest.next_version.max(1);
+        for n in store
+            .own_versions()?
+            .iter()
+            .filter_map(VersionInfo::own_number)
+        {
+            next_version = next_version.max(n + 1);
         }
 
         let mut s = Session {
-            unavailable: false,
+            unavailable: None,
+            pc: None,
+            landing: None,
+            arrival: None,
             registry,
             hist,
             current,
@@ -810,6 +863,15 @@ impl Session {
         if let Some(saved) = &s.saved {
             s.uses.note(saved, Some(dir));
         }
+        s.pc = Some(who.pc.clone());
+        if arriving {
+            s.arrive(decided, own_history, &manifest)?;
+        } else {
+            s.landing = Some(Landing {
+                marks: decided.marks,
+                ..Landing::default()
+            });
+        }
 
         if was_locked {
             let mut msg =
@@ -838,7 +900,7 @@ impl Session {
             ));
             s.notices.push(msg);
         }
-        if k == 0 && !reopened {
+        if k == 0 && !reopened && !arriving {
             s.close_free_lanes()?;
         }
         // A lane its last run left with nothing unsaved, where another process has saved the
@@ -846,6 +908,7 @@ impl Session {
         // The lane's own steps stay under it.
         if k != 0
             && !reopened
+            && !arriving
             && !was_locked
             && !base_unwritten
             && s.saved_step == s.hist.cursor
@@ -869,7 +932,7 @@ impl Session {
         }
         s.set_disk_hash(Some(project_hash));
         opening::check()?;
-        let mark = lane::marker(dir, k);
+        let mark = lane::marker(dir, id);
         if let Some(parent) = mark.parent() {
             let _ = fs::create_dir_all(parent);
         }
@@ -886,10 +949,14 @@ impl Session {
             return Ok(());
         };
         for k in store.lanes().into_iter().filter(|&k| k != 0) {
-            let Ok(Some(_held)) = lane::try_hold(&store.dir, k) else {
+            let id = LaneId {
+                place: store.place,
+                k,
+            };
+            let Ok(Some(_held)) = lane::try_hold(&store.dir, id) else {
                 continue;
             };
-            let other = Store::in_lane(&store.dir, k);
+            let other = Store::at(&store.dir, id);
             let end = match other.read_index() {
                 Ok(None) => None,
                 Ok(Some(idx)) => match other.read_state(idx.cursor) {
@@ -1147,7 +1214,7 @@ impl Session {
     ) -> CmdResult<RunResult> {
         // A file a command reads and names is noted before a cleanup looks at it again.
         let _using = crate::in_use::using();
-        self.check_available()?;
+        self.check_command(name)?;
         let before = self.current.clone();
         let mut result = self.run_unnotified(name, raw, opts);
         if let Ok(result) = &mut result {
@@ -1247,7 +1314,7 @@ impl Session {
             registry: &self.registry,
             audition: None,
             work_copy: self.draft_project().is_some(),
-            lane: self.lane.as_ref().map(|l| l.k),
+            lane: self.lane.as_ref().map(|l| l.id),
             uses: self.uses.id(),
         };
         for e in &mut exts {
@@ -1277,7 +1344,7 @@ impl Session {
             registry: &self.registry,
             audition: self.audition_pair(),
             work_copy: self.draft_project().is_some(),
-            lane: self.lane.as_ref().map(|l| l.k),
+            lane: self.lane.as_ref().map(|l| l.id),
             uses: self.uses.id(),
         };
         let out = exts[i].run(&cx, def, args, dry);
@@ -1348,7 +1415,7 @@ impl Session {
         raw: &Map<String, Value>,
         opts: &RunOptions,
     ) -> CmdResult<Option<RunResult>> {
-        self.check_available()?;
+        self.check_command(name)?;
         if let Some(result) = self.run_in_work_copy(name, raw, opts) {
             return result.map(Some);
         }
@@ -2067,10 +2134,7 @@ impl Session {
         let store = self.store.as_ref().ok_or_else(no_store)?;
         self.writer.flush();
         store.update_manifest(&self.manifest())?;
-        if store.lane != 0 {
-            store.write_lane_saved_step(self.saved_step)?;
-        }
-        Ok(())
+        store.write_saved_step(self.saved_step)
     }
 
     /// Writes the song to a folder, with the whole history and every version,
@@ -2099,7 +2163,8 @@ impl Session {
             self.apply_ara_cache()?;
         }
         fs::create_dir_all(dir)?;
-        let new_lane = Lane::take(dir, true)?;
+        let new_lane = Lane::take(dir, Place::Song, true)?;
+        let new_id = new_lane.id;
         let new = Store::new(dir);
         let old = self.store.clone();
         // The copy takes the history as the disk has it.
@@ -2143,12 +2208,17 @@ impl Session {
         self.set_disk_hash(new.project_hash()?);
         new.write_view(&self.state.view)?;
         let old_lane = self.lane.replace(new_lane);
-        self.store = Some(new);
-        let _ = fs::write(lane::marker(dir, 0), std::process::id().to_string());
+        self.store = Some(new.clone());
+        self.arrival = None;
+        let _ = fs::write(lane::marker(dir, new_id), std::process::id().to_string());
         if let (Some(o), Some(l)) = (&old, old_lane) {
-            let _ = fs::remove_file(lane::marker(&o.dir, l.k));
+            let_go(o, l, Opened::Closed, None);
         }
         self.write_manifest()?;
+        let held = Held::take(&new, &self.pc(), &Marks::default());
+        if let Some(store) = &mut self.store {
+            store.set_held(Some(held));
+        }
         self.saved = Some(kept);
         Ok(())
     }
@@ -2352,14 +2422,13 @@ impl Session {
         let Some(store) = self.store().cloned() else {
             return false;
         };
-        let number = |v: &VersionInfo| v.id[1..].parse::<u64>().unwrap_or(0);
         store
-            .list_versions()
+            .own_versions()
             .ok()
             .and_then(|all| {
                 all.into_iter()
                     .filter(|v| v.kind == VersionKind::Auto)
-                    .max_by_key(number)
+                    .max_by_key(VersionInfo::own_number)
             })
             .and_then(|v| store.read_listed_version(&v).ok())
             .is_some_and(|newest| newest == *p)
@@ -2402,7 +2471,7 @@ impl Session {
         }
         self.writer.flush();
         let info = store.add_version(number, name, kind, p)?;
-        self.write_manifest()?;
+        store.count_version(&self.manifest())?;
         Ok(info)
     }
 
@@ -2430,16 +2499,18 @@ impl Session {
                     all.push(info.clone());
                 }
             }
-            let number = |v: &VersionInfo| v.id[1..].parse::<u64>().unwrap_or(0);
+            // Another PC's drafts are its own to drop.
             let mut autos: Vec<u64> = all
                 .iter()
                 .filter(|v| v.kind == VersionKind::Auto)
-                .map(number)
+                .filter_map(VersionInfo::own_number)
                 .collect();
             autos.sort_unstable();
             let cut = autos.len().saturating_sub(AUTO_KEEP);
             let dropped = &autos[..cut];
-            all.retain(|v| v.kind != VersionKind::Auto || !dropped.contains(&number(v)));
+            all.retain(|v| {
+                v.kind != VersionKind::Auto || v.own_number().is_none_or(|n| !dropped.contains(&n))
+            });
         }
         Ok(all)
     }
@@ -2585,11 +2656,9 @@ impl Session {
                 "外部変更の受け入れには履歴の worker が必要です",
             ));
         }
-        if self
-            .store
-            .as_ref()
-            .is_none_or(|s| s.dir != prepared.source.dir || s.lane != prepared.source.lane)
-            || self.disk_hash != prepared.saved
+        if self.store.as_ref().is_none_or(|s| {
+            s.dir != prepared.source.dir || s.lane_id() != prepared.source.lane_id()
+        }) || self.disk_hash != prepared.saved
         {
             return Err(CmdError::conflict("外部変更の読み込み元が変わりました"));
         }
@@ -2686,8 +2755,15 @@ impl Session {
     /// errors not yet taken.
     fn hand_writer_to(&mut self, other: &mut Session) {
         self.writer.flush();
+        // What could not be written as the other opened is told too.
+        for e in other.writer.take_errors() {
+            self.writer.keep_error(e);
+        }
         std::mem::swap(&mut self.writer, &mut other.writer);
         other.hash_people = self.hash_people;
+        if other.pc.is_none() {
+            other.pc = self.pc.clone();
+        }
     }
 
     /// Opens a version as a separate song in a new folder; this session stays
@@ -2701,6 +2777,7 @@ impl Session {
         }
         let mut s = Session::with_registry(p, self.registry.clone());
         s.ai = self.ai;
+        s.pc = self.pc.clone();
         s.attach_new_store(dir.as_ref(), false)?;
         Ok(s)
     }
@@ -2861,16 +2938,21 @@ impl Session {
                     .as_ref()
                     .is_some_and(|s| same_path(&s.dir, Path::new(&path)));
                 let mut lane = if same { self.lane.take() } else { None };
-                let mut other =
-                    match Session::open_inner(Path::new(&path), self.registry.clone(), &mut lane) {
-                        Ok(other) => other,
-                        Err(e) => {
-                            if same {
-                                self.lane = lane;
-                            }
-                            return Err(e);
+                let mut other = match Session::open_inner(
+                    Path::new(&path),
+                    self.registry.clone(),
+                    &self.who(),
+                    &mut lane,
+                ) {
+                    Ok(other) => other,
+                    Err(e) => {
+                        if same {
+                            self.lane = lane;
                         }
-                    };
+                        return Err(e);
+                    }
+                };
+                other.land();
                 other.extensions = std::mem::take(&mut self.extensions);
                 self.hand_writer_to(&mut other);
                 std::mem::swap(self, &mut other);
@@ -3000,6 +3082,14 @@ pub fn media_dir_for(path: &Path) -> PathBuf {
         now_ms(),
         std::process::id()
     ))
+}
+
+/// What a session left without its song says.
+fn broken() -> Unavailable {
+    Unavailable {
+        error: CmdError::conflict("曲の読み込みに失敗したため操作できません"),
+        left: false,
+    }
 }
 
 fn no_store() -> CmdError {

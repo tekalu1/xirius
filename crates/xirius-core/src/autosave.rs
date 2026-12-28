@@ -15,8 +15,10 @@ use crate::store::{VersionInfo, now_ms};
 /// The default beat: every 30 seconds (PRJ-009).
 pub const DEFAULT_INTERVAL: Duration = Duration::from_secs(30);
 
-/// One beat for a caller that has its own timer (a UI frame loop, a test).
+/// One beat for a caller that has its own timer (a UI frame loop, a test). A song another PC
+/// took is let go here too, so its draft is kept even when no command comes (PRJ-035).
 pub fn tick(session: &mut Session) -> Option<VersionInfo> {
+    session.step_aside().ok()?;
     session.autosave_if_due(now_ms()).ok().flatten()
 }
 
