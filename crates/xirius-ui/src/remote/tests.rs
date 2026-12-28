@@ -631,6 +631,8 @@ fn a_save_from_the_other_pc_names_there_the_plugin_saved_as_it_was() {
     std::mem::swap(&mut d.s, &mut p.host);
     d.turned(Trouble::Fails);
     std::mem::swap(&mut d.s, &mut p.host);
+    // The two PCs step without the desk's clock.
+    crate::wait::script_time(None);
     p.settle_heard();
     assert!(p.near.start_save());
     p.until_heard(|p| p.near.toast.is_some());

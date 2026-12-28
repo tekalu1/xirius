@@ -169,6 +169,9 @@ impl Studio {
     /// Whether a save or an opening goes on waiting for the plug-ins it asked, `waited` so far.
     /// An answer that was out of date when it came is asked for again.
     pub(crate) fn states_awaited(&mut self, pull: &mut StatePull, waited: Duration) -> bool {
+        // Counted before the out-of-date ones are looked for: an answer that comes between the two
+        // is looked at in the next frame, and not taken for a good one.
+        let awaited = pull.unanswered();
         // Bounded: a plug-in that changes all the time would be asked again until the wait ends.
         if (waited < PULL_WAIT || pull.asked_again() < STALE_AGAIN)
             && waited < SAVE_WAIT
@@ -179,7 +182,6 @@ impl Studio {
         {
             return true;
         }
-        let awaited = pull.unanswered();
         let limit = if awaited.iter().all(|id| self.keep.slow_plugins.contains(id)) {
             PULL_WAIT
         } else {

@@ -2374,6 +2374,14 @@ impl PluginServer {
         }
     }
 
+    /// [`PluginServer::kill`] as the crash after which the host does not come back by itself (the
+    /// third in a minute): a test has it down until it restarts it.
+    #[doc(hidden)]
+    pub fn kill_for_good(&self) {
+        self.inner.lock().recent_crashes.extend([Instant::now(); 2]);
+        self.kill();
+    }
+
     /// Waits until the host process is down, or has gone down since the last
     /// [`PluginServer::kill`] or fault even if an automatic restart has brought it back.
     pub fn wait_down(&self, timeout: Duration) -> bool {

@@ -170,6 +170,36 @@ pub(crate) fn now() -> Instant {
     SCRIPT_TIME.get().unwrap_or_else(Instant::now)
 }
 
+/// The waits' clock stopped where it is, and moved only by the test that holds it: a runner
+/// slow to finish some work cannot carry it past a veil or a deadline.
+#[cfg(test)]
+pub(crate) struct TestClock {
+    now: Instant,
+    before: Option<Instant>,
+}
+
+#[cfg(test)]
+impl TestClock {
+    pub fn stopped() -> Self {
+        let before = SCRIPT_TIME.get();
+        let now = now();
+        script_time(Some(now));
+        Self { now, before }
+    }
+
+    pub fn advance(&mut self, by: Duration) {
+        self.now += by;
+        script_time(Some(self.now));
+    }
+}
+
+#[cfg(test)]
+impl Drop for TestClock {
+    fn drop(&mut self) {
+        script_time(self.before);
+    }
+}
+
 /// A job begins now.
 pub fn begin(kind: Kind, label: &str) -> Id {
     WAITS.with(|w| w.borrow_mut().begin(kind, label, now()))

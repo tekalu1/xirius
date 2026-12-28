@@ -366,7 +366,12 @@ impl Latency {
             STATE_AWAY.fetch_add(1, Ordering::Relaxed);
         }
         state_gate();
-        let asked = asked_state();
+        let mut asked = asked_state();
+        let end = std::time::Instant::now() + HELD_AT_MOST;
+        while asked.held && std::time::Instant::now() < end {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            asked = asked_state();
+        }
         if let Some(ms) = asked.slow {
             std::thread::sleep(std::time::Duration::from_millis(ms));
         }
@@ -1002,13 +1007,18 @@ pub extern "system" fn FixtureVolatileState(arm: u32) {
 
 /// How the file `XIRIUS_TEST_VST3_STATE_FILE` names says getState behaves, read at every call,
 /// so a test changes it while the plugin runs in a host process: the words `volatile` (other
-/// bytes every time it is asked), `slow=<ms>` (the answer takes that long) and `fail`.
+/// bytes every time it is asked), `slow=<ms>` (the answer takes that long), `held` (no answer
+/// until the file says something else or is gone, [`HELD_AT_MOST`] at the longest) and `fail`.
 #[derive(Default)]
 struct AskedState {
     volatile: bool,
     slow: Option<u64>,
+    held: bool,
     fail: bool,
 }
+
+/// A test that died with the answer held does not leave the host behind for longer.
+const HELD_AT_MOST: std::time::Duration = std::time::Duration::from_secs(60);
 
 fn asked_state() -> AskedState {
     let mut asked = AskedState::default();
@@ -1020,6 +1030,7 @@ fn asked_state() -> AskedState {
     for word in text.split_whitespace() {
         match word {
             "volatile" => asked.volatile = true,
+            "held" => asked.held = true,
             "fail" => asked.fail = true,
             _ => asked.slow = word.strip_prefix("slow=").and_then(|ms| ms.parse().ok()),
         }

@@ -8,17 +8,33 @@ use std::time::{Duration, Instant};
 use serde_json::json;
 use xirius_core::id::PluginId;
 use xirius_core::model::Project;
+use xirius_session::host::SAVE_WAIT;
 
 use crate::context::key_more::WindowAsk;
 use crate::studio::{FileRequest, Studio};
 use crate::unsaved::Choice;
+use crate::wait::TestClock;
 
-/// The song of these tests, saved in its folder and playing silently.
+/// How far the waits' clock goes in a frame that waits for the spoiled plug-in alone.
+const STEP: Duration = Duration::from_millis(100);
+/// When a slow plug-in answers, by that clock: later than a draft waits, sooner than a save does.
+const SLOW: Duration = Duration::from_millis(2500);
+
+/// The song of these tests, saved in its folder and playing silently. The waits' clock is the
+/// test's: it stands while a host that is only behind has not answered, and runs ahead while
+/// the plug-in held back is waited for, so neither a slow runner nor a long wait counts.
 pub(crate) struct Desk {
     pub s: Studio,
     /// The plug-in whose answers the test spoils, and the one that always answers.
     spoiled: PluginId,
     sound: PluginId,
+    clock: TestClock,
+    /// When the clock was last moved.
+    seen: Instant,
+    /// The spoiled plug-in's answer is held back ([`Slow`], [`Late`]).
+    held: Option<Trouble>,
+    /// How long the plug-in held back was waited for, by the clock.
+    waited: Duration,
     _records: crate::shot::CrashRecords,
     root: crate::shot::TestFolder,
 }
@@ -71,6 +87,10 @@ impl Desk {
             s,
             spoiled,
             sound,
+            clock: TestClock::stopped(),
+            seen: Instant::now(),
+            held: None,
+            waited: Duration::ZERO,
             _records: records,
             root,
         };
@@ -108,13 +128,56 @@ impl Desk {
                 "timed out: {what}: {:?}",
                 self.s.error
             );
-            self.s.idle();
-            self.s.tick();
-            std::thread::sleep(Duration::from_millis(5));
+            self.step();
         }
     }
 
-    /// How the spoiled plug-in answers from now on: `volatile`, `slow=<ms>`, `fail`.
+    /// A frame.
+    fn step(&mut self) {
+        self.run_clock();
+        self.s.idle();
+        self.s.tick();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    fn run_clock(&mut self) {
+        let passed = std::mem::replace(&mut self.seen, Instant::now()).elapsed();
+        let saving = self
+            .s
+            .saving
+            .as_ref()
+            .and_then(|x| x.awaited().zip(Some(x.since)));
+        let opening = self
+            .s
+            .opening
+            .as_ref()
+            .and_then(|x| x.awaited().zip(Some(x.since)));
+        let Some((awaited, since)) = saving.or(opening) else {
+            if self.held == Some(Slow) {
+                self.answers("held");
+            }
+            self.clock.advance(passed);
+            return;
+        };
+        if self.held.is_none() || awaited != [self.spoiled] {
+            return;
+        }
+        if self.held == Some(Slow) && crate::wait::now().duration_since(since) >= SLOW {
+            self.answers("");
+            return;
+        }
+        self.clock.advance(STEP);
+        self.waited += STEP;
+    }
+
+    /// Lets go of what is held back, and of the sound.
+    fn end(mut self) {
+        self.held = None;
+        self.answers("");
+        self.s.transport.reset();
+    }
+
+    /// How the spoiled plug-in answers from now on: `volatile`, `held`, `fail`.
     fn answers(&self, how: &str) {
         std::fs::write(self.root.path().join("answers"), how).unwrap();
     }
@@ -147,8 +210,7 @@ impl Desk {
         let end = Instant::now() + Duration::from_secs(40);
         self.s.window_ask = Some(WindowAsk::Quit);
         loop {
-            self.s.idle();
-            self.s.tick();
+            self.step();
             if self.s.take_window_ask() == Some(WindowAsk::Quit) && self.s.close_now() {
                 return true;
             }
@@ -156,7 +218,6 @@ impl Desk {
                 return false;
             }
             assert!(Instant::now() < end, "the close neither ended nor asked");
-            std::thread::sleep(Duration::from_millis(5));
         }
     }
 
@@ -164,12 +225,10 @@ impl Desk {
     fn closes(&mut self) -> bool {
         let end = Instant::now() + Duration::from_secs(40);
         while self.s.unsaved.is_none() && Instant::now() < end {
-            self.s.idle();
-            self.s.tick();
+            self.step();
             if self.s.take_window_ask() == Some(WindowAsk::Quit) && self.s.close_now() {
                 return true;
             }
-            std::thread::sleep(Duration::from_millis(5));
         }
         false
     }
@@ -230,6 +289,8 @@ pub(crate) enum Trouble {
     /// Longer than a save waits. The test's clock runs the wait out.
     Late,
     Fails,
+    /// Down for good: a host that comes back by itself would answer or not as the runner's
+    /// speed has it.
     HostGone,
 }
 use Trouble::*;
@@ -247,12 +308,16 @@ impl Desk {
 
     /// The part of [`Desk::edited`] done in the plug-ins.
     pub fn turned(&mut self, trouble: Trouble) {
+        self.turn_both();
+        self.spoil(trouble);
+    }
+
+    fn turn_both(&mut self) {
         self.turn(self.sound, "1", 0.25);
         self.turn(self.spoiled, "Gain", 0.5);
         // The parameters are with the plug-ins once some blocks have played.
         let end = Instant::now() + Duration::from_millis(300);
         self.frames("the blocks", |_| Instant::now() >= end);
-        self.spoil(trouble);
     }
 
     /// A parameter turned past the song, as in the plug-in's own window.
@@ -265,20 +330,22 @@ impl Desk {
 
     fn spoil(&mut self, trouble: Trouble) {
         match trouble {
-            Slow => self.answers("slow=2500"),
-            Late => self.answers("slow=11500"),
+            Slow | Late => {
+                self.held = Some(trouble);
+                self.answers("held");
+            }
             Fails => self.answers("fail"),
             HostGone => {
                 let host = self.s.transport.host().unwrap();
                 let server = host.plugins().server_of(self.spoiled).unwrap();
-                server.kill();
+                server.kill_for_good();
                 assert!(server.wait_down(Duration::from_secs(5)));
             }
         }
     }
 
     /// The song in `file` has every edit, and of the spoiled plug-in the state it had before
-    /// unless it answered in the end.
+    /// unless it answered: what a save says ([`Desk::says`]) and what it wrote go together.
     pub fn kept(&self, file: &Project, before: &Project, trouble: Trouble) {
         assert!(
             file.tracks.values().any(|t| t.name == "Kept"),
@@ -290,10 +357,7 @@ impl Desk {
             "{trouble:?}: the other plug-in's patch"
         );
         let same = state(file, self.spoiled) == state(before, self.spoiled);
-        // A host that is gone comes back by itself after a while, and then answers.
-        if trouble != HostGone {
-            assert_eq!(same, trouble != Slow, "{trouble:?}: the spoiled plug-in");
-        }
+        assert_eq!(same, trouble != Slow, "{trouble:?}: the spoiled plug-in");
         assert!(state(file, self.spoiled).is_some());
     }
 
@@ -343,6 +407,11 @@ fn plain_save(trouble: Trouble) {
     let before = d.file();
     d.edited(trouble);
     d.save();
+    match trouble {
+        Slow => assert_eq!(d.waited, SLOW),
+        Late => assert_eq!(d.waited, SAVE_WAIT, "the whole wait and no longer"),
+        Fails | HostGone => assert_eq!(d.waited, Duration::ZERO),
+    }
     assert_eq!(d.told(), d.says(trouble), "{trouble:?}");
     assert_eq!(d.s.error, None, "{trouble:?}");
     assert!(d.s.keep.failed.is_none(), "{trouble:?}");
@@ -355,8 +424,9 @@ fn plain_save(trouble: Trouble) {
     match trouble {
         // It comes after the save, and only that makes the song unsaved again.
         Late => {
-            d.frames("the late state", |s| s.song.unsaved());
+            d.held = None;
             d.answers("");
+            d.frames("the late state", |s| s.song.unsaved());
             d.save();
             assert_ne!(state(&d.file(), d.spoiled), state(&before, d.spoiled));
         }
@@ -366,9 +436,17 @@ fn plain_save(trouble: Trouble) {
             d.save();
             assert_ne!(state(&d.file(), d.spoiled), state(&before, d.spoiled));
         }
-        Slow | HostGone => {}
+        // As the person starts it again.
+        HostGone => {
+            let host = d.s.transport.host().unwrap();
+            let server = host.plugins().server_of(d.spoiled).unwrap();
+            server.restart().unwrap();
+            d.save();
+            assert_ne!(state(&d.file(), d.spoiled), state(&before, d.spoiled));
+        }
+        Slow => {}
     }
-    d.s.transport.reset();
+    d.end();
 }
 
 #[test]
@@ -392,18 +470,20 @@ fn a_save_keeps_everything_else_when_a_plugin_s_host_is_gone() {
 /// again, and the file has the plug-in as it is after the turn.
 #[test]
 fn a_plugin_turned_while_a_save_waits_is_asked_again() {
-    for how in ["", "slow=2000"] {
+    for slow in [false, true] {
         let mut d = Desk::new("xirius-ui-save-stale-");
-        d.answers(how);
+        if slow {
+            d.spoil(Slow);
+        }
         d.turn(d.spoiled, "Gain", 0.5);
         assert!(d.s.start_save());
         d.turn(d.spoiled, "Gain", 0.25);
         d.frames("the save", |s| s.saving.is_none());
-        assert_eq!(d.told(), None, "{how}");
+        assert_eq!(d.told(), None, "slow: {slow}");
         let file = state(&d.file(), d.spoiled).unwrap();
         let state = xirius_plugins::decode_state(&file).unwrap();
-        assert_eq!(state.component[4..], 0.25f32.to_le_bytes(), "{how}");
-        d.s.transport.reset();
+        assert_eq!(state.component[4..], 0.25f32.to_le_bytes(), "slow: {slow}");
+        d.end();
     }
 }
 
@@ -431,16 +511,12 @@ fn close_and_save(trouble: Trouble) {
         "{trouble:?}: {}",
         d.question()
     );
-    let since = Instant::now();
+    d.waited = Duration::ZERO;
     d.s.answer_save(Choice::Save);
     assert!(d.closes(), "{trouble:?}: {}", d.question());
-    assert!(
-        since.elapsed() < Duration::from_secs(8),
-        "{trouble:?}: {:?}",
-        since.elapsed()
-    );
+    assert!(d.waited <= SLOW, "{trouble:?}: {:?}", d.waited);
     d.kept(&d.file(), &before, trouble);
-    d.s.transport.reset();
+    d.end();
 }
 
 #[test]
@@ -521,7 +597,7 @@ fn every_other_way(trouble: Trouble) {
             _ => unreachable!(),
         }
         d.kept(&d.file_at(&saved), &before, trouble);
-        d.s.transport.reset();
+        d.end();
     }
 }
 
@@ -564,7 +640,7 @@ fn a_save_and_a_close_can_be_called_off_while_a_plugin_is_awaited() {
         d.s.unsaved.is_none() && d.s.window_ask.is_none(),
         "it stays"
     );
-    d.s.transport.reset();
+    d.end();
 }
 
 /// A plug-in that answers other bytes every time (PRJ-035): nobody edited it, so the song stays
@@ -688,7 +764,7 @@ fn a_close_after_a_failed_write_tries_the_disk_again() {
 #[test]
 fn answers_that_do_not_go_in_the_song_are_named() {
     let mut d = Desk::new("xirius-ui-save-not-taken-");
-    d.turned(Trouble::Slow);
+    d.turn_both();
     let mut pull = d.s.transport.host_mut().unwrap().begin_pull_states();
     let end = Instant::now() + Duration::from_secs(10);
     while (!pull.ready() || d.s.transport.host().unwrap().ask_stale_again(&mut pull))

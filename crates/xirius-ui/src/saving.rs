@@ -91,6 +91,15 @@ enum Work {
 }
 
 impl Saving {
+    /// The plug-ins it still waits for, while it asks them for their states.
+    #[cfg(test)]
+    pub(crate) fn awaited(&self) -> Option<Vec<xirius_core::id::PluginId>> {
+        match &self.work {
+            Work::States(pull) => Some(pull.unanswered()),
+            Work::Writing(_) => None,
+        }
+    }
+
     pub fn defers_input(&self) -> bool {
         self.target.is_none() && self.leaving.is_none() && !self.veil()
     }
@@ -1756,14 +1765,7 @@ mod tests {
     fn a_rescan_done_before_the_veil_keeps_the_held_keys() {
         // The veil is a matter of the waits' clock: held where the rescan began, a runner that
         // is slow to finish it cannot carry it past the veil.
-        struct Still;
-        impl Drop for Still {
-            fn drop(&mut self) {
-                crate::wait::script_time(None);
-            }
-        }
-        crate::wait::script_time(Some(Instant::now()));
-        let _still = Still;
+        let _still = crate::wait::TestClock::stopped();
         let root = tempfile::tempdir().unwrap();
         let mut s = held_while_rescanning(root.path(), Duration::ZERO);
         finish(&mut s);

@@ -72,6 +72,14 @@ pub(crate) struct Opening {
     mcp: Option<xirius_mcp::Job>,
 }
 
+#[cfg(test)]
+impl Opening {
+    /// The plug-ins it still waits for, while it asks them for their states.
+    pub(crate) fn awaited(&self) -> Option<Vec<xirius_core::id::PluginId>> {
+        self.pull.as_ref().map(|pull| pull.unanswered())
+    }
+}
+
 pub(crate) struct CloseJob {
     rx: std::sync::mpsc::Receiver<Result<usize, String>>,
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
