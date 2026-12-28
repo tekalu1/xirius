@@ -69,6 +69,9 @@ pub enum HelloReply {
     /// The versions match, and the device asked for an update: there is none to make. Sent
     /// only to an update's ask, so never to a device without that work.
     Current { host: Hello },
+    /// The versions match, and the host took the ask to close a song ([`crate::close`]): how it
+    /// goes follows. Sent only to such an ask, so never to a device without that work.
+    Closing { host: Hello },
 }
 
 #[cfg(test)]
@@ -94,6 +97,9 @@ mod tests {
             },
             HelloReply::Busy,
             HelloReply::Current {
+                host: Hello::current(),
+            },
+            HelloReply::Closing {
                 host: Hello::current(),
             },
         ] {

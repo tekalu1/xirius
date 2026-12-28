@@ -99,14 +99,17 @@ pub struct Offer {
     pub running: bool,
 }
 
-/// The device's first message: its versions and, to a host whose version differs, its ask.
-/// Without an ask it is exactly a [`Hello`].
+/// The device's first message: its versions and, to a host whose version differs, its ask, or
+/// the song it asks a host of its own version to close ([`crate::close`]). Without an ask it is
+/// exactly a [`Hello`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Greeting {
     #[serde(flatten)]
     pub hello: Hello,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub update: Option<Ask>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub close: Option<crate::close::Ask>,
 }
 
 /// How many answers a device may send on one update's stream: one question is asked at a
@@ -270,6 +273,7 @@ mod tests {
         let plain = Greeting {
             hello: hello.clone(),
             update: None,
+            close: None,
         };
         assert_eq!(
             serde_json::to_value(&plain).unwrap(),
@@ -279,10 +283,21 @@ mod tests {
         let asked = Greeting {
             hello: hello.clone(),
             update: Some(Ask::Start),
+            close: None,
         };
-        let text = serde_json::to_string(&asked).unwrap();
-        assert_eq!(serde_json::from_str::<Hello>(&text).unwrap(), hello);
-        assert_eq!(serde_json::from_str::<Greeting>(&text).unwrap(), asked);
+        // So does one that asks to close a song.
+        let close = Greeting {
+            hello: hello.clone(),
+            update: None,
+            close: Some(crate::close::Ask {
+                opening: "9d0c5f0e6a7b4c1f8e2d3a4b5c6d7e8f".into(),
+            }),
+        };
+        for asked in [asked, close] {
+            let text = serde_json::to_string(&asked).unwrap();
+            assert_eq!(serde_json::from_str::<Hello>(&text).unwrap(), hello);
+            assert_eq!(serde_json::from_str::<Greeting>(&text).unwrap(), asked);
+        }
         // An old Hello reads as a greeting without an ask.
         let old = serde_json::to_string(&hello).unwrap();
         assert_eq!(serde_json::from_str::<Greeting>(&old).unwrap(), plain);

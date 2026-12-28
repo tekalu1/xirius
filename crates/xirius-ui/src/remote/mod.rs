@@ -918,6 +918,9 @@ impl crate::studio::Studio {
                 xirius_remote::HostEvent::Update(link) => {
                     self.remote.serving.incoming.push(Box::new(link));
                 }
+                // Until the window closes songs for another PC (PRJ-036), it says it has none to
+                // close: that PC goes on from what is in the folder.
+                xirius_remote::HostEvent::Close(link) => link.not_here(),
             }
         }
         if let Some(rx) = &net.pairing

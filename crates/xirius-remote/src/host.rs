@@ -33,6 +33,7 @@ use tokio::{
 use zeroize::Zeroize;
 
 use crate::{
+    close::{self, CloseLink},
     code::{PairCode, Pairing, Redeem, Secret},
     frame::{FrameReader, FrameWriter, HANDSHAKE_LIMIT},
     hello::HelloReply,
@@ -53,6 +54,9 @@ pub enum HostEvent {
     /// update going on ([`crate::update`]). Only while the screen offers it
     /// ([`Host::set_update_offer`]).
     Update(UpdateLink),
+    /// A registered device asks this one to close a song, to go on with it there
+    /// ([`crate::close`]). It takes no place: a device operating this one goes on meanwhile.
+    Close(CloseLink),
 }
 
 /// How many incoming connections the gate let through or refused, and how many streams the
@@ -504,37 +508,41 @@ impl Ctx {
         let Some((mut tx, mut rx)) = self.first_stream(&conn).await else {
             return;
         };
-        let (hello, ask) = match timeout(wait, rx.read_json::<Greeting>()).await {
-            // An answer belongs on an update's stream, never in the first message.
-            Ok(Ok(Some(Greeting {
-                update: Some(Ask::Answer { .. }),
-                ..
-            }))) => {
+        let (hello, ask, closing) = match timeout(wait, rx.read_json::<Greeting>()).await {
+            // An answer belongs on an update's stream, never in the first message; one thing is
+            // asked at a time; and what names no opening is no ask to close a song.
+            Ok(Ok(Some(g)))
+                if matches!(g.update, Some(Ask::Answer { .. }))
+                    || (g.update.is_some() && g.close.is_some())
+                    || g.close.as_ref().is_some_and(|c| !c.is_one()) =>
+            {
                 conn.close(CloseCode::Protocol.var(), b"");
                 return;
             }
-            Ok(Ok(Some(g))) => (g.hello, g.update),
+            Ok(Ok(Some(g))) => (g.hello, g.update, g.close),
             _ => {
                 conn.close(CloseCode::Protocol.var(), b"");
                 return;
             }
         };
-        if !self.options.hello.matches(&hello) {
-            // Checked again here: the device may have been revoked since the gate.
-            let (offer, peer, refuse) = {
-                let st = self.shared.lock();
-                let refuse = match st.allowed.standing(&key) {
-                    _ if !st.accepting => Some(CloseCode::NotAccepting),
-                    Standing::Revoked => Some(CloseCode::Revoked),
-                    Standing::Unknown => Some(CloseCode::UnknownKey),
-                    Standing::Allowed => None,
-                };
-                (st.offer.clone(), st.allowed.get(&key).cloned(), refuse)
-            };
-            if let Some(code) = refuse {
-                conn.close(code.var(), b"");
-                return;
+        // Checked again here: the device may have been revoked since the gate.
+        let standing = || {
+            let st = self.shared.lock();
+            match st.allowed.standing(&key) {
+                _ if !st.accepting => Err(CloseCode::NotAccepting),
+                Standing::Revoked => Err(CloseCode::Revoked),
+                Standing::Unknown => Err(CloseCode::UnknownKey),
+                Standing::Allowed => Ok((st.offer.clone(), st.allowed.get(&key).cloned())),
             }
+        };
+        if !self.options.hello.matches(&hello) {
+            let (offer, peer) = match standing() {
+                Ok(found) => found,
+                Err(code) => {
+                    conn.close(code.var(), b"");
+                    return;
+                }
+            };
             let reply = HelloReply::Version {
                 host: self.options.hello.clone(),
                 update: offer.clone(),
@@ -560,6 +568,24 @@ impl Ctx {
             let _ = tx.write_json(&reply).await;
             let _ = tx.get_mut().finish();
             close_after_answer(&conn, CloseCode::Normal, wait).await;
+            return;
+        }
+        // Before the one operating device is looked at: this one does not operate the host, so
+        // it neither finds it busy nor takes the other's place.
+        if let Some(closing) = closing {
+            let peer = match standing() {
+                Ok((_, Some(peer))) => peer,
+                Ok((_, None)) => return conn.close(CloseCode::UnknownKey.var(), b""),
+                Err(code) => return conn.close(code.var(), b""),
+            };
+            let reply = HelloReply::Closing {
+                host: self.options.hello.clone(),
+            };
+            if tx.write_json(&reply).await.is_err() {
+                return;
+            }
+            let link = close::serve(conn, tx, rx, peer, closing);
+            let _ = self.events.send(HostEvent::Close(link)).await;
             return;
         }
 
