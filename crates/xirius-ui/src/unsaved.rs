@@ -1,5 +1,5 @@
-//! PRJ-030: only the person can discard a plugin snapshot that could not be saved.
-//! PRJ-033: leaving an unsaved song asks 「変更を保存しますか」 (やめる・保存しない・保存).
+//! PRJ-033: leaving an unsaved song asks 「変更を保存しますか」 (やめる・保存しない・保存), and says
+//! which plug-ins are saved as they were because they did not say their state (PRJ-035).
 use crate::draw::Pen;
 use crate::studio::{Geometry, Rect, Studio};
 use gpui::{accesskit, div, prelude::*, px};
@@ -7,8 +7,6 @@ use std::{cell::RefCell, rc::Rc};
 use xirius_design::{FontSize, Layout, Radius, Weight};
 
 pub(crate) enum Pending {
-    Open(Box<crate::opening::Opening>),
-    Close,
     /// PRJ-033: the song is unsaved and is being left.
     Save(SaveAsk),
     /// The song's own record could not be written (UI-288): closing loses the edits since.
@@ -33,6 +31,10 @@ pub(crate) struct SaveAsk {
     /// The song has never been saved: 「保存…」 asks where, 「保存しない」 lets it go.
     pub new_song: bool,
     pub name: String,
+    /// The plug-ins whose last state could not be taken.
+    pub left: crate::left_out::Left,
+    /// The last write to the disk failed: the draft may not hold what is not saved.
+    pub unwritten: bool,
 }
 
 /// The three answers to 「変更を保存しますか」, left to right (the owner's order).
@@ -61,6 +63,7 @@ pub const PROCEED: &str = "保存せずに進む";
 /// What the save question's title ends in, always shown; the song's name before it is cut.
 pub const SAVE_TITLE_TAIL: &str = "の変更を保存しますか";
 pub const SAVE_BODY: &str = "保存しない変更は下書きに残ります";
+pub const UNWRITTEN_BODY: &str = "保存しない変更は残らないことがあります";
 pub const NEW_SONG_TITLE: &str = "「新しい曲」を保存しますか";
 pub const NEW_SONG_BODY: &str = "保存しないと、この曲は残りません";
 pub const CANCEL: &str = "やめる";
@@ -75,9 +78,6 @@ pub const DELETE_WARNING: &str = "削除すると元に戻せません。";
 
 impl Studio {
     pub(crate) fn ask_unsaved(&mut self, pending: Pending) {
-        if matches!(pending, Pending::Open(_) | Pending::Close) {
-            self.keep.plugin_state_failed = true;
-        }
         // 「保存」 is where the keys start (Enter saves); the others start on 「戻る」.
         let focus = if matches!(pending, Pending::Save(_)) {
             2
@@ -88,14 +88,17 @@ impl Studio {
     }
 
     /// Asks 「変更を保存しますか」 before `after` (PRJ-033).
-    pub(crate) fn ask_save(&mut self, after: After, new_song: bool) {
+    pub(crate) fn ask_save(&mut self, after: After, new_song: bool, left: crate::left_out::Left) {
         // A draft an earlier 「保存しない」 was to let go of is the person's to say again.
         self.keep.trash = None;
         let name = self.project().name.clone();
+        let unwritten = self.unwritten();
         self.ask_unsaved(Pending::Save(SaveAsk {
             after,
             new_song,
             name,
+            left,
+            unwritten,
         }));
     }
 
@@ -117,23 +120,13 @@ impl Studio {
             return;
         };
         match question.pending {
-            Pending::Open(open) => {
-                if proceed {
-                    self.resume_without_plugin_state(*open);
-                } else {
-                    self.abandon_state_open(*open);
-                }
-            }
-            Pending::Close if proceed => self.close_without_plugin_state(false),
             Pending::CloseUnwritten if proceed => self.close_without_plugin_state(true),
             Pending::DeleteDraft(ask) => {
                 if proceed {
                     self.begin_draft_delete(ask.dir);
                 }
             }
-            Pending::Close | Pending::CloseUnwritten => {
-                self.drop_update_install("更新を取りやめました".into())
-            }
+            Pending::CloseUnwritten => self.drop_update_install("更新を取りやめました".into()),
             Pending::Save(_) => unreachable!(),
         }
     }
@@ -168,6 +161,8 @@ impl Studio {
                     self.keep.trash = self.song.record_dir();
                 }
                 match after {
+                    // What is not saved may be lost for good: the person says so (UI-282).
+                    After::Close if ask.unwritten => self.ask_unsaved(Pending::CloseUnwritten),
                     After::Close => self.close_without_plugin_state(false),
                     After::Open(open) => self.open_without_saving(*open),
                     After::Remote { .. } => {}
@@ -215,6 +210,8 @@ impl Studio {
                     after: After::Remote { pc },
                     new_song,
                     name,
+                    left: Default::default(),
+                    unwritten: false,
                 }));
                 true
             }
@@ -237,24 +234,16 @@ impl Studio {
         }
     }
 
+    /// The question asked before the window closes because the song's own record could not be
+    /// written.
+    pub(crate) fn close_unwritten_question(&self) -> bool {
+        matches!(
+            self.unsaved.as_ref().map(|q| &q.pending),
+            Some(Pending::CloseUnwritten)
+        )
+    }
+
     /// The save question being asked, if it is that one.
-    /// The question whether to open without the plug-ins' states, which could not be taken.
-    pub(crate) fn asks_open_without_states(&self) -> bool {
-        matches!(
-            self.unsaved.as_ref().map(|q| &q.pending),
-            Some(Pending::Open(_))
-        )
-    }
-
-    /// The question asked before the window closes because the plug-ins' state (or the song's
-    /// own record) could not be written.
-    pub(crate) fn close_state_question(&self) -> bool {
-        matches!(
-            self.unsaved.as_ref().map(|q| &q.pending),
-            Some(Pending::Close | Pending::CloseUnwritten)
-        )
-    }
-
     pub(crate) fn save_question(&self) -> Option<&SaveAsk> {
         match self.unsaved.as_ref().map(|q| &q.pending) {
             Some(Pending::Save(ask)) => Some(ask),
@@ -333,6 +322,12 @@ pub(crate) fn delete_buttons(g: &Geometry) -> (Rect, Rect) {
 fn extra(s: &Studio) -> f32 {
     match s.unsaved.as_ref().map(|q| &q.pending) {
         Some(Pending::DeleteDraft(_)) => DRAFT_EXTRA,
+        // Each line past the two the card has room for.
+        Some(Pending::Save(ask)) => {
+            20.0 * save_lines(ask, |name, _| name.into())
+                .len()
+                .saturating_sub(2) as f32
+        }
         _ => 0.0,
     }
 }
@@ -344,8 +339,11 @@ fn buttons(g: &Geometry, extra: f32) -> (Rect, Rect) {
     )
 }
 /// 「やめる」「保存しない」「保存」, left to right at the card's right, the mock's sizes.
+#[cfg(test)]
 pub(crate) fn save_buttons(g: &Geometry) -> [Rect; 3] {
-    let r = card(g, 0.0);
+    save_buttons_in(card(g, 0.0))
+}
+fn save_buttons_in(r: Rect) -> [Rect; 3] {
     let y = r.bottom() - 44.0;
     [
         Rect::new(r.right() - 304.0, y, 64.0, 28.0),
@@ -356,7 +354,7 @@ pub(crate) fn save_buttons(g: &Geometry) -> [Rect; 3] {
 /// The buttons of the question asked, left to right.
 fn buttons_of(s: &Studio, g: &Geometry) -> Vec<Rect> {
     if s.save_question().is_some() {
-        save_buttons(g).to_vec()
+        save_buttons_in(card(g, extra(s))).to_vec()
     } else {
         let (back, proceed) = buttons(g, extra(s));
         vec![back, proceed]
@@ -365,7 +363,7 @@ fn buttons_of(s: &Studio, g: &Geometry) -> Vec<Rect> {
 /// The save question's card, its 「やめる」 and its 「保存」.
 #[cfg(windows)]
 pub(crate) fn question_rects(g: &Geometry) -> (Rect, Rect, Rect) {
-    let [cancel, _, save] = save_buttons(g);
+    let [cancel, _, save] = save_buttons_in(card(g, 0.0));
     (card(g, 0.0), cancel, save)
 }
 
@@ -434,7 +432,13 @@ pub(crate) fn paint(pen: &mut Pen, s: &Studio, g: &Geometry) -> bool {
             let w = r.w - 32.0;
             let title = save_title(ask, w, |t| pen.measure(t, FontSize::Lead, Weight::Semibold));
             cells[0] = cells[0].clone().text(title);
-            for (i, text) in save_lines(ask).into_iter().enumerate() {
+            let lines = save_lines(ask, |name, beside| {
+                let room = w - pen.measure(beside, FontSize::Caption, Weight::Semibold);
+                crate::draw::fit_text(name, room, |t| {
+                    pen.measure(t, FontSize::Caption, Weight::Semibold)
+                })
+            });
+            for (i, text) in lines.into_iter().enumerate() {
                 cells.push(Cell::new(line(48.0 + 20.0 * i as f32), Look::Label).text(text));
             }
             vec![
@@ -443,12 +447,9 @@ pub(crate) fn paint(pen: &mut Pen, s: &Studio, g: &Geometry) -> bool {
                 (save_label(ask), Look::Primary),
             ]
         }
-        pending => {
+        Pending::CloseUnwritten => {
             cells[0] = cells[0].clone().text(TITLE);
-            cells.push(Cell::new(line(48.0), Look::Label).text(match pending {
-                Pending::CloseUnwritten => "曲の変更を保存できません",
-                _ => "プラグインの状態を保存できません",
-            }));
+            cells.push(Cell::new(line(48.0), Look::Label).text("曲の変更を保存できません"));
             vec![("戻る", Look::Button), (PROCEED, Look::Danger)]
         }
     };
@@ -472,6 +473,8 @@ pub(crate) fn paint(pen: &mut Pen, s: &Studio, g: &Geometry) -> bool {
 fn save_body(ask: &SaveAsk) -> &'static str {
     if ask.new_song {
         NEW_SONG_BODY
+    } else if ask.unwritten {
+        UNWRITTEN_BODY
     } else {
         SAVE_BODY
     }
@@ -480,13 +483,15 @@ fn save_body(ask: &SaveAsk) -> &'static str {
 pub const FAR_SONG_TAIL: &str = " で開いている曲です";
 
 /// The lines under the save question's title: the PC whose song it is first, when it is
-/// another PC's (UI-391).
-pub(crate) fn save_lines(ask: &SaveAsk) -> Vec<String> {
+/// another PC's (UI-391), and last the plug-ins whose state could not be taken, a name cut by
+/// `fit` to the room beside the rest of its line.
+pub(crate) fn save_lines(ask: &SaveAsk, fit: impl FnMut(&str, &str) -> String) -> Vec<String> {
     let mut lines = Vec::with_capacity(2);
     if let After::Remote { pc } = &ask.after {
         lines.push(format!("{pc}{FAR_SONG_TAIL}"));
     }
     lines.push(save_body(ask).to_string());
+    lines.extend(ask.left.lines(fit));
     lines
 }
 fn save_label(ask: &SaveAsk) -> &'static str {
@@ -514,9 +519,16 @@ pub(crate) fn said(s: &Studio, g: &Geometry) -> Option<Said> {
                 After::Remote { pc } => format!("{title}。{pc}{FAR_SONG_TAIL}"),
                 _ => title,
             };
+            // The plug-ins saved as they were are said too: it decides the answer.
+            let left = ask.left.lines(|name, _| name.into()).concat();
+            let title = if left.is_empty() {
+                title
+            } else {
+                format!("{title}。{left}")
+            };
             (title, vec![CANCEL, DISCARD, save_label(ask)])
         }
-        _ => (TITLE.to_string(), vec!["戻る", PROCEED]),
+        Pending::CloseUnwritten => (TITLE.to_string(), vec!["戻る", PROCEED]),
     };
     Some(Said {
         title,

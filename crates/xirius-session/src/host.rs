@@ -29,6 +29,7 @@ use xirius_core::time::Tick;
 use xirius_core::{CmdResult, Session};
 use xirius_engine::engine::create;
 use xirius_engine::mixer::{MeterReading, NodeId, PlanError};
+use xirius_engine::plugin_updates::Origin;
 use xirius_engine::server::{EditPhase, PluginStatus};
 use xirius_engine::{
     AudioEngine, Command, Controller, EngineConfig, EngineEvent, Plan, RenderMode,
@@ -117,6 +118,8 @@ pub struct Collected {
     pub params: Vec<ParamEvent>,
     /// The song's model changed, in place or by a step.
     pub changed: bool,
+    /// The plugins [`pull_plugin_states`] went on without: the song has their last states.
+    pub left_out: Vec<crate::plugins::LeftOut>,
 }
 
 /// A particular failed live plan. A save retry may keep this ticket while it
@@ -347,6 +350,12 @@ impl SessionHost {
     pub fn begin_fresh_pull_states(&mut self) -> crate::plugins::StatePull {
         self.builder.ara().ask_archives(&self.song);
         self.builder.plugins_mut().begin_pull_states()
+    }
+
+    /// Asks again the plugins whose answers were out of date when they came: something changed
+    /// them after they were asked. True when one was asked.
+    pub fn ask_stale_again(&self, pull: &mut crate::plugins::StatePull) -> bool {
+        self.builder.plugins().ask_stale_again(pull)
     }
 
     /// The states of the plugins `ids` names, read as [`SessionHost::begin_pull_states`] reads
@@ -2316,11 +2325,25 @@ pub fn collect_pulled_in_place(
     collect_pulled(session, host, pull, Put::InPlace, false)
 }
 
+/// [`collect_pulled_states`] for a save the person or the AI asked for (PRJ-035): the file also
+/// gets what a plugin nothing touched answers now, though that alone does not make the song
+/// unsaved (PRJ-035).
+pub fn collect_pulled_for_save(
+    session: &mut Session,
+    host: &mut SessionHost,
+    pull: &crate::plugins::StatePull,
+    opts: &RunOptions,
+) -> CmdResult<Collected> {
+    collect_pulled(session, host, pull, Put::Save(opts), false)
+}
+
 /// How collected plugin states go in the song.
 #[derive(Clone, Copy)]
 enum Put<'a> {
     /// As a step of the history, by whom the options say.
     Step(&'a RunOptions),
+    /// [`Put::Step`], and at the cursor the states of the plugins nothing touched.
+    Save(&'a RunOptions),
     /// At the cursor with no step, and only for the plugins a pull asked.
     InPlace,
 }
@@ -2401,6 +2424,9 @@ fn collect_edits(
 ) -> CmdResult<Collected> {
     let mut out = Collected::default();
     let mut commands = Vec::new();
+    // States that differ though nothing touched the plugin (PRJ-035): no edit of the person's.
+    let mut drifted = Vec::new();
+    let mut heard_of = Vec::new();
     let mut taken = Vec::new();
     for e in edits {
         out.params.extend(
@@ -2427,12 +2453,15 @@ fn collect_edits(
             continue;
         };
         let before = commands.len();
-        if x.state.as_deref() != Some(state.as_str()) {
-            commands.push(json!({
+        if e.origin == Origin::Capture {
+            heard_of.push((e.plugin, e.touches));
+        }
+        let set_state = (x.state.as_deref() != Some(state.as_str())).then(|| {
+            json!({
                 "command": "plugin.state.set",
                 "args": { "id": e.plugin.to_string(), "state": state },
-            }));
-        }
+            })
+        });
         // The song's values for the parameters it names win over the state when the plugin
         // is opened again, so they follow the edit too.
         let titles = host.builder.plugins().param_titles(e.plugin);
@@ -2469,7 +2498,25 @@ fn collect_edits(
             }));
             params.push((key.clone(), v));
         }
-        if commands.len() != before || !heard.is_empty() {
+        // Some plugins save other bytes every time they are asked. With no parameter moved, no
+        // word from the plugin and its window shut since the song took its state last, only
+        // its bytes changed: the song stays as saved. A save the person asked for writes
+        // what the plugin holds, at the cursor and as no step.
+        let untouched = !e.touched
+            && e.origin != Origin::Editor
+            && x.state.is_some()
+            && commands.len() == before
+            && heard.is_empty();
+        let mut drift = false;
+        if let Some(set_state) = set_state {
+            if !untouched {
+                commands.insert(before, set_state);
+            } else if matches!(put, Put::Save(_)) && e.origin == Origin::Capture {
+                drifted.push(set_state);
+                drift = true;
+            }
+        }
+        if commands.len() != before || drift || !heard.is_empty() {
             params.extend(heard);
             taken.push((e.plugin, state, params, e.stamp, e.origin));
         }
@@ -2502,9 +2549,16 @@ fn collect_edits(
             .plugins_mut()
             .taken(*id, Some(state.clone()), params, *stamp, *origin);
     }
+    if !drifted.is_empty() {
+        session.amend(|p| {
+            for c in &drifted {
+                put_in_place(p, &c["command"], &c["args"]);
+            }
+        })?;
+    }
     if !commands.is_empty() {
         match put {
-            Put::Step(opts) => {
+            Put::Step(opts) | Put::Save(opts) => {
                 let mut args = Map::new();
                 args.insert("commands".into(), Value::Array(commands));
                 args.insert("title".into(), json!("プラグインの編集を反映"));
@@ -2520,6 +2574,9 @@ fn collect_edits(
         }
         out.changed = true;
     }
+    for (id, touches) in heard_of {
+        host.builder.plugins().heard(id, touches);
+    }
     if !taken.is_empty() {
         host.sync(session.project());
     }
@@ -2533,27 +2590,33 @@ fn collect_edits(
     Ok(out)
 }
 
-/// How long [`pull_plugin_states`] waits for the plugins in host processes to answer.
+/// How long a draft, a copy or [`pull_plugin_states`] waits for the plugins in host processes
+/// to answer.
 pub const PULL_WAIT: Duration = Duration::from_millis(1500);
+
+/// How long a save the person asked for, or leaving the song, waits for them (PRJ-035). A host
+/// Windows has paged out answers late the first time; the one that is later still is left
+/// out, and the song is saved with the state it had.
+pub const SAVE_WAIT: Duration = Duration::from_secs(10);
 
 /// [`collect_plugin_states`] after reading every plugin's state, not only the ones that said
 /// they had changed (PLG-057). For the moments the song is written or left, and when a
 /// plugin's window closes: a plugin that changes its patch in its own window sends no edit,
 /// and the song would keep the state it was opened with. The song changes only for a plugin
-/// whose state differs from the song's, as one step that one undo takes back.
+/// whose state differs from the song's, as one step that one undo takes back. A plugin that
+/// failed or did not answer keeps the state the song has for it, and is in
+/// [`Collected::left_out`].
 pub fn pull_plugin_states(
     session: &mut Session,
     host: &mut SessionHost,
     opts: &RunOptions,
     wait: Duration,
 ) -> CmdResult<Collected> {
-    let pull = host
-        .builder
-        .plugins_mut()
-        .pull_states(wait)
-        .map_err(xirius_core::error::CmdError::io)?;
+    let pull = host.builder.plugins_mut().pull_states(wait);
     // No window to keep going: the ARA plugins' archives asked for are waited for.
-    collect_pulled(session, host, &pull, Put::Step(opts), true)
+    let mut out = collect_pulled(session, host, &pull, Put::Step(opts), true)?;
+    out.left_out = pull.left_out();
+    Ok(out)
 }
 
 /// A `plugin.state.set` or `plugin.param.set` of [`collect_edits`], made on the song itself.

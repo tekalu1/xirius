@@ -1,8 +1,13 @@
 //! macOS panic logs. Native crash reports remain the responsibility of macOS.
 //! Mach exception capture and minidumps are not implemented in this stage.
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 static CONTEXT: OnceLock<(PathBuf, Mutex<String>)> = OnceLock::new();
+/// The lines `note` was last given, for tests to read; kept before `install` too, as on
+/// Windows. Bounded; `try_lock` only, so `note` never waits on it.
+static NOTED: Mutex<VecDeque<String>> = Mutex::new(VecDeque::new());
+const NOTED_MAX: usize = 64;
 #[derive(Clone, Debug)]
 pub struct CrashReport {
     pub folder: PathBuf,
@@ -49,6 +54,12 @@ pub fn install_at(root: &Path, app: &str, _filter: bool) -> std::io::Result<()> 
     Ok(())
 }
 pub fn note(message: &str) {
+    if let Ok(mut noted) = NOTED.try_lock() {
+        if noted.len() == NOTED_MAX {
+            noted.pop_front();
+        }
+        noted.push_back(message.to_string());
+    }
     if let Some((_, text)) = CONTEXT.get() {
         let mut text = text.lock().unwrap_or_else(|e| e.into_inner());
         // Bound diagnostic context in long-running sessions.
@@ -59,13 +70,12 @@ pub fn note(message: &str) {
         text.push('\n');
     }
 }
-/// The lines `note` was last given, for tests.
+/// The lines `note` was last given (see `NOTED`), for tests.
 #[doc(hidden)]
 pub fn noted() -> Vec<String> {
-    CONTEXT
-        .get()
-        .and_then(|(_, text)| text.try_lock().ok().map(|s| s.clone()))
-        .map(|text| text.lines().map(str::to_string).collect())
+    NOTED
+        .try_lock()
+        .map(|n| n.iter().cloned().collect())
         .unwrap_or_default()
 }
 pub fn exception_filter_installed() -> bool {

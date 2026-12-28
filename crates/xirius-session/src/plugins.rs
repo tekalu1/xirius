@@ -104,6 +104,11 @@ pub struct RemoteEdit {
     pub state: Option<String>,
     /// The parameter moves, for automation (Touch / Latch / Write).
     pub params: Vec<ParamEdit>,
+    /// How often the plugin had been touched when it was asked ([`PluginLink::touches`]), and
+    /// whether anything touched it since the song took its state last. A state read from a
+    /// plugin nothing touched is not an edit, however its bytes differ (PRJ-035).
+    pub touches: u64,
+    pub touched: bool,
 }
 
 /// The single precedence rule for passive edits, saves and live graph transfers:
@@ -253,13 +258,49 @@ struct Following {
 /// answers lets go of the old instance within a frame or two of the new mix playing.
 const HAND_OVER: Duration = Duration::from_secs(2);
 
+/// One plugin a pull asked for its state.
+struct Asked {
+    id: PluginId,
+    name: String,
+    link: Arc<PluginLink>,
+    request: u64,
+    /// [`PluginLink::touches`] just before it was asked.
+    touches: u64,
+}
+
+/// Why a pull went on without a plugin's state.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LeftReason {
+    /// It had not answered when the wait ended.
+    NoAnswer,
+    /// It could not say its state, or its host had gone down.
+    Failed(String),
+}
+
+/// A plugin whose state a pull went on without: the song keeps the state it had.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LeftOut {
+    pub id: PluginId,
+    pub name: String,
+    pub reason: LeftReason,
+    /// The plugin may hold a change the song does not ([`PluginLink::touched`]).
+    pub touched: bool,
+}
+
 /// An asynchronous state request. Polling never waits for another process.
 pub struct StatePull {
     cancelled: std::cell::Cell<bool>,
-    asked: Vec<(PluginId, Arc<PluginLink>, u64)>,
-    errors: Vec<(PluginId, String)>,
+    since: Instant,
+    /// How many times [`PluginLoader::ask_stale_again`] asked again.
+    again: u32,
+    asked: Vec<Asked>,
+    errors: Vec<LeftOut>,
     basis: HashMap<PluginId, StateIntent>,
     ignored: std::cell::RefCell<HashSet<PluginId>>,
+    /// The plugins left out by [`StatePull::settle`]; `Some` once it settled.
+    left: std::cell::RefCell<Option<Vec<LeftOut>>>,
+    /// The requests [`StatePull::settle_keeping_late`] handed to another pull.
+    handed: std::cell::RefCell<HashSet<PluginId>>,
 }
 impl StatePull {
     pub fn reconcile(&self, target: &xirius_core::model::Project) {
@@ -270,8 +311,8 @@ impl StatePull {
         let mut ignored = self.ignored.borrow_mut();
         for (id, old) in &self.basis {
             if current.get(id).is_none_or(|now| !old.accepts(now)) && ignored.insert(*id) {
-                for (_, link, request) in self.asked.iter().filter(|(asked, _, _)| asked == id) {
-                    link.cancel_capture(*request);
+                for a in self.asked.iter().filter(|a| a.id == *id) {
+                    a.link.cancel_capture(a.request);
                 }
             }
         }
@@ -281,21 +322,111 @@ impl StatePull {
     }
     /// Leaves out each plugin that failed or has not answered yet, so the ones that answered
     /// are read on their own (MIX-045): one host gone down does not throw away the others'
-    /// states. A late answer is quarantined, not put in the song afterwards.
+    /// states. A late answer is quarantined, not put in the song afterwards. The ones left out
+    /// are in [`StatePull::left_out`].
     pub fn settle(&self) {
+        self.settle_with(false);
+    }
+
+    /// [`StatePull::settle`], with the requests of the plugins that have not answered yet kept
+    /// in a pull of their own, for the answers to be taken when they come (PRJ-035).
+    pub fn settle_keeping_late(&self) -> Option<StatePull> {
+        let late = self.settle_with(true);
+        (!late.is_empty()).then(|| {
+            let ids: HashSet<PluginId> = late.iter().map(|a| a.id).collect();
+            StatePull {
+                cancelled: Default::default(),
+                since: self.since,
+                again: self.again,
+                asked: late,
+                errors: Vec::new(),
+                basis: self
+                    .basis
+                    .iter()
+                    .filter(|(id, _)| ids.contains(id))
+                    .map(|(id, basis)| (*id, basis.clone()))
+                    .collect(),
+                ignored: Default::default(),
+                left: Default::default(),
+                handed: Default::default(),
+            }
+        })
+    }
+
+    fn settle_with(&self, keep_late: bool) -> Vec<Asked> {
         let mut ignored = self.ignored.borrow_mut();
-        for (id, _) in &self.errors {
-            ignored.insert(*id);
-        }
-        for (id, link, request) in &self.asked {
-            if !ignored.contains(id)
-                && (!self.answered(link.capture_finished(*request))
-                    || link.capture_error(*request).is_some())
-            {
-                link.cancel_capture(*request);
-                ignored.insert(*id);
+        let mut left = self.left.borrow_mut();
+        let left = left.get_or_insert_default();
+        let mut late = Vec::new();
+        for e in &self.errors {
+            if ignored.insert(e.id) {
+                left.push(e.clone());
             }
         }
+        for a in &self.asked {
+            if ignored.contains(&a.id) {
+                continue;
+            }
+            let answered = self.answered(a.link.capture_finished(a.request));
+            let error = a.link.capture_error(a.request);
+            if answered && error.is_none() {
+                continue;
+            }
+            ignored.insert(a.id);
+            left.push(LeftOut {
+                id: a.id,
+                name: a.name.clone(),
+                touched: a.link.touched(),
+                reason: match error {
+                    Some(error) if answered => LeftReason::Failed(error),
+                    _ => LeftReason::NoAnswer,
+                },
+            });
+            if keep_late && !answered {
+                self.handed.borrow_mut().insert(a.id);
+                late.push(Asked {
+                    id: a.id,
+                    name: a.name.clone(),
+                    link: a.link.clone(),
+                    request: a.request,
+                    touches: a.touches,
+                });
+            } else {
+                a.link.cancel_capture(a.request);
+            }
+        }
+        late
+    }
+
+    /// The plugins it settled without; none before [`StatePull::settle`].
+    pub fn left_out(&self) -> Vec<LeftOut> {
+        self.left.borrow().clone().unwrap_or_default()
+    }
+
+    /// Every plugin asked, as left out for `error`: what they answered did not go in the song.
+    pub fn all_left_out(&self, error: &str) -> Vec<LeftOut> {
+        let mut out = self.left_out();
+        for a in &self.asked {
+            if !out.iter().any(|l| l.id == a.id) {
+                out.push(LeftOut {
+                    id: a.id,
+                    name: a.name.clone(),
+                    reason: LeftReason::Failed(error.into()),
+                    touched: a.link.touched(),
+                });
+            }
+        }
+        out
+    }
+
+    /// How many times plugins were asked again, their answers being out of date.
+    pub fn asked_again(&self) -> u32 {
+        self.again
+    }
+
+    /// How long ago the plugins were asked.
+    pub fn waited(&self) -> Duration {
+        self.since.elapsed()
     }
 
     /// Whether a plugin's answer is in, `finished` as its host or capture says. A test can hold
@@ -316,26 +447,47 @@ impl StatePull {
         self.basis.contains_key(&id)
     }
 
-    pub fn ready(&self) -> bool {
-        self.cancelled.get()
-            || self.asked.iter().all(|(id, link, request)| {
-                self.ignored.borrow().contains(id) || self.answered(link.capture_finished(*request))
+    /// The plugins asked.
+    pub fn asked_ids(&self) -> impl Iterator<Item = PluginId> + '_ {
+        self.asked.iter().map(|a| a.id)
+    }
+
+    /// The plugins asked that have not answered yet.
+    pub fn unanswered(&self) -> Vec<PluginId> {
+        if self.cancelled.get() {
+            return Vec::new();
+        }
+        let ignored = self.ignored.borrow();
+        self.asked
+            .iter()
+            .filter(|a| {
+                !ignored.contains(&a.id) && !self.answered(a.link.capture_finished(a.request))
             })
+            .map(|a| a.id)
+            .collect()
+    }
+
+    pub fn ready(&self) -> bool {
+        self.unanswered().is_empty()
     }
 
     pub fn error(&self) -> Option<String> {
         if self.cancelled.get() {
             return Some("プラグインの状態要求が取り消されました".into());
         }
+        let ignored = self.ignored.borrow();
         self.errors
             .iter()
-            .find(|(id, _)| !self.ignored.borrow().contains(id))
-            .map(|(_, e)| e.clone())
+            .find(|e| !ignored.contains(&e.id))
+            .and_then(|e| match &e.reason {
+                LeftReason::Failed(error) => Some(error.clone()),
+                LeftReason::NoAnswer => None,
+            })
             .or_else(|| {
                 self.asked
                     .iter()
-                    .filter(|(id, _, _)| !self.ignored.borrow().contains(id))
-                    .find_map(|(_, link, request)| link.capture_error(*request))
+                    .filter(|a| !ignored.contains(&a.id))
+                    .find_map(|a| a.link.capture_error(a.request))
             })
     }
 
@@ -343,8 +495,9 @@ impl StatePull {
     /// This does not claim the plugin has stopped or its owner has retired.
     pub fn cancel(&self) {
         self.cancelled.set(true);
-        for (_, link, request) in &self.asked {
-            link.cancel_capture(*request);
+        let handed = self.handed.borrow();
+        for a in self.asked.iter().filter(|a| !handed.contains(&a.id)) {
+            a.link.cancel_capture(a.request);
         }
     }
 }
@@ -694,6 +847,8 @@ impl PluginLoader {
         // into a candidate that may be abandoned, even when wanted is empty.
         let mut edits = self.current_edits_matching(target, Some(&receipt), Some(&wanted))?;
         for edit in &mut edits {
+            // Not heard yet (`PluginLink::hear`): the song may never take it, when something
+            // newer comes before the mix plays. The next capture is still an edit then.
             edit.origin = Origin::Transfer;
         }
         self.carried.extend(edits);
@@ -942,6 +1097,8 @@ impl PluginLoader {
                     plugin: x.id,
                     state: edits.state.as_ref().map(xirius_plugins::encode_state),
                     params: edits.params,
+                    touches: 0,
+                    touched: true,
                 });
             }
             return Ok(Values { state, params });
@@ -1757,35 +1914,94 @@ impl PluginLoader {
                 // the song's existing opaque state, including missing plugins.
                 // A running host lost to a crash cannot attest its latest state.
                 if s.crashed {
-                    errors.push((
-                        *id,
-                        format!("{}: プラグインの状態を取得できません", r.applied.name),
-                    ));
+                    errors.push(LeftOut {
+                        id: *id,
+                        name: r.applied.name.clone(),
+                        reason: LeftReason::Failed(format!(
+                            "{}: プラグインの状態を取得できません",
+                            r.applied.name
+                        )),
+                        touched: r.link.touched(),
+                    });
                 }
                 !s.crashed && s.error.is_none()
             })
             .map(|(id, r)| {
+                // Read first: a touch between the two is one the answer may not have.
+                let touches = r.link.touches();
                 let request = r.server.request_state(&r.link);
                 #[cfg(feature = "test-io")]
                 let _ = xirius_core::io_test::before(
                     "capture_requested",
                     std::path::Path::new(&id.to_string()),
                 );
-                (id, r.link.clone(), request)
+                Asked {
+                    id,
+                    name: r.applied.name.clone(),
+                    link: r.link.clone(),
+                    request,
+                    touches,
+                }
             })
             .collect();
         StatePull {
             cancelled: std::cell::Cell::new(false),
+            since: Instant::now(),
+            again: 0,
             asked,
             errors,
             basis,
             ignored: Default::default(),
+            left: Default::default(),
+            handed: Default::default(),
         }
     }
 
-    pub fn pull_states(&mut self, wait: Duration) -> Result<StatePull, String> {
-        let asked = self.begin_pull_states();
-        Self::wait_for_pull(asked, wait)
+    /// Asks again each plugin whose answer was out of date when it came: a parameter was sent
+    /// to it, or it said something had changed, after it was asked. True when one was asked.
+    /// A plugin that is changing all the time is for the caller's wait to end.
+    pub fn ask_stale_again(&self, pull: &mut StatePull) -> bool {
+        let ignored = pull.ignored.borrow();
+        let mut again = false;
+        for a in pull.asked.iter_mut().filter(|a| !ignored.contains(&a.id)) {
+            if a.link.capture_error(a.request).as_deref()
+                != Some(xirius_engine::plugin_updates::STALE_UPDATE)
+            {
+                continue;
+            }
+            let Some(r) = self
+                .playing_remote(a.id)
+                .filter(|r| !r.server.status(&r.link).crashed)
+            else {
+                continue;
+            };
+            a.link.cancel_capture(a.request);
+            a.link = r.link.clone();
+            a.touches = r.link.touches();
+            a.request = r.server.request_state(&r.link);
+            again = true;
+        }
+        pull.again += u32::from(again);
+        again
+    }
+
+    /// The song holds what plugin `id` held after `touches` (see [`PluginLink::hear`]).
+    pub(crate) fn heard(&self, id: PluginId, touches: u64) {
+        if let Some(r) = self.playing_remote(id) {
+            r.link.hear(touches);
+        }
+    }
+
+    /// [`PluginLoader::begin_pull_states`], waited for up to `wait`. The ones that failed or
+    /// did not answer are left out ([`StatePull::left_out`]).
+    pub fn pull_states(&mut self, wait: Duration) -> StatePull {
+        let mut asked = self.begin_pull_states();
+        let end = Instant::now() + wait;
+        while Instant::now() < end && (!asked.ready() || self.ask_stale_again(&mut asked)) {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        asked.settle();
+        asked
     }
 
     fn wait_for_pull(asked: StatePull, wait: Duration) -> Result<StatePull, String> {
@@ -1818,16 +2034,18 @@ impl PluginLoader {
     pub fn peek_pulled_states(&mut self, pull: &StatePull) -> Vec<RemoteEdit> {
         let ignored = pull.ignored.borrow();
         let mut out = Vec::new();
-        for (id, link, request) in pull.asked.iter().filter(|(id, _, _)| !ignored.contains(id)) {
-            if let Ok(e) = link.take_capture_edits(*request)
+        for a in pull.asked.iter().filter(|a| !ignored.contains(&a.id)) {
+            if let Ok(e) = a.link.take_capture_edits(a.request)
                 && let Some(state) = e.state.as_ref()
             {
                 out.push(RemoteEdit {
                     origin: e.origin,
                     stamp: e.stamp,
-                    plugin: *id,
+                    plugin: a.id,
                     state: Some(xirius_plugins::encode_state(state)),
                     params: e.params,
+                    touches: a.touches,
+                    touched: a.link.touched(),
                 });
             }
         }
@@ -1897,6 +2115,10 @@ impl PluginLoader {
         if let Some(pull) = pull {
             if !pull.ready() {
                 return Err("プラグインの状態を取得中です".into());
+            }
+            if pull.left.borrow().is_some() {
+                // One that went out of date since is left out as the others were.
+                pull.settle();
             }
             if let Some(error) = pull.error() {
                 return Err(error);
@@ -1970,14 +2192,16 @@ impl PluginLoader {
             }
         }
         for (id, r) in remotes {
-            let e = if let Some((_, _, request)) = pull.and_then(|p| {
-                p.asked.iter().find(|(asked, link, _)| {
-                    !p.ignored.borrow().contains(asked) && asked == id && Arc::ptr_eq(link, &r.link)
+            let asked = pull.and_then(|p| {
+                p.asked.iter().find(|a| {
+                    !p.ignored.borrow().contains(&a.id)
+                        && a.id == *id
+                        && Arc::ptr_eq(&a.link, &r.link)
                 })
-            }) {
-                r.link.take_capture_edits(*request)?
-            } else {
-                r.link.take_edits()
+            });
+            let e = match asked {
+                Some(a) => r.link.take_capture_edits(a.request)?,
+                None => r.link.take_edits(),
             };
             if e.state.is_none() && e.params.is_empty() {
                 continue;
@@ -1988,6 +2212,8 @@ impl PluginLoader {
                 plugin: *id,
                 state: e.state.as_ref().map(xirius_plugins::encode_state),
                 params: e.params,
+                touches: asked.map_or(0, |a| a.touches),
+                touched: asked.is_none() || r.link.touched(),
             });
         }
         out.sort_by_key(|e| e.params.first().map(|p| p.at));
@@ -2846,6 +3072,8 @@ mod tests {
             plugin: plugin.id,
             state: Some("editor patch".into()),
             params: vec![],
+            touches: 0,
+            touched: true,
         };
         loader.carry(vec![edit(Origin::Editor)]);
         let kept = [plugin.id].into_iter().collect();
@@ -2936,6 +3164,8 @@ mod tests {
                 phase: EditPhase::Snapshot,
                 at: Instant::now(),
             }],
+            touches: 0,
+            touched: true,
         };
         let values = intent.values(
             &current,
@@ -3467,6 +3697,8 @@ mod tests {
                 edit(2, EditPhase::Change, Some(0.9)),
                 edit(1, EditPhase::Change, Some(0.5)),
             ],
+            touches: 0,
+            touched: true,
         };
         assert_eq!(loader.moves_until(&moved), None);
         let settled = RemoteEdit {
@@ -3475,6 +3707,8 @@ mod tests {
             plugin,
             state: Some("c3RhdGU=".into()),
             params: vec![edit(1, EditPhase::End, None)],
+            touches: 0,
+            touched: true,
         };
         let moves = loader.moves_until(&settled).expect("the state came");
         let last: Vec<(u32, Option<f64>)> = moves.iter().map(|p| (p.id, p.value)).collect();

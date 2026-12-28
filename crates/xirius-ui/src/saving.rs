@@ -48,6 +48,8 @@ pub(crate) struct Saving {
     /// The keys and the roll still held when the veil comes are let go then, as a save lets
     /// them go when it starts: a release after the veil does not reach them (PLG-021).
     let_go_at_veil: bool,
+    /// The plugins it went on without, said once it is written (PRJ-035).
+    left: crate::left_out::Left,
     /// State collection alone cannot clear a failure before its writes finish.
     captured_states: bool,
     explicit_retry: bool,
@@ -84,11 +86,20 @@ impl McpSave {
 }
 
 enum Work {
-    States(xirius_session::plugins::StatePull),
+    States(Box<xirius_session::plugins::StatePull>),
     Writing(JoinHandle<(Session, CmdResult<Option<RunResult>>)>),
 }
 
 impl Saving {
+    /// The plug-ins it still waits for, while it asks them for their states.
+    #[cfg(test)]
+    pub(crate) fn awaited(&self) -> Option<Vec<xirius_core::id::PluginId>> {
+        match &self.work {
+            Work::States(pull) => Some(pull.unanswered()),
+            Work::Writing(_) => None,
+        }
+    }
+
     pub fn defers_input(&self) -> bool {
         self.target.is_none() && self.leaving.is_none() && !self.veil()
     }
@@ -109,13 +120,21 @@ impl Saving {
             && self.leaving.is_none()
             && self.after_open.is_none()
     }
+    /// 「中止」: until the plug-ins have said their state nothing is written, so any save the
+    /// person asked for, and a close, can still be called off; 「別名で保存」 while it writes too.
     pub fn cancellable(&self) -> bool {
+        (self.target.is_some() || matches!(self.work, Work::States(_)))
+            && self.mcp.is_none()
+            && self.command.is_none()
+    }
+    /// 「別名で保存」 by hand: it copies the song, and shows how far it is.
+    pub fn copies(&self) -> bool {
         self.target.is_some() && self.mcp.is_none() && self.command.is_none()
     }
     pub fn label(&self) -> &'static str {
         if let Some(label) = self.operation {
             label
-        } else if self.cancellable() {
+        } else if self.copies() {
             "別名で保存しています"
         } else {
             "保存しています"
@@ -505,13 +524,10 @@ impl Studio {
             }
             return;
         }
-        if self.keep.plugin_state_failed {
-            self.ask_unsaved(crate::unsaved::Pending::Close);
-            return;
-        }
         // A song whose record could not be written (UI-288) loses its edits when it closes:
-        // only the person can say so, and an update waits for the answer (UI-282).
-        if self.keep.failed.is_some() && matches!(leave, Leave::Close) {
+        // only the person can say so, and an update waits for the answer (UI-282). One with
+        // changes to save is asked about as any other: 「保存」 tries again (PRJ-033).
+        if self.unwritten() && matches!(leave, Leave::Close) && self.save_ask().is_none() {
             self.ask_unsaved(crate::unsaved::Pending::CloseUnwritten);
             return;
         }
@@ -522,7 +538,7 @@ impl Studio {
         if matches!(leave, Leave::Close)
             && let Some(new_song) = self.save_ask()
         {
-            self.ask_save(crate::unsaved::After::Close, new_song);
+            self.ask_save(crate::unsaved::After::Close, new_song, Default::default());
             return;
         }
         self.keep_leaving();
@@ -531,6 +547,11 @@ impl Studio {
             return;
         }
         self.launch_save_with_capture(None, Some(leave), pull, None, None);
+    }
+
+    /// The song's last write to the disk failed, and none has succeeded since.
+    pub(crate) fn unwritten(&self) -> bool {
+        self.keep.failed.is_some() && !self.keep.plugin_state_failed
     }
 
     fn finish_leaving(&mut self, leave: Leave) {
@@ -669,6 +690,7 @@ impl Studio {
             record_error: None,
             cancel_hover: false,
             let_go_at_veil: false,
+            left: Default::default(),
             captured_states: false,
             explicit_retry: false,
             graph_retry: None,
@@ -792,6 +814,7 @@ impl Studio {
             record_error: None,
             cancel_hover: false,
             let_go_at_veil: true,
+            left: Default::default(),
             captured_states: false,
             explicit_retry: false,
             graph_retry: None,
@@ -958,7 +981,7 @@ impl Studio {
             })
             .flatten();
         let work = if let Some(pull) = pull {
-            Work::States(pull)
+            Work::States(Box::new(pull))
         } else {
             Work::Writing(
                 self.save_worker(
@@ -990,6 +1013,7 @@ impl Studio {
             record_error: None,
             cancel_hover: false,
             let_go_at_veil: false,
+            left: Default::default(),
             captured_states: false,
             explicit_retry,
             graph_retry: self.transport.host().and_then(|h| h.failed_graph_retry()),
@@ -1070,6 +1094,25 @@ impl Studio {
     }
 
     pub(crate) fn poll_saving(&mut self) -> bool {
+        let changed = self.poll_saving_work();
+        if let Some((told, saved)) = self.keep.left_told.take() {
+            match &mut self.toast {
+                // A mix written says so, with its buttons, and this after it.
+                Some(toast) if !saved && !toast.alert => {
+                    toast.text = format!("{}。{told}", toast.text);
+                }
+                toast => {
+                    *toast = Some(Toast {
+                        info: true,
+                        ..Toast::plain(told)
+                    });
+                }
+            }
+        }
+        changed
+    }
+
+    fn poll_saving_work(&mut self) -> bool {
         if let Some(save) = self
             .saving
             .as_mut()
@@ -1080,10 +1123,10 @@ impl Studio {
             self.pc_keys_release();
             self.sound_roll_audition();
         }
-        let Some(save) = self.saving.as_ref() else {
+        let Some(save) = self.saving.as_mut() else {
             return false;
         };
-        if let Work::States(pull) = &save.work {
+        if let Work::States(pull) = &mut save.work {
             if save.progress.cancelled() {
                 pull.cancel();
                 self.fail_macro("マクロの操作を中止しました".into());
@@ -1100,100 +1143,68 @@ impl Studio {
             }
             pull.reconcile(&self.song.project());
             let waited = crate::wait::now().saturating_duration_since(save.since);
-            let mut error = if !pull.ready() {
-                if waited < xirius_session::host::PULL_WAIT {
-                    return true;
-                }
-                pull.quarantine();
-                Some(PluginStateFailure::Timeout)
-            } else {
-                pull.error().map(|_| PluginStateFailure::Capture)
+            // Out of `saving` meanwhile: the wait looks at the rest of the window.
+            let mut save = self.saving.take().unwrap();
+            let Work::States(pull) = &mut save.work else {
+                unreachable!()
             };
-            // The ARA plugins' archives come over the frames, never waited for here (PLG-036).
-            // One late is left out of a plain save, which the song goes back to unsaved for when
-            // it comes; leaving the song does not drop it.
-            let mut ara_late = false;
-            if error.is_none() && self.transport.host().is_some_and(|h| h.take_ara_arrived()) {
-                if waited < xirius_session::ara::STORE_WAIT {
-                    return true;
-                }
-                if save.leaving.is_some() || save.close_when_done || save.after_open.is_some() {
-                    error = Some(PluginStateFailure::EditPending);
-                } else {
-                    ara_late = true;
-                }
+            if self.states_awaited(pull, waited) {
+                self.saving = Some(save);
+                return true;
             }
+            // The ARA plugins' archives come over the frames, never waited for here (PLG-036).
+            // One late is left out of the save, which the song goes back to unsaved for when it
+            // comes; a song being left says so before it goes.
+            let ara_late = self.transport.host().is_some_and(|h| h.take_ara_arrived());
+            if ara_late && waited < xirius_session::ara::STORE_WAIT {
+                self.saving = Some(save);
+                return true;
+            }
+            // PRJ-035: the song is saved whatever the plugins answer. The ones that fail or are
+            // late keep the state the song has for them, and the person is told which.
+            let mut left = self.settle_states(pull, waited);
+            left.ara = ara_late;
             let retry_source = self.auto_heard(&self.project());
-            let collected = if let Some(reason) = error {
-                Err(CmdError::io(plugin_failure_reason(reason)).with_save_reason(reason))
-            } else if let Some(host) = self.transport.host_mut() {
+            let writes_song = save.explicit_retry
+                && save
+                    .command
+                    .clone()
+                    .or_else(|| save.mcp.as_ref().and_then(McpSave::command))
+                    .is_none_or(|(name, ..)| {
+                        matches!(
+                            self.song.registry().canonical(&name),
+                            "project.save" | "project.save-as"
+                        )
+                    });
+            let collected = self.transport.host_mut().map(|host| {
+                let session = self.song.session_mut();
+                let human = xirius_core::session::RunOptions::human();
                 // A song being left takes its plugins' states at the cursor: the capture the
                 // close itself made is not an edit, and a step added now would mark the song
                 // unsaved again and re-arm the capture (UI-354).
-                if save.leaving.is_some() || save.close_when_done {
-                    xirius_session::host::collect_pulled_in_place(
-                        self.song.session_mut(),
-                        host,
-                        pull,
-                    )
+                if save.leaving.is_some() {
+                    xirius_session::host::collect_pulled_in_place(session, host, pull)
+                } else if writes_song {
+                    xirius_session::host::collect_pulled_for_save(session, host, pull, &human)
                 } else {
-                    xirius_session::host::collect_pulled_states(
-                        self.song.session_mut(),
-                        host,
-                        pull,
-                        &xirius_core::session::RunOptions::human(),
-                    )
+                    xirius_session::host::collect_pulled_states(session, host, pull, &human)
                 }
-                .map(|_| ())
-                .map_err(|error| {
-                    if error.io_kind.is_some() {
-                        // Keep an existing OS classification, without its command/path context.
-                        let text = failure_text(&error);
-                        CmdError {
-                            message: text,
-                            ..error
-                        }
-                    } else {
-                        let reason = PluginStateFailure::Capture;
-                        CmdError::io(plugin_failure_reason(reason)).with_save_reason(reason)
-                    }
-                })
-            } else {
-                let reason = PluginStateFailure::Capture;
-                Err(CmdError::io(plugin_failure_reason(reason)).with_save_reason(reason))
-            };
-            let mut save = self.saving.take().unwrap();
-            if let Err(error) = collected {
-                if let Some(open) = save.after_open.take() {
-                    self.abandon_state_open(open);
-                }
-                self.fail_macro(error.to_string());
-                if let Work::States(pull) = &save.work {
-                    pull.cancel();
-                }
-                self.keep.plugin_state_failed = true;
-                if let Some(mcp) = save.mcp.take() {
-                    mcp.job.answer(Err(error.clone()));
-                }
-                self.save_failed(&error);
-                self.error = Some(error.to_string());
-                // A close asks whether to go on without the plugins' state; the update waits
-                // for the answer (UI-282).
-                if matches!(save.leaving, Some(Leave::Close)) || save.close_when_done {
-                    self.ask_unsaved(crate::unsaved::Pending::Close);
-                } else {
-                    self.drop_update_install(format!("更新を取りやめました: {error}"));
-                }
-                return true;
+            });
+            if let Some(collected) = &collected {
+                left.taken(pull, collected, waited);
             }
-            // PRJ-033: an unsaved song asks before it closes, its plugins' state now in hand.
+            // PRJ-033: an unsaved song asks before it closes, its plugins' state now in hand. So
+            // does one whose plugin may hold an edit it could not say.
             if matches!(save.leaving, Some(Leave::Close))
-                && let Some(new_song) = self.save_ask()
+                && let Some(new_song) = self
+                    .save_ask()
+                    .or_else(|| left.may_hold_edits().then(|| self.song.dir().is_none()))
             {
-                self.ask_save(crate::unsaved::After::Close, new_song);
+                self.ask_save(crate::unsaved::After::Close, new_song, left);
                 return true;
             }
-            save.captured_states = !ara_late;
+            save.left = left;
+            save.captured_states = save.left.is_empty();
             if save.captured_states
                 && save.retry_generation == self.keep.plugin_failure_generation
                 && let Some(retry) = &save.graph_retry
@@ -1204,12 +1215,6 @@ impl Studio {
                 }) {
                     save.graph_retry = Some(current);
                 }
-            }
-            if ara_late && !self.keep.plugin_state_failed {
-                self.toast = Some(Toast {
-                    info: true,
-                    ..Toast::plain(ARA_LATE.into())
-                });
             }
             save.work = Work::Writing(
                 self.save_worker(
@@ -1262,13 +1267,17 @@ impl Studio {
             self.finish_take();
         }
         let failures = self.song.take_write_failures();
-        if save.captured_states
-            && save.explicit_retry
+        if save.explicit_retry
             && committed
             && failures.is_empty()
             && save.retry_generation == self.keep.plugin_failure_generation
         {
-            if let Some(retry) = save.graph_retry {
+            if !save.captured_states {
+                // The song is saved, with the states it has: nothing is said to have failed.
+                self.keep.plugin_state_failed = false;
+                self.keep.plugin_state_reason = None;
+                self.save_succeeded();
+            } else if let Some(retry) = save.graph_retry {
                 let saved = self.auto_heard(&self.project());
                 if self
                     .transport
@@ -1293,9 +1302,30 @@ impl Studio {
         if let Some(error) = failures.first() {
             self.fail_macro(error.to_string());
         }
+        if save.close_when_done || save.after_open.is_some() {
+            // The person just asked for this save: its failure is said, however often it was.
+            if !failures.is_empty() || result.is_err() {
+                self.keep.failed = None;
+            }
+        }
         for failure in &failures {
             self.save_failed(failure);
         }
+        let left_told = (committed && failures.is_empty() && !look)
+            .then(|| {
+                let saved = operation_command
+                    .as_ref()
+                    .or(save.command.as_ref())
+                    .is_none_or(|(name, ..)| {
+                        self.song
+                            .registry()
+                            .canonical(name)
+                            .starts_with("project.save")
+                    })
+                    && !matches!(save.leaving, Some(Leave::Dawproject(_) | Leave::Version(_)));
+                save.left.told(saved).map(|told| (told, saved))
+            })
+            .flatten();
         let asked_by_ai = save.mcp.is_some();
         if let Some(mcp) = save.mcp.take() {
             let reply = match (&result, failures.first()) {
@@ -1303,12 +1333,26 @@ impl Studio {
                 (Ok(result), None) => Ok(result
                     .clone()
                     .or(mcp.result)
+                    .map(|mut result| {
+                        if let Some((told, saved)) = &left_told
+                            && let Some(event) = save.left.event(*saved)
+                        {
+                            result.message = format!("{}。{told}", result.message);
+                            result.events.push(event);
+                        }
+                        result
+                    })
                     .expect("MCP save returns its command result")),
             };
             if mcp.told {
                 self.ai_complete(&mcp.job.command, &reply, mcp.before);
             }
             mcp.job.answer(reply);
+        }
+        // 「保存」 before leaving the song: the song goes, and with it what there is to say.
+        let left_by_save = save.close_when_done || save.after_open.is_some();
+        if !left_by_save {
+            self.keep.left_told = left_told;
         }
         if look {
             // A close that waited for the look goes on, as after any work (UI-282).
@@ -1721,14 +1765,7 @@ mod tests {
     fn a_rescan_done_before_the_veil_keeps_the_held_keys() {
         // The veil is a matter of the waits' clock: held where the rescan began, a runner that
         // is slow to finish it cannot carry it past the veil.
-        struct Still;
-        impl Drop for Still {
-            fn drop(&mut self) {
-                crate::wait::script_time(None);
-            }
-        }
-        crate::wait::script_time(Some(Instant::now()));
-        let _still = Still;
+        let _still = crate::wait::TestClock::stopped();
         let root = tempfile::tempdir().unwrap();
         let mut s = held_while_rescanning(root.path(), Duration::ZERO);
         finish(&mut s);

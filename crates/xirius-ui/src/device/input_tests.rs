@@ -592,7 +592,7 @@ fn ui_324_a_wheel_turn_waits_while_the_song_is_held() {
     let (x, y) = center(&s, &g, id, k);
     let before = s.song().steps();
     assert!(s.device_wheel(&g, x, y, 1.0, false));
-    s.ask_unsaved(crate::unsaved::Pending::Close);
+    s.ask_unsaved(crate::unsaved::Pending::CloseUnwritten);
     assert!(s.input_blocked());
     s.start_leaving(crate::saving::Leave::Close);
     assert!(s.instruments.sweep.is_some());

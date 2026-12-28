@@ -3681,17 +3681,17 @@ used {} {}
         assert_eq!(started.count(), 0);
     }
 
-    /// UI-282: 「戻る」 to the question a close asks (the plugins' state could not be read)
-    /// keeps the window, and the update that waited for the close is called off.
+    /// UI-282: 「やめる」 to the question a close asks keeps the window, and the update that waited
+    /// for the close is called off.
     #[test]
     fn a_close_answered_back_calls_the_update_off() {
         let tmp = scratch("back");
         let mut s = Studio::new(crate::song::Song::empty());
         s.song.save_as(&tmp.path().join("song")).unwrap();
+        s.run_command("track.add.audio", serde_json::json!({"name":"kept"}));
         s.transport.bind_window();
         let started = Started::default();
         started.arm(&mut s, tmp.path());
-        s.keep.plugin_state_failed = true;
         s.window_ask = Some(crate::context::key_more::WindowAsk::Quit);
         assert_eq!(
             s.take_window_ask(),
@@ -3791,7 +3791,10 @@ used {} {}
         s.window_ask = Some(WindowAsk::Quit);
         assert_eq!(s.take_window_ask(), Some(WindowAsk::Quit));
         assert!(!s.close_now());
-        assert!(s.unsaved.is_some(), "the close asks");
+        // 「保存しない」 to the usual question may lose the edits here, so it is asked again.
+        assert!(s.save_question().is_some_and(|q| q.unwritten));
+        s.answer_save(crate::unsaved::Choice::Discard);
+        assert!(s.close_unwritten_question());
         s.answer_unsaved(true);
         let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
         loop {

@@ -3,6 +3,7 @@ use crate::{
     browser_io_tests::Release,
     song::Song,
     studio::{Rect, Studio},
+    wait::TestClock,
 };
 use serde_json::{Value, json};
 use std::{
@@ -401,8 +402,11 @@ fn external_reads_preserve_note_move_and_resize_until_mouse_up_and_undo() {
             "track.list",
         ] {
             if name == "track.list" {
-                // A look is answered in the middle of the drag and leaves it as it was (MCP-009).
+                // A look is answered in the middle of the drag and leaves it as it was
+                // (MCP-009), on a machine however slow.
+                s.save_test_delay = crate::wait::OVERLAY_AFTER + Duration::from_millis(50);
                 look_beside(&mut s, name);
+                s.save_test_delay = Duration::ZERO;
                 assert!(s.roll.drag.is_some());
                 let current = s.roll.preview.changed[&original.0];
                 assert_eq!(
@@ -503,11 +507,9 @@ fn a_close_pressed_during_a_look_goes_on_once_the_look_is_done() {
         let out = s.roll.moved(&ctx, to.0, to.1, Mods::NONE);
         s.apply_roll(&g, out);
         assert!(s.roll.drag.is_some());
+        let _clock = TestClock::stopped();
         let call = request(&mut s, name, raw, RunOptions::human());
         assert!(s.saving.is_some(), "{name}: the look runs on the worker");
-        if let Some(save) = &mut s.saving {
-            save.since = Instant::now() + Duration::from_secs(3600);
-        }
         s.close_knock.set(true);
         assert_eq!(s.take_window_ask(), Some(WindowAsk::Quit));
         assert!(!s.close_now(), "{name}: the close waits for the look");
@@ -534,10 +536,8 @@ pub(crate) fn looks_leave_the_saved_mark_alone(s: &mut Studio, during: &str) {
         )
     };
     let ask = |s: &mut Studio, name: &str, raw: Value| {
+        let _clock = TestClock::stopped();
         let call = request(s, name, raw, RunOptions::human());
-        if let Some(save) = &mut s.saving {
-            save.since = Instant::now() + Duration::from_secs(3600);
-        }
         s.wait_for_save();
         call.join().unwrap()
     };
@@ -627,11 +627,9 @@ fn a_close_pressed_during_the_ai_s_refused_save_goes_on_to_ask_whether_to_save()
         .run("track.add.audio", json!({"name": "Unsaved"}))
         .unwrap();
     s.after_edit();
+    let _clock = TestClock::stopped();
     let call = request(&mut s, "project.save", json!({}), RunOptions::ai("AI"));
     assert!(s.saving.is_some(), "the AI's save runs on the worker");
-    if let Some(save) = &mut s.saving {
-        save.since = Instant::now() + Duration::from_secs(3600);
-    }
     s.close_knock.set(true);
     assert_eq!(s.take_window_ask(), Some(WindowAsk::Quit));
     assert!(!s.request_close(), "the close waits for the save");
@@ -803,17 +801,17 @@ pub(crate) fn held(s: &mut Studio) {
 }
 
 /// A look from outside while the person works (MCP-009): it is answered, and the screen's
-/// state is left as it was. The look is kept under the veil, as a short one is on a real
-/// machine: one that outlasts it lets the keys and the roll go, as the screen's rescan does.
+/// state is left as it was. The clock is stopped, so the look is under the veil as a short one
+/// is on a real machine: one that outlasts it lets the keys and the roll go, as the screen's
+/// rescan does. So does what the window reads by itself right after it (the browser's track
+/// library), which the same stop covers.
 fn look_beside(s: &mut Studio, name: &str) -> RunResult {
     assert!(
         s.human_interaction_active(),
         "{name} is asked while the person works"
     );
+    let _clock = TestClock::stopped();
     let call = request(s, name, json!({}), RunOptions::human());
-    if let Some(save) = &mut s.saving {
-        save.since = Instant::now() + Duration::from_secs(3600);
-    }
     finish(s);
     let r = call.join().unwrap();
     r.unwrap_or_else(|e| panic!("{name} is answered while the person works: {e}"))

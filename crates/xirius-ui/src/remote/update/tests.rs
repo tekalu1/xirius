@@ -289,10 +289,10 @@ fn a_device_s_cancel_or_the_plug_ins_question_keeps_the_window_and_says_why() {
         "no question is left on this PC's screen"
     );
 
-    // The plug-ins' state could not be taken: only the person at the host could let it go,
-    // so the update stops at once rather than wait on a question nobody there may see.
-    let (_tmp, mut s, started, _) = updatable("plugins");
-    s.keep.plugin_state_failed = true;
+    // The song's record could not be written: only the person at the host could let the edits
+    // go, so the update stops at once rather than wait on a question nobody there may see.
+    let (_tmp, mut s, started, _) = updatable("unwritten");
+    s.keep.failed = Some("保存できません".into());
     let (host_end, near_end) = pipe(Ask::Start);
     s.remote.serving.incoming.push(Box::new(host_end));
     let gone = serve_until(&mut s, Duration::ZERO, |s, gone| {
@@ -308,7 +308,7 @@ fn a_device_s_cancel_or_the_plug_ins_question_keeps_the_window_and_says_why() {
     assert_eq!(
         near_end.steps().last(),
         Some(&Step::Failed {
-            why: serve::PLUGIN_STATE.into()
+            why: serve::UNWRITTEN.into()
         })
     );
     assert!(s.unsaved.is_none());

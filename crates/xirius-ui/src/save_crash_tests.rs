@@ -146,7 +146,13 @@ fn save_as_child() {
         // after each close asks again, up to the closes' limit (UI-354).
         assert_eq!(
             s.keep.save_generation() - generation,
-            if kind == "sabotage_close" { 8 } else { 2 }
+            match kind.as_str() {
+                // The first close has no edit to ask about, the three after it have.
+                "sabotage_close" => 7,
+                // Nobody edited it: there is nothing to ask about or to write (PRJ-035).
+                "volatile_close" => 1,
+                _ => 2,
+            }
         );
         let reopened = xirius_core::session::Session::open_with(
             root.join("original"),
@@ -165,7 +171,7 @@ fn save_as_child() {
             assert_eq!(state.component, 128u32.to_le_bytes());
         }
         if kind == "volatile_close" {
-            assert_ne!(plugin.state, previous);
+            assert_eq!(plugin.state, previous, "the file is as it was saved");
         }
         if kind == "unsaved_close" {
             assert!(

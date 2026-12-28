@@ -68,11 +68,18 @@ pub struct Keep {
     pub(crate) flash_until: u64,
     /// What went wrong the last time the record was written.
     pub failed: Option<String>,
-    /// A disk checkpoint cannot stand in for an unavailable plugin snapshot.
+    /// A new mix could not take a plugin's state over (`Transfer`): a save that takes it, or
+    /// the mix made again, clears it. It holds back no save and no close (PRJ-035).
     pub(crate) plugin_state_failed: bool,
     pub(crate) plugin_state_reason: Option<xirius_core::error::PluginStateFailure>,
     pub(crate) plugin_failure_generation: u64,
     pub(crate) graph_retry: Option<(xirius_session::host::GraphRetry, u64)>,
+    /// The plugins that ran a save's whole wait out: the next save waits less for them
+    /// (PRJ-035). One that answers in time is waited for as any other again.
+    pub(crate) slow_plugins: std::collections::HashSet<xirius_core::id::PluginId>,
+    /// What the save just done says of the plugins it went on without, and whether it was the
+    /// song's own save.
+    pub(crate) left_told: Option<(String, bool)>,
     /// Automatic save points made, for the tests.
     pub autosaves: u32,
     auto_pending: bool,
@@ -554,6 +561,7 @@ impl Studio {
         if busy {
             self.draft_states_drop();
         }
+        self.late_states_ready();
         // What the plug-ins hold now goes in the draft (PRJ-034): the point waits for their
         // answers, a beat or a few, never the window.
         let states = !busy && self.draft_states_ready(now);
