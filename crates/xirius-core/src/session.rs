@@ -949,10 +949,14 @@ impl Session {
         // song since, goes on from that file (UI-289): what was saved there is not written over.
         // The lane's own steps stay under it. So does any history older than the song, with where
         // it ended kept as a draft.
-        if behind {
+        if behind && s.unsaved() {
             let end = s.current.clone();
             if !s.same_as_newest_draft(&end) {
-                s.new_version(DRAFT_NAME, VersionKind::Auto, &end)?;
+                let info = s.new_version(DRAFT_NAME, VersionKind::Auto, &end)?;
+                s.notices.push(format!(
+                    "ほかで保存された曲から始めました。この PC に残っていた未保存の編集は、バージョン {} に残しました",
+                    info.id
+                ));
             }
         }
         let clean = k != 0

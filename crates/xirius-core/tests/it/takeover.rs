@@ -1232,3 +1232,112 @@ fn a_song_whose_window_went_down_stays_open_when_the_ai_s_server_closes_it() {
         assert_eq!(mark(&c.b, B).unwrap().state, Opened::Closed);
     });
 }
+
+/// A song both PCs have opened, which `B` has open again with nothing done.
+fn known_to_both(c: &mut Case) -> Session {
+    drop(c.opened_by_b());
+    c.sync();
+    drop(open(&c.a, A, None).unwrap());
+    c.sync();
+    open(&c.b, B, None).unwrap()
+}
+
+#[test]
+fn a_value_saved_on_another_pc_is_not_gone_back_from() {
+    each(|c| {
+        let run = |s: &mut Session, name: &str, args| {
+            s.run_value(name, args, &RunOptions::human()).unwrap()
+        };
+        let gain = |s: &Session| {
+            let x = s.project().tracks.values().find_map(|t| t.inserts.first());
+            x.unwrap().params.values().copied().collect::<Vec<_>>()
+        };
+        let mut left = c.opened_by_b();
+        let track = left
+            .project()
+            .tracks
+            .values()
+            .find(|t| t.name == "saved")
+            .unwrap()
+            .id
+            .to_string();
+        run(
+            &mut left,
+            "plugin.add",
+            json!({ "track": track, "name": "EQ" }),
+        );
+        left.save().unwrap();
+        let x = left
+            .project()
+            .tracks
+            .values()
+            .find_map(|t| t.inserts.first());
+        let x = x.unwrap();
+        assert_eq!(x.format, "builtin");
+        let set = |v: f64| json!({ "id": x.id.to_string(), "param": "gain", "value": v });
+        let (theirs, late) = (set(3.0), set(1.0));
+        c.sync();
+        let mut a = open(&c.a, A, left.opening()).unwrap();
+        run(&mut a, "plugin.param.set", theirs);
+        a.save().unwrap();
+        let want = gain(&a);
+        drop(a);
+        c.sync();
+        run(&mut left, "plugin.param.set", late);
+        assert_ne!(gain(&left), want);
+        for _ in 0..2 {
+            assert_eq!(gain(&open(&c.b, B, None).unwrap()), want);
+        }
+        left.simulate_crash();
+        assert_eq!(gain(&open(&c.b, B, None).unwrap()), want);
+    });
+}
+
+#[test]
+fn runs_beside_a_window_go_on_from_each_other_in_a_song_two_pcs_have() {
+    each(|c| {
+        let mut window = known_to_both(c);
+        add(&mut window, "in the window");
+        let mut want = vec!["saved".to_string(), "in the window".to_string()];
+        for n in 0..3 {
+            let mut cli = open(&c.b, B, None).unwrap();
+            assert_eq!(names(&cli), want);
+            assert!(cli.notices.is_empty(), "{:?}", cli.notices);
+            add(&mut cli, &n.to_string());
+            want.push(n.to_string());
+        }
+    });
+}
+
+#[test]
+fn a_window_that_went_down_after_another_process_saved_is_recovered_as_before() {
+    each(|c| {
+        let mut window = known_to_both(c);
+        add(&mut window, "1");
+        let mut mcp = open(&c.b, B, None).unwrap();
+        add(&mut mcp, "by the AI");
+        mcp.save().unwrap();
+        drop(mcp);
+        std::thread::sleep(Duration::from_millis(5));
+        add(&mut window, "2");
+        window.simulate_crash();
+        let s = open(&c.b, B, None).unwrap();
+        assert!(s.recovery().is_some());
+        assert_eq!(names(&s), ["saved", "1", "2"]);
+    });
+}
+
+#[test]
+fn a_process_that_went_down_with_nothing_unsaved_does_not_keep_the_song_open() {
+    each(|c| {
+        let mut screen = c.opened_by_b();
+        let mcp = open(&c.b, B, None).unwrap();
+        mcp.simulate_crash();
+        add(&mut screen, "1");
+        screen.save().unwrap();
+        drop(screen);
+        assert_eq!(mark(&c.b, B).unwrap().state, Opened::Closed);
+        c.sync();
+        assert_eq!(names(&open(&c.a, A, None).unwrap()), ["saved", "1"]);
+    });
+}

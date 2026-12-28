@@ -91,17 +91,18 @@ fn plain(p: &Project) -> Project {
     p
 }
 
-/// [`plain`], without the plugins' own states too, which are written into a state of the
-/// history after it was made.
+/// [`plain`], without the plugins' own states and values too, which are written into a state of
+/// the history after it was made. A built-in device has none of its own: its values are edits.
 fn bare(p: &Project) -> Project {
     let mut p = plain(p);
     p.ara = Default::default();
+    let own = |x: &crate::model::Plugin| {
+        x.format != "builtin" && (x.state.is_some() || !x.params.is_empty())
+    };
     for t in p.tracks.values_mut() {
-        if t.inserts
-            .iter()
-            .any(|x| x.state.is_some() || !x.params.is_empty())
-        {
-            for x in &mut std::sync::Arc::make_mut(t).inserts {
+        if t.inserts.iter().any(own) {
+            let inserts = &mut std::sync::Arc::make_mut(t).inserts;
+            for x in inserts.iter_mut().filter(|x| own(x)) {
                 x.state = None;
                 x.params.clear();
             }
@@ -341,24 +342,79 @@ fn passed(
     Ok(false)
 }
 
-/// Is this PC's history, which ends at `end`, older than `saved`? It is when it does not hold it:
-/// another PC, or another process of this one, saved the song since. One whose saved step has
-/// fallen off it cannot tell.
+/// Is this PC's history, which ends at `end`, older than `saved`? It is when another PC, or
+/// another process of this one, saved the song since: it does not hold what is saved.
+///
+/// It is not when it was edited after this PC saved that (times of one clock), nor when it began
+/// where the first lane's was, which is not older itself. One whose saved step has fallen off it
+/// cannot tell.
 pub(super) fn behind(
     store: &Store,
     index: &HistoryIndex,
     end: &Project,
     saved: &Project,
 ) -> CmdResult<bool> {
-    if bare(end) == bare(saved) {
+    if alike(end, saved) {
         return Ok(false);
     }
     let read = Reader(Instant::now() + ALL);
     let last = index.first + index.steps.len() as u64;
-    let tells = read
+    let Some(step) = read
         .saved_step(store)?
-        .is_some_and(|n| (index.first..=last).contains(&n));
-    Ok(tells && !passed(&read, store, index, index.cursor, end, saved)?)
+        .filter(|n| (index.first..=last).contains(n))
+    else {
+        return Ok(false);
+    };
+    if holds(&read, store, index, step, saved)? {
+        return Ok(false);
+    }
+    let versions = read.versions(store)?;
+    let save = versions
+        .iter()
+        .rfind(|v| v.kind == VersionKind::Named && v.name == SAVE_NAME);
+    if let Some(v) = save
+        && made_at(index, index.cursor, 0) > v.created_ms
+        && read.version(store, v)?.is_some_and(|p| alike(&p, saved))
+    {
+        return Ok(false);
+    }
+    if store.lane_id().k != 0 {
+        let place = store.lane_id().place;
+        let first = Store::at(&store.dir, LaneId { place, k: 0 });
+        if let Some(began) = read.state(store, step)?
+            && let Some(index) = read.index(&first)?
+            && let Some(end) = read.state(&first, index.cursor)?
+            && holds(&read, &first, &index, index.cursor, &began)?
+        {
+            return behind(&first, &index, &end, saved);
+        }
+    }
+    Ok(true)
+}
+
+/// Is `p` a state of the history, `likely` or one of the last?
+fn holds(
+    read: &Reader,
+    store: &Store,
+    index: &HistoryIndex,
+    likely: u64,
+    p: &Project,
+) -> CmdResult<bool> {
+    // What an analysis of the sound adds to a state later is no edit.
+    let heard = |p: &Project| {
+        let mut p = plain(p);
+        p.ara = Default::default();
+        p
+    };
+    let p = heard(p);
+    let last = index.first + index.steps.len() as u64;
+    let states = (index.first..=last).rev().take(COMPARED);
+    for n in std::iter::once(likely).chain(states) {
+        if read.state(store, n)?.is_some_and(|q| heard(&q) == p) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Where the histories at `place` end, as far as they can be read and were not saved.
