@@ -5507,9 +5507,20 @@ phase = "mvp"
 source = "reports/02-audio-plugin-license.md § 5.3"
 done_when = "知らせずに音色を変えるプラグインでも、保存・名前を付けて保存・版の保存・曲を離れる・窓を閉じるときに、今の状態が曲に入り、開き直すと戻る（アプリ内・別プロセスの両方の試験がある）"
 status = "done"
+note = "曲の変更で本体が世代を進めたら（PluginServer::invalidate）、値が同じでも必ずホストへ送る（plugins.rs の Owed）。送れないときは開き直す。送らずに終わると、ホストの答えがずっと古いものとして断られる（issue #280）。曲の意図には取り込んだ状態だけを写し、オートメーションの聞こえている値は写さない。曲が取り込んだ答えより前の知らせは PluginLink::hear で捨てる"
 tests = [
     "xirius-ui user_flow_tests::a_vst3_knob_turned_while_playing_is_saved_and_exports_the_same_in_another_process",
     "xirius-ui user_flow_tests::a_clap_knob_turned_while_playing_is_saved_and_exports_the_same_in_another_process",
+    "xirius-ui save_states_tests::a_lane_on_a_plugin_leaves_every_save_its_answer",
+    "xirius-ui save_states_tests::a_lane_without_a_value_of_the_songs_leaves_every_save_its_answer",
+    "xirius-ui save_states_tests::a_lane_on_a_plugin_that_tells_of_each_value_leaves_every_save_its_answer",
+    "xirius-ui save_states_tests::a_lane_that_plays_leaves_every_save_its_answer",
+    "xirius-ui save_states_tests::a_value_that_comes_with_a_new_mix_leaves_every_save_its_answer",
+    "xirius-ui save_states_tests::a_first_value_undone_leaves_every_save_its_answer",
+    "xirius-session plugins::tests::a_state_taken_while_a_lane_is_heard_moves_no_intent_on",
+    "xirius-session plugins::tests::a_change_to_the_value_heard_is_sent_all_the_same",
+    "xirius-session plugins::tests::a_change_that_cannot_be_sent_stays_owed",
+    "xirius-engine server::capture_tests::an_answer_the_song_took_outlasts_what_the_plugin_told_of_before_it",
 ]
 
 [[item]]

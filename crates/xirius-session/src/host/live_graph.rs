@@ -127,7 +127,10 @@ impl SessionHost {
                             && old_timelines.get(&node.id).is_some_and(|old| {
                                 old.matches(&snapshot, &snapshot.tracks[&node.id])
                             })
-                            && node.inserts.iter().all(|x| x.sidechain.is_none()))
+                            && node
+                                .inserts
+                                .iter()
+                                .all(|x| x.sidechain.is_none() && !builder.plugins().owes(x.id)))
                         .then_some((node.id, old))
                     })
                     .collect();
@@ -157,6 +160,7 @@ impl SessionHost {
                         let previous = plain_inserts(old)?;
                         (!row.is_empty()
                             && row == previous
+                            && !row.iter().any(|x| builder.plugins().owes(x.id))
                             && !shape.automation.tracks.get(index)?.inserts.is_empty())
                         .then(|| {
                             (

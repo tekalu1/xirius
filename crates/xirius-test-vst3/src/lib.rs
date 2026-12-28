@@ -387,6 +387,8 @@ impl Latency {
                 == Some(std::ffi::OsStr::new("1"));
         let value = if volatile {
             STATE_COUNTER.fetch_add(1, Ordering::Relaxed)
+        } else if let Some(patch) = asked.patch {
+            patch
         } else {
             self.delay.load(Ordering::Relaxed)
         };
@@ -402,10 +404,13 @@ impl Latency {
         unsafe { stream.write(bytes.as_mut_ptr().cast(), 4, std::ptr::null_mut()) }
     }
     fn notify_latency(&self) {
+        self.notify(8);
+    }
+    fn notify(&self, flags: int32) {
         // SAFETY: the host installs the handler before processing and retains it until processing ends.
         if let Some(handler) = unsafe { &*self.handler.get() } {
             unsafe {
-                handler.restartComponent(8);
+                handler.restartComponent(flags);
             }
         }
     }
@@ -614,6 +619,9 @@ impl IAudioProcessorTrait for Latency {
             // A call without buffers only flushes parameters: nothing else to do.
             if let Some(&(_, last)) = gains.last() {
                 self.gain.store(last.to_bits(), Ordering::Relaxed);
+                if asked_state().tells {
+                    self.notify(4); // kParamValuesChanged
+                }
             }
             if data.numInputs < 1
                 || data.numOutputs < 1
@@ -1008,13 +1016,17 @@ pub extern "system" fn FixtureVolatileState(arm: u32) {
 /// How the file `XIRIUS_TEST_VST3_STATE_FILE` names says getState behaves, read at every call,
 /// so a test changes it while the plugin runs in a host process: the words `volatile` (other
 /// bytes every time it is asked), `slow=<ms>` (the answer takes that long), `held` (no answer
-/// until the file says something else or is gone, [`HELD_AT_MOST`] at the longest) and `fail`.
+/// until the file says something else or is gone, [`HELD_AT_MOST`] at the longest), `fail`,
+/// `patch=<n>` (another patch, as one chosen in the plugin's window that says nothing of it,
+/// PLG-057) and `tells` (it says its values changed whenever it is given a gain).
 #[derive(Default)]
 struct AskedState {
     volatile: bool,
     slow: Option<u64>,
     held: bool,
     fail: bool,
+    patch: Option<u32>,
+    tells: bool,
 }
 
 /// A test that died with the answer held does not leave the host behind for longer.
@@ -1032,7 +1044,14 @@ fn asked_state() -> AskedState {
             "volatile" => asked.volatile = true,
             "held" => asked.held = true,
             "fail" => asked.fail = true,
-            _ => asked.slow = word.strip_prefix("slow=").and_then(|ms| ms.parse().ok()),
+            "tells" => asked.tells = true,
+            _ => {
+                if let Some(ms) = word.strip_prefix("slow=") {
+                    asked.slow = ms.parse().ok();
+                } else if let Some(patch) = word.strip_prefix("patch=") {
+                    asked.patch = patch.parse().ok();
+                }
+            }
         }
     }
     asked
