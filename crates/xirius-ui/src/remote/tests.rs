@@ -1650,15 +1650,33 @@ fn the_host_s_sound_comes_over_a_link_made_again_after_it_was_lost() {
         .close(CloseCode::Normal);
     p.until(|p| p.near.remote.near.as_ref().is_some_and(|n| n.closed) && !p.host.remote.operated());
     assert!(old.upgrade().is_none(), "the old link's sound thread ended");
+    linked_again_and_heard(&mut p);
+}
+
+/// The new link here before this side heard the old one end (its screen stood still over the
+/// loss): the sound is listened to on the new link all the same.
+#[test]
+fn the_host_s_sound_comes_over_a_link_that_replaced_one_not_yet_heard_to_end() {
+    let (mut p, _) = Pair::start_heard(wire::pair(ROUND_TRIP / 2), |_| {});
+    play_heard(&mut p);
+    let (old, _) = sound_threads(&p);
+    let old = old.expect("the sound's thread here");
+    assert!(!p.near.remote.near.as_ref().unwrap().closed);
+    linked_again_and_heard(&mut p);
+    assert!(old.upgrade().is_none(), "the old link's sound thread ended");
+}
+
+/// Both sides are linked again, the host plays, and its sound comes to this side over the new
+/// link.
+fn linked_again_and_heard(p: &mut Pair) {
     let (h, n) = wire::pair(ROUND_TRIP / 2);
     let heard = n.heard();
     let now = p.now;
     p.host.host_linked(vec![Box::new(h)], now);
     p.near.near_linked(Box::new(n), host_id());
-    p.until(|p| p.near.song.shadow().is_some_and(|s| !s.is_offline()));
-    if !p.near.transport.playing {
-        p.near.toggle_play();
-    }
+    // The host stopped as the old link was taken over: played again once this side knows.
+    p.until(|p| p.near.song.shadow().is_some_and(|s| !s.is_offline()) && !p.near.transport.playing);
+    p.near.toggle_play();
     let sound = |heard: &wire::Heard| {
         heard
             .lock()

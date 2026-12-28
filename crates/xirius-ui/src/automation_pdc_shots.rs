@@ -130,8 +130,15 @@ fn heard(s: &mut Studio, _: u8) {
     let vocal = track(s, "Vocal");
     let peak = std::cell::Cell::new(0.0f32);
     let heard = crate::mixer::meters::level_t(0.1);
-    // Until the meter has lit too: on a busy PC its level comes a frame or more after the
-    // half second of the clip that is unmuted.
+    let insert = s.project().tracks[&vocal].inserts[0].id;
+    let latency = |s: &Studio| {
+        let reports = s.transport.host()?.plugins().reports();
+        let report = reports.iter().find(|r| r.id == insert)?;
+        Some(report.status.latency)
+    };
+    // Until the meter has lit and the plugin has said its latency too: on a busy PC the level
+    // comes a frame or more after the half second of the clip that is unmuted, and the plugin's
+    // process after both.
     crate::shot::run_for(s, 8.0, |s| {
         peak.set(
             peak.get().max(
@@ -141,7 +148,7 @@ fn heard(s: &mut Studio, _: u8) {
                     .hold[0],
             ),
         );
-        s.playhead >= START + 4800 && peak.get() > heard
+        s.playhead >= START + 4800 && peak.get() > heard && latency(s) == Some(256)
     });
     assert!(s.playhead >= START + 4800, "{:?}", s.error);
     assert!(
@@ -149,13 +156,7 @@ fn heard(s: &mut Studio, _: u8) {
         "silent output held meter {}",
         peak.get()
     );
-    let host = s.transport.host().unwrap();
-    let id = s.project().tracks[&vocal].inserts[0].id;
-    let shape = host.plugins().reports();
-    assert_eq!(
-        shape.iter().find(|r| r.id == id).unwrap().status.latency,
-        256
-    );
+    assert_eq!(latency(s), Some(256));
     assert_eq!(
         s.project().tracks[&vocal].automation[0].value_at(s.playhead as f64),
         Some(0.0)

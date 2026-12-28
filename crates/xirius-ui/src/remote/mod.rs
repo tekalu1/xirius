@@ -1051,6 +1051,11 @@ impl crate::studio::Studio {
         if let Some(old) = self.remote.near.take() {
             link.dropped = old.dropped;
         }
+        // The sound is this link's from now on. The old link may be replaced before its end
+        // was heard (a screen that stood still over the loss), its sound thread still there.
+        if let Some(far) = &mut self.transport.far {
+            far.hang_up();
+        }
         if self.song.shadow().is_some() {
             link.again();
             // The host says over this link whether the song is open there.
