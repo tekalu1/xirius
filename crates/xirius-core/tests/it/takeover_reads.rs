@@ -44,6 +44,135 @@ fn list(all: &[&str]) -> Vec<String> {
     all.iter().map(ToString::to_string).collect()
 }
 
+/// The song's file is written, and the version of the save is not: another PC's save may take the
+/// place of the file, and what was saved here is nowhere else.
+#[test]
+fn a_save_whose_version_cannot_be_written_is_not_done_and_loses_nothing() {
+    // The first process of the PC with the song, and another beside it.
+    for beside in [false, true] {
+        for saves_again in [false, true] {
+            let (_tmp, a_dir, b_dir) = two_folders();
+            drop(made(&b_dir, B));
+            bring(&b_dir, &a_dir, |_| true);
+            let first = beside.then(|| open(&b_dir, B, None).unwrap());
+            let mut b = open(&b_dir, B, None).unwrap();
+            add(&mut b, "X");
+            let fails = failing("read", &b_dir, |f| f.ends_with("versions/index.json"));
+            assert!(b.save().is_err());
+            drop(fails);
+            assert!(b.unsaved());
+            if saves_again {
+                b.save().unwrap();
+                assert!(!b.unsaved());
+            }
+
+            let mut a = Session::open(&a_dir).unwrap();
+            add(&mut a, "Y");
+            a.save().unwrap();
+            drop(a);
+            bring(&a_dir, &b_dir, |f| f == "project.json");
+            b.catch_up_with_disk().unwrap();
+            add(&mut b, "Z");
+            drop(b);
+            drop(first);
+            // What it left beside the song goes to the list as the song is opened next.
+            let b = open(&b_dir, B, None).unwrap();
+            let store = b.store().unwrap();
+            let all = store.own_versions().unwrap();
+            let kept = |v| names_of(&store.read_listed_version(v).unwrap()).contains(&"X".into());
+            assert!(
+                names(&b).contains(&"X".into()) || all.iter().any(kept),
+                "beside {beside}, saved again {saves_again}: {all:?}"
+            );
+        }
+    }
+}
+
+/// A process that cannot read its own PC's mark while no other has the song open writes in the
+/// PC's own folder: what it left there is there or in the list once the song is opened next,
+/// wherever that one goes on from.
+#[test]
+fn what_a_process_that_could_not_read_its_pc_s_mark_left_is_kept() {
+    for marked in [false, true] {
+        let (_tmp, a_dir) = known_to_another();
+        let own = format!("pc-{}/open.json", pc(A).id);
+        let before = std::fs::read(a_dir.join(&own)).unwrap();
+        let file = own.clone();
+        let fails = failing("read", &a_dir, move |f| f == file);
+        let mut a = open(&a_dir, A, None).unwrap();
+        add(&mut a, "X");
+        a.store().unwrap();
+        a.simulate_crash();
+        drop(fails);
+        if !marked {
+            // Its mark did not get to the disk.
+            std::fs::write(a_dir.join(&own), before).unwrap();
+        }
+        for _ in 0..2 {
+            let a = open(&a_dir, A, None).unwrap();
+            let kept = with(&a, "X");
+            assert!(kept <= 1, "marked {marked}: kept {kept} times");
+            assert!(
+                kept == 1 || names(&a).contains(&"X".into()),
+                "marked {marked}"
+            );
+        }
+    }
+}
+
+/// Two processes of a PC are in one place, whichever of them cannot read the PC's mark.
+#[test]
+fn the_processes_of_a_pc_are_in_one_place_though_its_mark_cannot_be_read() {
+    for second in [false, true] {
+        let (_tmp, a_dir) = known_to_another();
+        let own = format!("pc-{}/open.json", pc(A).id);
+        let before = std::fs::read(a_dir.join(&own)).unwrap();
+        let opened = |fails: bool| {
+            let own = own.clone();
+            let _fails = fails.then(|| failing("read", &a_dir, move |f| f == own));
+            open(&a_dir, A, None).unwrap()
+        };
+        let mut one = opened(!second);
+        if !second {
+            std::fs::write(a_dir.join(&own), &before).unwrap();
+        }
+        let mut two = opened(second);
+        assert_eq!(one.store().unwrap().place, two.store().unwrap().place);
+        add(&mut one, "X");
+        add(&mut two, "Y");
+        for s in [one, two] {
+            s.store().unwrap();
+            s.simulate_crash();
+        }
+        let a = open(&a_dir, A, None).unwrap();
+        for name in ["X", "Y"] {
+            assert!(
+                with(&a, name) == 1 || names(&a).contains(&name.into()),
+                "{name}, second {second}"
+            );
+        }
+    }
+}
+
+/// A song of `A`, which another PC has had open.
+fn known_to_another() -> (tempfile::TempDir, PathBuf) {
+    let (tmp, a_dir, b_dir) = two_folders();
+    drop(made(&a_dir, A));
+    bring(&a_dir, &b_dir, |_| true);
+    drop(open(&b_dir, B, None).unwrap());
+    bring(&b_dir, &a_dir, |_| true);
+    drop(open(&a_dir, A, None).unwrap());
+    (tmp, a_dir)
+}
+
+/// How many versions in the list hold `name`.
+fn with(s: &Session, name: &str) -> usize {
+    let store = s.store().unwrap();
+    let all = store.list_versions().unwrap();
+    let songs = all.iter().map(|v| store.read_listed_version(v).unwrap());
+    songs.filter(|p| names_of(p).contains(&name.into())).count()
+}
+
 /// Long enough to be a file of its own.
 fn long() -> String {
     "X".repeat(5000)

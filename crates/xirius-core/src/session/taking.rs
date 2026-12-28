@@ -9,7 +9,7 @@ use super::holder::{
     Files, Held, LOOK_LIMIT, Last, Mark, Marks, Opened, Pc, REWRITE_EVERY, open_on, own_mark,
     song_hash, write_mark,
 };
-use super::lane::{Lane, marker, others_here, went_down};
+use super::lane::{Lane, held_here, marker, others_here, went_down};
 use super::onward::{self, Arrival, Found, Source, alike};
 use super::renames::{Renames, names_inside, that_moved, undo_in};
 use super::*;
@@ -83,6 +83,10 @@ pub(super) struct Unavailable {
 ///
 /// A PC whose own mark is not there while others' are goes to its own folder. The history at the
 /// top may be the one it wrote before there were marks, unless another PC says it writes there.
+///
+/// The processes of a PC that have the song open at once are in one place, also while its mark
+/// cannot be read. A lane held at the top may be another PC's, in a folder on a server: it is
+/// this PC's when no other says it writes there.
 fn place_for(dir: &Path, pc: &Pc, marks: &Marks) -> (Place, Option<Place>) {
     let own = Place::Pc(pc.id);
     let shared = marks
@@ -91,13 +95,18 @@ fn place_for(dir: &Path, pc: &Pc, marks: &Marks) -> (Place, Option<Place>) {
         .any(|m| m.pc != pc.id && m.place() == Place::Song);
     // One that cannot be told may be there.
     let has_history = |place| {
-        let store = Store::at(dir, LaneId { place, k: 0 });
-        !matches!(store.has_history(), Ok(false))
+        let at = |k| Store::at(dir, LaneId { place, k });
+        let has = |k| !matches!(at(k).has_history(), Ok(false));
+        at(0).lanes().map_or(true, |all| all.into_iter().any(has))
     };
     match marks.of(pc.id) {
+        _ if held_here(dir, own) => (own, None),
         Some(m) if m.place() == own => (own, None),
         Some(_) if shared && !others_here(dir, Place::Song, None) => (own, Some(Place::Song)),
         Some(_) => (Place::Song, None),
+        None if !shared && marks.pcs.contains(&pc.id) && held_here(dir, Place::Song) => {
+            (Place::Song, None)
+        }
         None if has_history(own) => (own, None),
         None if marks.pcs.iter().any(|&id| id != pc.id) => {
             let left = !shared && has_history(Place::Song);

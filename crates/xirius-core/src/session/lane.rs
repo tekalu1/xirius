@@ -117,6 +117,12 @@ pub(crate) fn others_here(dir: &Path, place: Place, own: Option<LaneId>) -> bool
     lock_files_of(dir, place).map_or(true, |lanes| others_open_among(dir, own, &lanes))
 }
 
+/// Does a process of this PC hold a lane of `place`? Only one seen to: what cannot be told is
+/// none.
+pub(crate) fn held_here(dir: &Path, place: Place) -> bool {
+    lock_files_of(dir, place).is_ok_and(|lanes| others_open_among(dir, None, &lanes))
+}
+
 /// Did a process go down in a lane of `place` with something not saved, and nobody has opened the
 /// lane since? Its marker is still there, and no process holds the lane. What cannot be told
 /// counts as one that did.

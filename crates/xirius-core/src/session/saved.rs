@@ -110,6 +110,13 @@ impl Session {
         Ok(())
     }
 
+    /// The song's file was written, and the save did not come to its end.
+    pub(super) fn no_step_is_saved(&mut self) {
+        self.saved_step = NO_STEP;
+        // What failed is told already; the disk has the step saved before, which is not this one.
+        let _ = self.write_manifest();
+    }
+
     fn has_step(&self, n: u64) -> bool {
         (self.hist.first..=self.hist.last()).contains(&n)
     }

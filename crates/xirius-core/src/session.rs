@@ -1065,20 +1065,35 @@ impl Session {
             return Ok(());
         };
         let lanes = store.lanes().unwrap_or_default();
-        for k in lanes.into_iter().filter(|&k| k != 0) {
-            let id = LaneId {
-                place: store.place,
-                k,
-            };
+        let of = |place| move |k| LaneId { place, k };
+        let mut ids: Vec<LaneId> = lanes.into_iter().map(of(store.place)).collect();
+        ids.retain(|id| id.k != 0);
+        // A process of this PC that could not read the PC's mark went to the PC's own folder,
+        // where no opening goes on from (PRJ-036).
+        if store.place == Place::Song {
+            let own = Place::Pc(self.pc().id);
+            let beside = Store::at(&store.dir, of(own)(0));
+            let lanes = beside.lanes().unwrap_or_default();
+            ids.extend(lanes.into_iter().map(of(own)).filter(|&id| {
+                let left = Store::at(&store.dir, id);
+                match left.read_index() {
+                    Ok(Some(i)) => !matches!(left.saved_step(), Ok(Some(n)) if n == i.cursor),
+                    _ => false,
+                }
+            }));
+        }
+        for id in ids {
             let Ok(Some(_held)) = lane::try_hold(&store.dir, id) else {
                 continue;
             };
             let other = Store::at(&store.dir, id);
+            let mut kept_at = None;
             let ends: CmdResult<Vec<Option<Project>>> = match other.read_index() {
                 Ok(Some(idx)) => {
                     let before = idx.unread.iter();
                     let before = before.map(|&n| onward::unless_broken(other.read_state(n)));
                     let end = std::iter::once(other.read_state(idx.cursor).map(Some));
+                    kept_at = Some(idx.cursor);
                     before.chain(end).collect()
                 }
                 Ok(None) if other.states().is_ok_and(|all| all.is_empty()) => Ok(Vec::new()),
@@ -1097,7 +1112,12 @@ impl Session {
                     info.id
                 ));
             }
-            if other.remove_lane(k).is_ok() {
+            if id.k == 0 {
+                // The history of a place is not removed: nothing in it is left unsaved.
+                if let Some(n) = kept_at {
+                    other.write_saved_step(n)?;
+                }
+            } else if other.remove_lane(id.k).is_ok() {
                 self.prune_due = true;
             }
         }
@@ -2379,14 +2399,20 @@ impl Session {
     /// Writes the song to its folder and leaves a "保存" version of it (PRJ-032), unless
     /// nothing changed since the last save.
     pub fn save(&mut self) -> CmdResult<()> {
-        if self.save_plain()? {
+        if self.write_song()? {
             self.keep_save_version()?;
         }
-        Ok(())
+        self.song_saved()
     }
 
-    /// [`Session::save`] without the version; true when the song differed from the file.
-    fn save_plain(&mut self) -> CmdResult<bool> {
+    /// [`Session::save`] without the version, which the caller leaves once it is done.
+    fn save_plain(&mut self) -> CmdResult<()> {
+        self.write_song()?;
+        self.song_saved()
+    }
+
+    /// The song's own file, for a save; true when the song differed from it.
+    fn write_song(&mut self) -> CmdResult<bool> {
         self.check_available()?;
         let store = self.store.clone().ok_or_else(no_store)?;
         self.apply_ara_cache()?;
@@ -2396,18 +2422,30 @@ impl Session {
         store.write_project(&self.current)?;
         self.set_disk_hash(store.project_hash()?);
         store.write_view(&self.state.view)?;
-        self.saved_step = self.hist.cursor;
-        self.write_manifest()?;
-        self.prune_blobs(store);
-        self.saved = Some(self.current.clone());
         Ok(changed)
     }
 
+    /// The song is saved as it is now.
+    fn song_saved(&mut self) -> CmdResult<()> {
+        self.saved_step = self.hist.cursor;
+        self.write_manifest()?;
+        if let Some(store) = self.store.clone() {
+            self.prune_blobs(store);
+        }
+        self.saved = Some(self.current.clone());
+        Ok(())
+    }
+
     /// The version an explicit save leaves: a named point the list shows as "保存". The oldest
-    /// beyond [`SAVE_KEEP`] go. A version that cannot be written does not undo the save.
+    /// beyond [`SAVE_KEEP`] go. The song's file stays written when the version cannot be, and
+    /// the song unsaved: another PC's save may take the file's place (PRJ-036), and what was
+    /// saved here is then in the version alone.
     fn keep_save_version(&mut self) -> CmdResult<()> {
         let cur = self.current.clone();
-        self.new_version(SAVE_NAME, VersionKind::Named, &cur)?;
+        if let Err(e) = self.new_version(SAVE_NAME, VersionKind::Named, &cur) {
+            self.no_step_is_saved();
+            return Err(e);
+        }
         if let Some(store) = &self.store {
             let _ = store.prune_named(SAVE_NAME, SAVE_KEEP);
         }
@@ -2464,13 +2502,10 @@ impl Session {
         let done = store.overwrite_project(&self.current, &expected)?;
         self.set_disk_hash(Some(done.after.clone()));
         store.write_view(&self.state.view)?;
-        self.saved_step = self.hist.cursor;
-        self.write_manifest()?;
-        self.prune_blobs(store);
-        self.saved = Some(self.current.clone());
         if changed {
             self.keep_save_version()?;
         }
+        self.song_saved()?;
         Ok(done)
     }
 
