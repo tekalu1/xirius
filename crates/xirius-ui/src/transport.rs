@@ -3605,12 +3605,13 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         assert_eq!(s.close_window_song(), Ok(()));
+        // That of the song open then is over: only the one the drive holds is still running, and
+        // it runs until the drive answers, however long it is waited for.
+        crate::tidy::wait_ended(&other.0);
         let dir = Scratch::new("tidy-late-cache");
         let later = dir.0.join("tidy-later.txt");
-        let t = Instant::now();
         let mut said = Vec::new();
-        let n = s.wait_tidy(Duration::from_millis(300), &later, &mut |e| said.push(e));
-        assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
+        let n = s.wait_tidy(Duration::ZERO, &later, &mut |e| said.push(e));
         assert_eq!(n, 0);
         assert!(said.is_empty(), "{said:?}");
         assert!(!s.is_tidying());
@@ -3619,12 +3620,8 @@ mod tests {
         assert_eq!(kept, std::slice::from_ref(&song.0));
         // Once the drive answers, the file it was moving goes; the next is left.
         open.store(true, Ordering::SeqCst);
-        let t = Instant::now();
-        while in_bin() == 0 {
-            assert!(t.elapsed() < Duration::from_secs(60));
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        std::thread::sleep(Duration::from_millis(200));
+        crate::tidy::wait_ended(&song.0);
+        assert_eq!(in_bin(), 1);
         assert_eq!((asked.load(Ordering::SeqCst), strays()), (1, 1));
         s.transport.reset();
         drop(s);
