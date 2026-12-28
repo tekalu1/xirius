@@ -116,6 +116,14 @@ pub(crate) fn others_here(dir: &Path, place: Place, own: Option<LaneId>) -> bool
     others_open_among(dir, own, &lock_files_of(dir, place))
 }
 
+/// Did a process go down in a lane of `place` that nobody has opened since? Its marker is still
+/// there, and no process holds the lane.
+pub(crate) fn went_down(dir: &Path, place: Place) -> bool {
+    lock_files_of(dir, place)
+        .into_iter()
+        .any(|l| fs::exists(&marker(dir, l)) && !others_open_among(dir, None, &[l]))
+}
+
 /// The lanes with a lock file in `dir`: a process holds a lane through its file, so those are
 /// all [`others_open_among`] has to try. A lane taken first after this has a file this did not
 /// see (and the folder `history/lanes` is changed).

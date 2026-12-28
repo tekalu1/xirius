@@ -539,6 +539,12 @@ impl Drop for Session {
         let _retiring = opening::Retiring::enter();
         // The lock goes only once the history is on the disk.
         self.writer.flush();
+        // A song from another PC that could not be made this one's yet: once more.
+        if let Some(store) = self.store.clone()
+            && store.held().is_some_and(|h| !h.claimed())
+        {
+            let _ = self.settle_history(&store);
+        }
         // Another PC, or another process of this one, may have taken the song since it was last
         // looked for: then this one's history is not where the next opening goes on.
         let held = self.store.as_ref().and_then(Store::held);
@@ -721,12 +727,14 @@ impl Session {
         // Another PC had it last, or this PC's history moves: what is there of this PC's is not
         // where the song goes on, and says nothing of a crash.
         let arriving = decided.from.is_some() || (decided.moved_from.is_some() && !reopened);
+        // Another PC may have saved the song after a process of this one, left with it open or gone
+        // down, last wrote its history: that history is then older than the song.
+        let others = decided.marks.pcs.iter().any(|&id| id != who.pc.id);
         let store = Store::at(dir, id);
         let view = store.read_view()?;
         let manifest = store.read_manifest()?;
         let (saved_p, mut repairs, project_hash) = store.read_project_hashed_report()?;
         let saved = Arc::new(saved_p);
-        let was_locked = !reopened && !arriving && opening::io::exists(&lane::marker(dir, id));
         let mut notices = Vec::new();
         let mut prune_due = false;
         let mut base_unwritten = false;
@@ -805,14 +813,28 @@ impl Session {
                         k: 0,
                     },
                 );
-                let base = (k != 0 && !arriving)
+                let end = (k != 0 && !arriving)
                     .then(|| first.read_index().ok().flatten())
                     .flatten()
-                    .and_then(|idx| first.read_state(idx.cursor).ok())
-                    .map_or_else(|| saved.clone(), Arc::new);
+                    .and_then(|idx| Some((first.read_state(idx.cursor).ok()?, idx)));
+                let base = match end {
+                    Some((end, idx))
+                        if !(others && onward::behind(&first, &idx, &end, &saved)?) =>
+                    {
+                        Arc::new(end)
+                    }
+                    _ => saved.clone(),
+                };
                 (History::new(base.clone()), base)
             }
         };
+        let behind = others
+            && !arriving
+            && !reopened
+            && !base_unwritten
+            && onward::behind(&store, &hist.index(), &current, &saved)?;
+        let was_locked =
+            !reopened && !arriving && !behind && opening::io::exists(&lane::marker(dir, id));
         // The repair count covers project.json and the history state alike:
         // the notice goes out only after `repairs` has both.
         if let Some(n) = Project::rack_notice(&repairs) {
@@ -925,15 +947,22 @@ impl Session {
         }
         // A lane its last run left with nothing unsaved, where another process has saved the
         // song since, goes on from that file (UI-289): what was saved there is not written over.
-        // The lane's own steps stay under it.
-        if k != 0
+        // The lane's own steps stay under it. So does any history older than the song, with where
+        // it ended kept as a draft.
+        if behind {
+            let end = s.current.clone();
+            if !s.same_as_newest_draft(&end) {
+                s.new_version(DRAFT_NAME, VersionKind::Auto, &end)?;
+            }
+        }
+        let clean = k != 0
             && !reopened
             && !arriving
             && !was_locked
             && !base_unwritten
             && s.saved_step == s.hist.cursor
-            && s.is_dirty()
-        {
+            && s.is_dirty();
+        if behind || clean {
             let mut base = (*saved).clone();
             base.next_id = base.next_id.max(s.hist.id_floor);
             let changes = diff(&s.current, &base);
@@ -2370,9 +2399,11 @@ impl Session {
         let changed = self.unsaved() || self.is_dirty();
         self.writer.flush();
         let expected = self.expected_on_disk()?;
-        let done = store.overwrite_project(&self.current, &expected)?;
-        // After the check: a song changed on the disk keeps its history as it was.
+        // After the check: a song changed on the disk keeps its history as it was. Before the song:
+        // one that came from another PC is this one's to write once it is in the history here.
+        store.check_project(&expected)?;
         self.settle_history(&store)?;
+        let done = store.overwrite_project(&self.current, &expected)?;
         self.set_disk_hash(Some(done.after.clone()));
         store.write_view(&self.state.view)?;
         self.saved_step = self.hist.cursor;

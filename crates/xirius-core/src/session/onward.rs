@@ -225,9 +225,10 @@ pub(super) fn find(dir: &Path, from: &Mark, saved: &Project) -> CmdResult<Onward
             });
         }
     }
-    // Each process of that PC has a history of its own. The song goes on from the first that went
-    // on from what is saved, the window's before the others'.
-    let mut onward = Onward::default();
+    // Each process of that PC has a history of its own. The song goes on from the one edited last
+    // of those that went on from what is saved: one PC's clock made all their times.
+    let mut ahead: Vec<Found> = Vec::new();
+    let mut aside = Vec::new();
     let mut told = false;
     for (store, index) in read.histories(dir, from.place())? {
         if !read.may_be_unsaved(&store, &index)? {
@@ -240,21 +241,30 @@ pub(super) fn find(dir: &Path, from: &Mark, saved: &Project) -> CmdResult<Onward
             told = true;
             if alike(&song, saved) {
                 // It ends at what was saved.
-            } else if onward.next.is_none() && passed(&read, &store, &index, n, &song, saved)? {
-                onward.next = Some(Found {
+            } else if passed(&read, &store, &index, n, &song, saved)? {
+                ahead.push(Found {
                     song,
                     source: Source::History,
                     at_ms: made_at(&index, n, from.at_ms),
                     whole: false,
                 });
             } else {
-                onward.aside.push(song);
+                aside.push(song);
             }
             break;
         }
     }
     if told {
-        return Ok(onward);
+        // The first of those edited at one time stays: the lanes are in order.
+        ahead.sort_by_key(|f| std::cmp::Reverse(f.at_ms));
+        let mut ahead = ahead.into_iter();
+        let next = ahead.next();
+        aside.extend(ahead.map(|f| f.song));
+        return Ok(Onward {
+            next,
+            aside,
+            whole: false,
+        });
     }
     // The versions are in the order they were made, so a save after a draft is the later.
     for v in read.versions(&first)?.iter().rev() {
@@ -329,6 +339,26 @@ fn passed(
         }
     }
     Ok(false)
+}
+
+/// Is this PC's history, which ends at `end`, older than `saved`? It is when it does not hold it:
+/// another PC, or another process of this one, saved the song since. One whose saved step has
+/// fallen off it cannot tell.
+pub(super) fn behind(
+    store: &Store,
+    index: &HistoryIndex,
+    end: &Project,
+    saved: &Project,
+) -> CmdResult<bool> {
+    if bare(end) == bare(saved) {
+        return Ok(false);
+    }
+    let read = Reader(Instant::now() + ALL);
+    let last = index.first + index.steps.len() as u64;
+    let tells = read
+        .saved_step(store)?
+        .is_some_and(|n| (index.first..=last).contains(&n));
+    Ok(tells && !passed(&read, store, index, index.cursor, end, saved)?)
 }
 
 /// Where the histories at `place` end, as far as they can be read and were not saved.

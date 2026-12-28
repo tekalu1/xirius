@@ -9,7 +9,7 @@ use super::holder::{
     Files, Held, LOOK_LIMIT, Last, Mark, Marks, Opened, Pc, REWRITE_EVERY, open_on, own_mark,
     song_hash, write_mark,
 };
-use super::lane::{Lane, marker, others_here};
+use super::lane::{Lane, marker, others_here, went_down};
 use super::onward::{self, Arrival, Found, Source, alike};
 use super::renames::{Renames, names_inside, that_moved, undo_in};
 use super::*;
@@ -140,7 +140,8 @@ pub(super) fn decide(dir: &Path, who: &Who) -> CmdResult<Decided> {
 }
 
 /// Lets `lane` of the song in `store` go. The mark says the song is closed once no other process
-/// of this PC has it open, whichever of them wrote the mark. A PC that hands the song over
+/// of this PC has it open, whichever of them wrote the mark. After one that went down it stays
+/// open: what that one had not saved is to be gone on from. A PC that hands the song over
 /// (`handed`) says so at once, which the others see. With `moves`, the last to go also says that
 /// this PC writes in its own place from now on.
 pub(super) fn let_go(store: &Store, lane: Lane, handed: Option<Last>, moves: bool) {
@@ -166,7 +167,7 @@ pub(super) fn let_go(store: &Store, lane: Lane, handed: Option<Last>, moves: boo
         if handed.is_some() && on_disk.opening == mine.opening {
             mark.state = Opened::Handed;
             mark.left = handed;
-        } else if last {
+        } else if last && !went_down(&store.dir, store.place) {
             mark.state = Opened::Closed;
             mark.left = None;
         }
@@ -516,7 +517,8 @@ impl Session {
         let mut store = self.store.clone().ok_or_else(no_store)?;
         let taker = store.held().and_then(|h| h.taken());
         self.writer.flush();
-        self.settle_history(&store)?;
+        // The draft holds the song without the history too.
+        let _ = self.settle_history(&store);
         // Two PCs that opened the song before either saw the other both write at the top of the
         // folder. The one that goes writes its draft where the other does not.
         let pc = self.pc();

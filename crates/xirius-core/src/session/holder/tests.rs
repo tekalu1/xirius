@@ -292,6 +292,8 @@ fn the_mark_waits_for_the_song_to_be_in_the_history_here() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().join("song");
     let mut b = song(&dir);
+    b.set_ai_permission(crate::session::AiPermission::Save)
+        .unwrap();
     let opening = b.opening().unwrap().to_string();
     let left = b.leave(crate::session::Leaving::Asked).unwrap();
     crate::session::keep_received(&dir, pc(2).id, &opening, left.at_ms, &left.song).unwrap();
@@ -314,7 +316,11 @@ fn the_mark_waits_for_the_song_to_be_in_the_history_here() {
     // Then it can: the next save, or the timer, makes the song this PC's.
     let mut a = open(&dir, 2, None).unwrap();
     assert!(named(a.project(), "not saved"));
+    let saved = std::fs::read(dir.join("project.json")).unwrap();
     assert!(a.save().is_err());
+    let e = a.run_value("project.save", json!({}), &RunOptions::ai("mcp"));
+    assert_eq!(e.err().unwrap().code, crate::ErrorCode::Io);
+    assert_eq!(std::fs::read(dir.join("project.json")).unwrap(), saved);
     drop(fault);
     a.save().unwrap();
     assert!(folder.join(MARK).exists() && !folder.join("received.json").exists());
@@ -322,6 +328,33 @@ fn the_mark_waits_for_the_song_to_be_in_the_history_here() {
     let a = open(&dir, 2, None).unwrap();
     assert!(named(a.project(), "not saved") && !a.unsaved());
     drop(a);
+
+    // One closed before it is tried again is this PC's as it closes.
+    let mut b = open(&dir, 1, None).unwrap();
+    add(&mut b, "handed");
+    b.leave(crate::session::Leaving::Asked).unwrap();
+    let at = history.clone();
+    let fault = failing("write", &dir, move |f| f.starts_with(&at));
+    let mut a = open(&dir, 2, None).unwrap();
+    drop(fault);
+    add(&mut a, "after");
+    drop(a);
+    let a = open(&dir, 2, None).unwrap();
+    assert!(named(a.project(), "after") && a.arrival().is_none());
+    drop(a);
+
+    // The draft of one that lets the song go needs no history.
+    let mut b = open(&dir, 1, None).unwrap();
+    add(&mut b, "a draft");
+    let fault = failing("write", &dir, |f| f.starts_with("history"));
+    add(&mut b, "not in the history");
+    assert!(
+        b.leave(crate::session::Leaving::Asked)
+            .unwrap()
+            .draft
+            .is_some()
+    );
+    drop(fault);
 
     // Refused for a moment only: nobody is told.
     let mut b = open(&dir, 1, None).unwrap();

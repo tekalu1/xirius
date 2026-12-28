@@ -930,8 +930,9 @@ fn a_process_left_behind_brings_no_old_state_back() {
 fn the_song_goes_on_from_any_process_of_the_other_pc_and_the_rest_are_drafts() {
     for screen_too in [false, true] {
         each(|c| {
-            let mut screen = c.opened_by_b();
-            let mut mcp = open(&c.b, B, None).unwrap();
+            // Whichever opened it first, the one edited last goes on.
+            let mut mcp = c.opened_by_b();
+            let mut screen = open(&c.b, B, None).unwrap();
             add(&mut mcp, "by the AI");
             if screen_too {
                 add(&mut screen, "by the screen");
@@ -1152,5 +1153,82 @@ fn the_work_copy_of_an_ai_is_kept_as_a_draft_too() {
                 vec!["saved", "not saved"]
             ]
         );
+    });
+}
+
+#[test]
+fn a_song_saved_on_another_pc_is_not_gone_back_from_to_what_a_process_here_had() {
+    each(|c| {
+        let mut left = c.opened_by_b();
+        add(&mut left, "1");
+        c.sync();
+        let opening = left.opening().unwrap().to_string();
+        let mut a = open(&c.a, A, Some(&opening)).unwrap();
+        add(&mut a, "by A");
+        a.save().unwrap();
+        drop(a);
+        c.sync();
+        add(&mut left, "late");
+        let newest = ["saved", "1", "by A"];
+        // One that only looked leaves no history of its own; the next is not to start from the
+        // process that was left with the song.
+        for _ in 0..2 {
+            let s = open(&c.b, B, None).unwrap();
+            assert_eq!(names(&s), newest);
+            assert!(!s.unsaved() && !s.is_dirty());
+        }
+        // Nor is the one after that process went down, or could not say how it left.
+        left.simulate_crash();
+        let s = open(&c.b, B, None).unwrap();
+        assert_eq!(names(&s), newest);
+        assert!(s.recovery().is_none() && !s.unsaved());
+        assert!(drafts(&s).contains(&["saved", "1", "late"].map(String::from).to_vec()));
+        drop(s);
+        let n = open(&c.b, B, None).map(|s| drafts(&s).len()).unwrap();
+        assert_eq!(open(&c.b, B, None).map(|s| drafts(&s).len()).unwrap(), n);
+    });
+}
+
+#[test]
+fn edits_go_on_from_run_to_run_in_a_song_two_pcs_have() {
+    each(|c| {
+        drop(c.opened_by_b());
+        c.sync();
+        drop(open(&c.a, A, None).unwrap());
+        c.sync();
+        let mut want = vec!["saved".to_string()];
+        for n in 0..3 {
+            let mut b = open(&c.b, B, None).unwrap();
+            assert_eq!(names(&b), want);
+            add(&mut b, &n.to_string());
+            want.push(n.to_string());
+            if n == 1 {
+                b.save().unwrap();
+            }
+        }
+        let b = open(&c.b, B, None).unwrap();
+        assert!(names(&b) == want && b.unsaved());
+        b.simulate_crash();
+        assert!(open(&c.b, B, None).unwrap().recovery().is_some());
+    });
+}
+
+#[test]
+fn a_song_whose_window_went_down_stays_open_when_the_ai_s_server_closes_it() {
+    each(|c| {
+        let mut screen = c.opened_by_b();
+        let mcp = open(&c.b, B, None).unwrap();
+        add(&mut screen, "not saved");
+        let opening = screen.opening().unwrap().to_string();
+        screen.simulate_crash();
+        drop(mcp);
+        assert_eq!(mark(&c.b, B).unwrap().state, Opened::Open);
+        c.sync();
+        let a = open(&c.a, A, Some(&opening)).unwrap();
+        assert_eq!(names(&a), ["saved", "not saved"]);
+        drop(a);
+        c.sync();
+        drop(open(&c.b, B, None).unwrap());
+        assert_eq!(mark(&c.b, B).unwrap().state, Opened::Closed);
     });
 }
