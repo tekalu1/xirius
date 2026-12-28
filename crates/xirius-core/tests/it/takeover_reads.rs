@@ -361,6 +361,53 @@ fn a_history_whose_index_is_gone_is_not_written_over() {
     assert!(drafts(&b).contains(&list(&["saved", "X"])));
 }
 
+/// A process that could not read where its lane ended works on beside that, and another process
+/// takes the song up again after another PC had it: the lane goes, what it could not read stays.
+#[test]
+fn what_a_process_left_behind_could_not_read_is_kept_as_its_lane_goes() {
+    // It can be read as the process lets the song go, or only later.
+    for then in [true, false] {
+        let (_tmp, a_dir, b_dir) = two_folders();
+        let first = made(&b_dir, B);
+        let mut second = open(&b_dir, B, None).unwrap();
+        add(&mut second, "X");
+        let end = second.cursor();
+        second.store().unwrap();
+        drop(second);
+        let state = format!("history/lanes/1/{end}.json");
+        let unread = |dir: &Path| {
+            let state = state.clone();
+            failing("read", dir, move |f| f.ends_with(&state))
+        };
+        let fails = unread(&b_dir);
+        let mut second = open(&b_dir, B, None).unwrap();
+        drop(fails);
+        assert_eq!(names(&second), ["saved"]);
+        let opening = first.opening().unwrap().to_string();
+        bring(&b_dir, &a_dir, |f| !f.starts_with("history/lanes"));
+        let mut a = open(&a_dir, A, Some(&opening)).unwrap();
+        add(&mut a, "Y");
+        a.save().unwrap();
+        drop(a);
+        bring(&a_dir, &b_dir, |f| {
+            f.starts_with("pc-") || f == "project.json"
+        });
+        drop(first);
+        let again = open(&b_dir, B, None).unwrap();
+        let fails = (!then).then(|| unread(&b_dir));
+        go(&mut second);
+        drop(fails);
+        drop((second, again));
+        for _ in 0..2 {
+            let b = open(&b_dir, B, None).unwrap();
+            assert_eq!(names(&b), ["saved", "Y"]);
+            assert_eq!(with(&b, "X"), 1, "it can be read then: {then}");
+            assert!(!b_dir.join("history/lanes/1/index.json").exists());
+            assert!(!b_dir.join(&state).exists());
+        }
+    }
+}
+
 /// A second process of the PC, gone down with an edit in its lane.
 fn beside(dir: &Path) -> PathBuf {
     let first = made(dir, B);

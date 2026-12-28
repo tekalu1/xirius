@@ -435,6 +435,16 @@ impl Session {
         }
     }
 
+    /// Where the histories ended that could not be read before (`unread`), as far as they can be
+    /// now. One that is broken is never read: it is not waited for.
+    pub(super) fn readable(store: &Store, unread: &[u64]) -> Vec<(u64, Option<Arc<Project>>)> {
+        unread
+            .iter()
+            .filter_map(|&n| Some((n, onward::unless_broken(store.read_state(n)).ok()?)))
+            .map(|(n, end)| (n, end.map(Arc::new)))
+            .collect()
+    }
+
     /// Keeps the ends of this PC's histories that could not be read before as drafts, but for the
     /// broken ones. The states of those histories may go once none is left; true when one less is.
     fn keep_regained(&mut self, store: &Store, regained: Vec<(u64, Option<Arc<Project>>)>) -> bool {
@@ -613,6 +623,16 @@ impl Session {
         if shared {
             store.place = Place::Pc(pc.id);
         }
+        // Another process of this PC took the song up again after another PC had it: what is in
+        // this lane is older than the song, and the next to open it is not to go on from there.
+        let mine = store.held().map(|h| h.mine().opening.clone());
+        let replaced = taker
+            .as_ref()
+            .is_some_and(|m| m.pc == pc.id && Some(&m.opening) != mine.as_ref());
+        if replaced {
+            let regained = Session::readable(&store, &self.hist.unread);
+            self.keep_regained(&store, regained);
+        }
         let mut song = self.current.clone();
         // The AI's work copy lives only here. Its draft goes in first, so that the song's is the
         // newest.
@@ -658,12 +678,9 @@ impl Session {
         };
         self.writer.flush();
         if let (Some(old), Some(lane)) = (self.store.take(), self.lane.take()) {
-            // Another process of this PC took the song up again after another PC had it: what is
-            // in this lane is older than the song, and the next to open it is not to go on from
-            // there.
-            let mine = old.held().map(|h| h.mine().opening.clone());
-            if taker.is_some_and(|m| m.pc == pc.id && Some(m.opening) != mine) {
-                old.remove_history(self.hist.first, self.hist.last());
+            // One with an end still not read stays, for the next to open the song to keep.
+            if replaced && self.hist.unread.is_empty() {
+                old.remove_history();
             }
             let_go(&old, lane, handed, shared);
         }

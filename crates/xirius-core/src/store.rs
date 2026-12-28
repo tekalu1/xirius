@@ -1226,11 +1226,11 @@ impl Store {
         atomic_write(&self.p(&self.index_rel()), &bytes)
     }
 
-    /// Lets the history go whose states are `first..=last`: the next session in this lane starts
-    /// one from the song.
-    pub(crate) fn remove_history(&self, first: u64, last: u64) {
+    /// Lets the history of this lane go: the next session in it starts one from the song. No state
+    /// stays: one without an index is where a history ended that is not kept yet.
+    pub(crate) fn remove_history(&self) {
         if fs::remove_file(self.p(&self.index_rel())).is_ok() {
-            for abs in first..=last {
+            for abs in self.states().unwrap_or_default() {
                 self.remove_state(abs);
             }
         }

@@ -902,14 +902,7 @@ impl Session {
         if let Some(n) = Project::rack_notice(&repairs) {
             notices.push(n);
         }
-        // Where the histories ended that could not be read before, as far as they can be now. One
-        // that is broken is never read: it is not waited for.
-        let regained: Vec<_> = hist
-            .unread
-            .iter()
-            .filter_map(|&n| Some((n, onward::unless_broken(store.read_state(n)).ok()?)))
-            .map(|(n, end)| (n, end.map(Arc::new)))
-            .collect();
+        let regained = Session::readable(&store, &hist.unread);
 
         let mut next_version = manifest.next_version.max(1);
         let versions = store.own_versions()?;

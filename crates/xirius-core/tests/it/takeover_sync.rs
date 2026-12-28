@@ -34,8 +34,9 @@ const FOUND_TWO: [u64; 1] = [3084];
 const FOUND_HARD: [u64; 10] = [3036, 3070, 3348, 3428, 3486, 3487, 3569, 3593, 3695, 3719];
 /// The same with two processes on a PC: a save whose version was not written was counted as done,
 /// and a process that could not read its PC's mark once wrote where the other one does not. In 3314
-/// the second process opens a song handed over that does not hold what is saved ([`World::over`]).
-const FOUND_HARD_TWO: [u64; 5] = [3024, 3027, 3029, 3042, 3314];
+/// the second process opens a song handed over that does not hold what is saved ([`World::over`]). In
+/// 3969 one that could not read where its lane ended left without it, in no version.
+const FOUND_HARD_TWO: [u64; 6] = [3024, 3027, 3029, 3042, 3314, 3969];
 /// The seeds of an ordinary run.
 const SEEDS: u64 = 8;
 const STEPS: usize = 90;
