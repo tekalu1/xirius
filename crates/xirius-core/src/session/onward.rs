@@ -346,8 +346,8 @@ fn passed(
 /// another process of this one, saved the song since: it does not hold what is saved.
 ///
 /// It is not when it was edited after this PC saved that (times of one clock), nor when it began
-/// where the first lane's was, which is not older itself. One whose saved step has fallen off it
-/// cannot tell.
+/// at a state of the first lane's that came after what is saved. One whose saved step has fallen
+/// off it cannot tell.
 pub(super) fn behind(
     store: &Store,
     index: &HistoryIndex,
@@ -365,7 +365,7 @@ pub(super) fn behind(
     else {
         return Ok(false);
     };
-    if holds(&read, store, index, step, saved)? {
+    if position(&read, store, index, step, saved)?.is_some() {
         return Ok(false);
     }
     let versions = read.versions(store)?;
@@ -383,38 +383,32 @@ pub(super) fn behind(
         let first = Store::at(&store.dir, LaneId { place, k: 0 });
         if let Some(began) = read.state(store, step)?
             && let Some(index) = read.index(&first)?
-            && let Some(end) = read.state(&first, index.cursor)?
-            && holds(&read, &first, &index, index.cursor, &began)?
+            && let Some(began) = position(&read, &first, &index, index.cursor, &began)?
+            && let Some(saved) = position(&read, &first, &index, index.cursor, saved)?
         {
-            return behind(&first, &index, &end, saved);
+            return Ok(began < saved);
         }
     }
     Ok(true)
 }
 
-/// Is `p` a state of the history, `likely` or one of the last?
-fn holds(
+/// Which state of the history `p` is: one of the last, or `likely`.
+fn position(
     read: &Reader,
     store: &Store,
     index: &HistoryIndex,
     likely: u64,
     p: &Project,
-) -> CmdResult<bool> {
-    // What an analysis of the sound adds to a state later is no edit.
-    let heard = |p: &Project| {
-        let mut p = plain(p);
-        p.ara = Default::default();
-        p
-    };
-    let p = heard(p);
+) -> CmdResult<Option<u64>> {
+    let p = plain(p);
     let last = index.first + index.steps.len() as u64;
     let states = (index.first..=last).rev().take(COMPARED);
-    for n in std::iter::once(likely).chain(states) {
-        if read.state(store, n)?.is_some_and(|q| heard(&q) == p) {
-            return Ok(true);
+    for n in states.chain([likely]) {
+        if read.state(store, n)?.is_some_and(|q| plain(&q) == p) {
+            return Ok(Some(n));
         }
     }
-    Ok(false)
+    Ok(None)
 }
 
 /// Where the histories at `place` end, as far as they can be read and were not saved.

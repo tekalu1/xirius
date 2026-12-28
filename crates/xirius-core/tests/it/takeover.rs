@@ -1341,3 +1341,50 @@ fn a_process_that_went_down_with_nothing_unsaved_does_not_keep_the_song_open() {
         assert_eq!(names(&open(&c.a, A, None).unwrap()), ["saved", "1"]);
     });
 }
+
+#[test]
+fn a_lane_that_began_before_the_song_was_saved_is_older_than_it() {
+    each(|c| {
+        let mut window = known_to_both(c);
+        add(&mut window, "1");
+        let mut cli = open(&c.b, B, None).unwrap();
+        add(&mut cli, "by the CLI");
+        drop(cli);
+        add(&mut window, "2");
+        window.save().unwrap();
+        for told in [true, false] {
+            let cli = open(&c.b, B, None).unwrap();
+            assert_eq!(names(&cli), ["saved", "1", "2"]);
+            assert_eq!(!cli.notices.is_empty(), told, "{:?}", cli.notices);
+            let want = ["saved", "1", "by the CLI"].map(String::from).to_vec();
+            assert!(drafts(&cli).contains(&want));
+        }
+    });
+}
+
+#[test]
+fn a_person_is_told_of_edits_that_were_a_draft_already() {
+    each(|c| {
+        let mut window = known_to_both(c);
+        window.auto_interval_ms = 0;
+        add(&mut window, "1");
+        window.autosave_if_due(u64::MAX).unwrap().unwrap();
+        std::thread::sleep(Duration::from_millis(5));
+        let mut mcp = open(&c.b, B, None).unwrap();
+        add(&mut mcp, "by the AI");
+        mcp.save().unwrap();
+        drop(mcp);
+        window.simulate_crash();
+        let s = open(&c.b, B, None).unwrap();
+        assert_eq!(names(&s), ["saved", "1", "by the AI"]);
+        let draft = s.store().unwrap().own_versions().unwrap();
+        let draft = draft.iter().find(|v| v.kind == VersionKind::Auto).unwrap();
+        let told = format!("未保存の編集は、バージョン {} に", draft.id);
+        assert!(
+            s.notices.iter().any(|n| n.contains(&told)),
+            "{:?}",
+            s.notices
+        );
+        assert_eq!(drafts(&s), [["saved", "1"]]);
+    });
+}

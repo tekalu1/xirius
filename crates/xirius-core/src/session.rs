@@ -951,13 +951,19 @@ impl Session {
         // it ended kept as a draft.
         if behind && s.unsaved() {
             let end = s.current.clone();
-            if !s.same_as_newest_draft(&end) {
-                let info = s.new_version(DRAFT_NAME, VersionKind::Auto, &end)?;
-                s.notices.push(format!(
-                    "ほかで保存された曲から始めました。この PC に残っていた未保存の編集は、バージョン {} に残しました",
-                    info.id
-                ));
-            }
+            let id = if s.same_as_newest_draft(&end) {
+                let all = s.store().map(Store::own_versions).transpose()?;
+                let drafts = all.into_iter().flatten();
+                drafts
+                    .filter(|v| v.kind == VersionKind::Auto)
+                    .max_by_key(VersionInfo::own_number)
+                    .map_or_else(String::new, |v| v.id)
+            } else {
+                s.new_version(DRAFT_NAME, VersionKind::Auto, &end)?.id
+            };
+            s.notices.push(format!(
+                "ほかで保存された曲から始めました。この PC に残っていた未保存の編集は、バージョン {id} に残しました"
+            ));
         }
         let clean = k != 0
             && !reopened
