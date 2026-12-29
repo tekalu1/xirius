@@ -615,7 +615,7 @@ impl World {
 
     fn open(&mut self, i: usize) {
         let dir = self.desks[i].dir.clone();
-        let before = Marks::read(&dir).unwrap();
+        let before = marks(&dir);
         let faults = self.faults.clone();
         let open = |agreed: Option<&str>| {
             let _held = Faults::while_on(&faults);
@@ -629,7 +629,7 @@ impl World {
                     self.note(format!("{i} is told: {}", e.message));
                     return;
                 }
-                let marks = Marks::read(&dir).unwrap();
+                let marks = marks(&dir);
                 let Some(from) = marks.elsewhere(pc(i as u32).id).cloned() else {
                     // This PC's own mark could not be read when it was refused.
                     return self.told(i, &e);
@@ -921,28 +921,33 @@ impl World {
     }
 }
 
-/// The mark that holds the song in `dir`. Each is read here and now, not by [`Marks::read`]: on a
-/// busy PC that may give up on one that is whole.
-fn holder(dir: &Path) -> Mark {
+/// The marks in `dir`, each read here and now and not by [`Marks::read`]: on a busy PC that may give
+/// up on one that is whole. Half of one is none, as there.
+fn marks(dir: &Path) -> Marks {
     let until = Instant::now() + Duration::from_secs(60);
-    let read = (0..3).filter_map(|i| {
-        let path = dir.join(pc(i).id.folder()).join("open.json");
-        loop {
+    let mut marks = Marks::default();
+    for id in (0..3).map(|i| pc(i).id) {
+        let path = dir.join(id.folder()).join("open.json");
+        let bytes = loop {
             match std::fs::read(&path) {
-                Ok(bytes) => {
-                    let mark = serde_json::from_slice::<Mark>(&bytes);
-                    return Some(mark.unwrap_or_else(|e| panic!("{}: {e}", path.display())));
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+                Ok(bytes) => break Some(bytes),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => break None,
                 Err(e) => assert!(Instant::now() < until, "{}: {e}", path.display()),
             }
             std::thread::sleep(Duration::from_millis(20));
+        };
+        if let Some(bytes) = bytes {
+            marks.pcs.push(id);
+            marks.read.extend(serde_json::from_slice::<Mark>(&bytes));
         }
-    });
-    let marks = Marks {
-        pcs: Vec::new(),
-        read: read.collect(),
-    };
+    }
+    marks
+}
+
+/// The mark that holds the song in `dir`, where all of every mark has come.
+fn holder(dir: &Path) -> Mark {
+    let marks = marks(dir);
+    assert_eq!(marks.read.len(), marks.pcs.len(), "a mark is broken");
     marks.holder().expect("a PC that opened the song").clone()
 }
 

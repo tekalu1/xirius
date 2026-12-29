@@ -411,3 +411,46 @@ fn the_watch_ends_with_the_session_that_had_it() {
     drop(held);
     until(|| thread.strong_count() == 0);
 }
+
+/// The own mark was not read in time, so the watch is about to write it again as the song is let
+/// go of: what is written then says that it was, and stays.
+#[test]
+fn a_mark_written_again_late_does_not_say_a_song_let_go_of_is_open() {
+    for asked in [true, false] {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("song");
+        let go = Arc::new(AtomicBool::new(false));
+        let late = Arc::new(AtomicBool::new(false));
+        let (freed, came, at) = (go.clone(), late.clone(), dir.clone());
+        let _hook = observe(Arc::new(move |kind, path| {
+            let stuck = match std::thread::current().name() {
+                // The look does not get to read the mark.
+                Some("xirius-song-read") => kind == "read" && path.ends_with(MARK),
+                Some("xirius-holder") => matches!(kind, "write" | "lock"),
+                _ => false,
+            };
+            if stuck && path.starts_with(&at) {
+                if kind != "read" {
+                    came.store(true, Ordering::SeqCst);
+                }
+                while !freed.load(Ordering::SeqCst) {
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+            }
+            Ok(())
+        }));
+        let mut s = song(&dir);
+        let thread = Arc::downgrade(&s.store().unwrap().held().unwrap().0);
+        until(|| late.load(Ordering::SeqCst));
+        if asked {
+            s.leave(crate::session::Leaving::Asked).unwrap();
+        }
+        drop(s);
+        let state = || own_mark(&dir, pc(1).id).unwrap().unwrap().state;
+        let left = state();
+        assert_ne!(left, Opened::Open);
+        go.store(true, Ordering::SeqCst);
+        until(|| thread.strong_count() == 0);
+        assert_eq!(state(), left);
+    }
+}

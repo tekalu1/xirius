@@ -24,7 +24,7 @@ use serde::{Deserialize, Serialize};
 
 use super::opening::io as fs;
 use crate::error::{CmdError, CmdResult};
-use crate::store::{Place, Stamp, Store, VersionInfo, now_ms, sha256_hex};
+use crate::store::{LaneId, Place, Stamp, Store, VersionInfo, now_ms, sha256_hex};
 
 /// The mark's file, in the PC's folder.
 pub const MARK: &str = "open.json";
@@ -336,8 +336,12 @@ fn mark_path(dir: &Path, pc: PcId) -> PathBuf {
 
 /// The mark of `pc`. None when there is none, or it cannot be read (yet).
 fn read_mark(dir: &Path, pc: PcId) -> Option<Mark> {
-    let bytes = fs::read(mark_path(dir, pc)).ok()?;
-    serde_json::from_slice::<Mark>(&bytes)
+    mark_in(&fs::read(mark_path(dir, pc)).ok()?, pc)
+}
+
+/// The mark of `pc` that `bytes` hold. None when they are half of one.
+fn mark_in(bytes: &[u8], pc: PcId) -> Option<Mark> {
+    serde_json::from_slice::<Mark>(bytes)
         .ok()
         .filter(|m| m.pc == pc)
 }
@@ -726,9 +730,25 @@ impl Inner {
         self.watch.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Writes this opening's mark again when it is not there: the first try may have failed.
-    fn write_again(&self, seen: Option<&Mark>) {
-        if self.claimed.load(Ordering::Acquire) && seen.is_none_or(|m| self.mine.beats(m)) {
+    /// Writes this opening's mark again when it is not there: the first try may have failed. A look
+    /// may only have read it too late, and the song may be let go of by now, so it is read again
+    /// under the lock the song is let go of with.
+    fn write_again(&self) {
+        if !self.claimed.load(Ordering::Acquire) {
+            return;
+        }
+        let place = self.mine.place();
+        // Where nothing can be locked it is written all the same: letting go then writes none.
+        let _locked = Store::at(&self.dir, LaneId { place, k: 0 }).lock_versions();
+        if self.lock().stopped {
+            return;
+        }
+        let pc = self.mine.pc;
+        let missing = match fs::read(mark_path(&self.dir, pc)) {
+            Ok(bytes) => mark_in(&bytes, pc).is_none_or(|m| self.mine.beats(&m)),
+            Err(e) => fs::none_there(e.kind()),
+        };
+        if missing {
             let _ = write_mark(&self.dir, &self.mine);
         }
     }
@@ -762,7 +782,7 @@ fn watch(h: &Inner) {
             && rewritten.is_none_or(|t| t.elapsed() >= REWRITE_EVERY)
         {
             rewritten = Some(Instant::now());
-            h.write_again(own);
+            h.write_again();
         }
         let taken = seen
             .values()
