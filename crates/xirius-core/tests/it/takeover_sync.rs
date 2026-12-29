@@ -239,14 +239,20 @@ struct World {
     /// `project.json` as it was when each opening of the song was closed.
     closed: BTreeMap<String, Vec<u8>>,
     /// What was saved where a song handed over was opened that does not hold it: a PC saved the
-    /// song before it saw that another had taken it, and neither the one that handed it over nor
-    /// the one that got it can tell that from a save that is only older. It stays a step, and a
-    /// version of the PC that saved it.
+    /// song before it saw that another had taken it. It stays a step, and a version of the PC that
+    /// saved it. It is one of two:
     ///
-    /// Of a song that came over the network it is only what was saved here already when it came
-    /// ([`World::here`]). One found in the folder (`handed` in the mark, the song in a history or
-    /// a draft) does not say what it went on from: any save may be under it.
+    /// - Of a song that came over the network, what was saved here already when it came
+    ///   ([`World::here`]). The one that got it cannot tell that from a save that is only older.
+    /// - Of one found in the folder, what the PC that handed it over had as `project.json` before
+    ///   it did ([`World::knew`]), and left for the save of another that does not hold it.
+    ///
+    /// A save made since, or one that PC never had, is under neither.
     over: BTreeSet<BTreeSet<String>>,
+    /// What each PC had as `project.json` at any time.
+    had: Vec<BTreeSet<BTreeSet<String>>>,
+    /// [`World::had`] of the PC that handed the song over, as it did, by the opening it is of.
+    knew: BTreeMap<String, BTreeSet<BTreeSet<String>>>,
     /// `project.json` where a song came over the network, by the opening it is of.
     here: BTreeMap<(usize, String), Vec<u8>>,
     log: Vec<String>,
@@ -311,6 +317,11 @@ impl World {
             let here = &self.here[&(i, a.from.opening.clone())];
             let now = std::fs::read(dir.join("project.json")).unwrap();
             assert!(now == *here, "a song handed over is over a save made since");
+        } else {
+            assert!(
+                self.knew[&a.from.opening].contains(&saved),
+                "a song found in the folder is over a save its PC did not have: {saved:?}"
+            );
         }
         self.over.insert(saved);
     }
@@ -360,12 +371,17 @@ impl World {
             saved: BTreeSet::new(),
             closed: BTreeMap::new(),
             over: BTreeSet::new(),
+            had: vec![BTreeSet::new(); n],
+            knew: BTreeMap::new(),
             here: BTreeMap::new(),
             log: Vec::new(),
         };
         w.desks[0].song = Some(first);
         w.note_save(0);
         w.settle();
+        for i in 0..n {
+            w.note_had(i);
+        }
         w
     }
 
@@ -378,12 +394,20 @@ impl World {
             .insert(std::fs::read(self.desks[i].dir.join("project.json")).unwrap());
     }
 
+    /// Notes what `i` has as `project.json` now ([`World::had`]).
+    fn note_had(&mut self, i: usize) {
+        if let Ok(p) = Store::new(&self.desks[i].dir).read_project() {
+            self.had[i].insert(names(&p));
+        }
+    }
+
     /// [`World::note_save`] when a save wrote the song: one refused may have, when the mark of
     /// the PC that took it was seen only after.
     fn note_written(&mut self, i: usize, before: &[u8]) {
         if std::fs::read(self.desks[i].dir.join("project.json")).unwrap() != before {
             self.note_save(i);
         }
+        self.note_had(i);
     }
 
     /// Brings everything everywhere.
@@ -630,6 +654,9 @@ impl World {
                         Err(e) => return self.told(other, &e),
                     };
                     drop(held);
+                    self.note_had(other);
+                    self.knew
+                        .insert(from.opening.clone(), self.had[other].clone());
                     // As its own process may have saved it since.
                     self.goes_on_from_saved(&self.desks[other].dir, &left.song);
                     keep_received(&dir, pc(i as u32).id, &from.opening, &left).unwrap();
@@ -673,6 +700,10 @@ impl World {
             return self.told(i, &e);
         }
         let from = song.arrival().map(|a| (a.from.name.clone(), a.source));
+        if let Some(a) = song.arrival().filter(|a| a.from.state == Opened::Handed) {
+            let how = if a.whole { "whole" } else { "told" };
+            self.note(format!("handed-over {:?} {how}", a.source));
+        }
         self.note(format!(
             "{i} opens, turn {:?}, from {from:?}, recovery {}",
             song.opening().and_then(|o| Marks::read(&dir)
@@ -710,6 +741,7 @@ impl World {
                 let file = &waiting[self.random.below(waiting.len())];
                 let cut = self.random.one_in(6);
                 self.service.carry(i, &self.desks[i].dir, file, cut);
+                self.note_had(i);
                 let line = format!(
                     "service {i} {}{}",
                     file.display(),
@@ -889,19 +921,29 @@ impl World {
     }
 }
 
-/// The mark that holds the song in `dir`, once every mark there is read: on a busy PC one may take
-/// longer than a read of them waits.
+/// The mark that holds the song in `dir`. Each is read here and now, not by [`Marks::read`]: on a
+/// busy PC that may give up on one that is whole.
 fn holder(dir: &Path) -> Mark {
     let until = Instant::now() + Duration::from_secs(60);
-    loop {
-        let there = files(dir).into_keys().filter(|f| f.ends_with("open.json"));
-        let marks = Marks::read(dir).unwrap();
-        if marks.read.len() == there.count() {
-            return marks.holder().expect("a PC that opened the song").clone();
+    let read = (0..3).filter_map(|i| {
+        let path = dir.join(pc(i).id.folder()).join("open.json");
+        loop {
+            match std::fs::read(&path) {
+                Ok(bytes) => {
+                    let mark = serde_json::from_slice::<Mark>(&bytes);
+                    return Some(mark.unwrap_or_else(|e| panic!("{}: {e}", path.display())));
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+                Err(e) => assert!(Instant::now() < until, "{}: {e}", path.display()),
+            }
+            std::thread::sleep(Duration::from_millis(20));
         }
-        eprintln!("{} marks read, of {:?}", marks.read.len(), marks.pcs);
-        assert!(Instant::now() < until, "the marks are not read");
-    }
+    });
+    let marks = Marks {
+        pcs: Vec::new(),
+        read: read.collect(),
+    };
+    marks.holder().expect("a PC that opened the song").clone()
 }
 
 /// Saves the song unless another process has since: a person is asked then, and an AI refused.

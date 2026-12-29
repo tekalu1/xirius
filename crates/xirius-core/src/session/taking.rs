@@ -166,6 +166,7 @@ fn saved(store: &Store) -> Option<Last> {
         sha256: store.project_hash().ok()??,
         at_ms: store.read_manifest().ok()?.saved_at_ms,
         aside: None,
+        base: None,
     })
 }
 
@@ -208,7 +209,10 @@ pub(super) fn let_go(store: &Store, lane: Lane, handed: Option<Last>, moves: boo
         mark.files = Files::Own;
     }
     if mark != on_disk {
-        mark.at_ms = now_ms();
+        // Of a song handed over it stays the time it was, which its saves are held against.
+        if mark.state != on_disk.state {
+            mark.at_ms = now_ms();
+        }
         let _ = write_mark(&store.dir, &mark);
     }
 }
@@ -673,6 +677,7 @@ impl Session {
                     sha256: song_hash(&song),
                     at_ms,
                     aside: aside.clone(),
+                    base: base.clone(),
                 }),
                 CmdError::conflict("この曲はほかの PC に引き継ぐため、閉じました"),
             ),

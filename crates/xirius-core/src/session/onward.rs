@@ -285,7 +285,17 @@ pub(super) fn find(
                 ..Onward::default()
             });
         }
-        if let Some((song, source)) = exactly(&read, &first, &last.sha256)? {
+        if let Some((song, source, history)) = exactly(&read, &first, &last.sha256)? {
+            // As with one received ([`Received::onward`]), but here what was saved before it was
+            // handed over can be told from what was saved since.
+            if last.base.as_deref() != Some(saved_hash)
+                && !saved_before(&read, &first, from, history.as_ref(), saved)?
+            {
+                return Ok(Onward {
+                    aside: vec![song],
+                    ..Onward::default()
+                });
+            }
             return Ok(Onward {
                 next: Some(Found {
                     song,
@@ -357,22 +367,57 @@ pub(super) fn find(
     })
 }
 
+/// A song handed over, where it was found, and the history that ends at it.
+type Handed = (Project, Source, Option<(Store, HistoryIndex)>);
+
+/// Was `saved` saved before the PC of `from` handed the song over? It was when the history that
+/// ends at that song (`history`) holds it before, or when that PC saved it before it wrote the
+/// mark (times of one clock): a save it made since is in the same list. Not told is no.
+fn saved_before(
+    read: &Reader,
+    first: &Store,
+    from: &Mark,
+    history: Option<&(Store, HistoryIndex)>,
+    saved: &Project,
+) -> CmdResult<bool> {
+    if let Some((store, index)) = history {
+        let before = (index.first..index.cursor).rev().take(COMPARED);
+        for n in before.chain((index.first < index.cursor).then_some(index.first)) {
+            if read
+                .state_of(store, index, n)?
+                .is_some_and(|p| alike(&p, saved))
+            {
+                return Ok(true);
+            }
+        }
+    }
+    let versions = read.versions(first)?;
+    let before = saves(&versions).filter(|v| v.created_ms <= from.at_ms);
+    for v in before.take(SAVES) {
+        if read.version(first, v)?.is_some_and(|p| alike(&p, saved)) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// The state whose hash is `sha256`, where the PC that left it may have it: at the end of a
-/// history (another of its processes may have had the first lane) or in a draft.
-fn exactly(read: &Reader, first: &Store, sha256: &str) -> CmdResult<Option<(Project, Source)>> {
+/// history (another of its processes may have had the first lane), which is given too, or in a
+/// draft.
+fn exactly(read: &Reader, first: &Store, sha256: &str) -> CmdResult<Option<Handed>> {
     let is = |p: &Project| song_hash(p) == sha256;
     for (lane, index) in read.histories(&first.dir, first.place)? {
         if let Some(p) = read.state(&lane, index.cursor)?
             && is(&p)
         {
-            return Ok(Some((p, Source::History)));
+            return Ok(Some((p, Source::History, Some((lane, index)))));
         }
     }
     for v in read.versions(first)?.iter().rev().take(3) {
         if let Some(p) = read.version(first, v)?
             && is(&p)
         {
-            return Ok(Some((p, Source::Draft)));
+            return Ok(Some((p, Source::Draft, None)));
         }
     }
     Ok(None)

@@ -922,6 +922,115 @@ fn a_song_handed_over_does_not_go_over_a_save_made_since() {
     assert_eq!(names_of(&saved), ["saved", "Y"]);
 }
 
+/// The same with nothing received over the network: the song handed over is found in the folder,
+/// in the history or only in a draft. What `B` did since comes as its save alone, or as all but its
+/// new mark: its list of versions then names the new save too.
+#[test]
+fn a_song_found_in_the_folder_does_not_go_over_a_save_made_since() {
+    for (history, all) in [(true, false), (false, false), (true, true)] {
+        let (_tmp, a_dir, b_dir) = two_folders();
+        let mut b = made(&b_dir, B);
+        bring(&b_dir, &a_dir, |_| true);
+        add(&mut b, "X");
+        b.leave(Leaving::Asked).unwrap();
+        drop(b);
+        bring(&b_dir, &a_dir, |f| history || !f.starts_with("history/"));
+
+        let mut b = open(&b_dir, B, None).unwrap();
+        b.start_from_saved().unwrap();
+        add(&mut b, "Y");
+        b.save().unwrap();
+        drop(b);
+        bring(&b_dir, &a_dir, |f| {
+            f == "project.json" || all && !f.starts_with("pc-")
+        });
+
+        let mut a = open(&a_dir, A, None).unwrap();
+        let case = format!("history {history}, all {all}");
+        assert_eq!(names(&a), ["saved", "Y"], "{case}");
+        let arrival = a.arrival().unwrap();
+        assert_eq!(arrival.from.state, Opened::Handed, "{case}");
+        assert_eq!((arrival.source, arrival.whole), (Source::Saved, false));
+        assert!(drafts(&a).contains(&list(&["saved", "X"])), "{case}");
+        a.save().unwrap();
+        let saved = Store::new(&a_dir).read_project().unwrap();
+        assert_eq!(names_of(&saved), ["saved", "Y"], "{case}");
+    }
+}
+
+/// The files of a song handed over come in any order, and `project.json` as a rule last: the song
+/// goes on from what was handed over, and nothing says that it may not be the newest.
+#[test]
+fn a_song_found_in_the_folder_goes_on_from_a_save_that_comes_late_or_not_yet() {
+    let (tmp, a_dir, b_dir) = two_folders();
+    let mut b = made(&b_dir, B);
+    add(&mut b, "0");
+    b.save().unwrap();
+    bring(&b_dir, &a_dir, |_| true);
+    add(&mut b, "1");
+    b.save().unwrap();
+    add(&mut b, "2");
+    b.leave(Leaving::Asked).unwrap();
+    drop(b);
+    let kind = |f: &str| match f {
+        f if f.starts_with("pc-") => 0,
+        f if f.starts_with("history/") => 1,
+        f if f.starts_with("versions/") => 2,
+        _ => 3,
+    };
+    let mut opened = 0;
+    // Which of the four have come: every order goes through some of these.
+    for come in 0..16_u32 {
+        let has = |k: u32| come & (1 << k) != 0;
+        // Without the mark `B` still has the song.
+        if !has(0) {
+            continue;
+        }
+        let dir = tmp.path().join(format!("a{come}"));
+        bring(&a_dir, &dir, |_| true);
+        bring(&b_dir, &dir, |f| has(kind(f)));
+        let a = open(&dir, A, None).unwrap();
+        let arrival = a.arrival().unwrap();
+        if has(1) || has(2) {
+            assert_eq!(names(&a), ["saved", "0", "1", "2"], "{come:04b}");
+            assert!(arrival.whole, "{come:04b}");
+            opened += 1;
+        } else {
+            assert!(!arrival.whole, "{come:04b}: the song has not come");
+        }
+    }
+    assert_eq!(opened, 6);
+}
+
+/// The save here is this PC's own, and `B` went on from it and saved. Its history says so; with
+/// its versions alone nothing does, and what is saved here is gone on from.
+#[test]
+fn a_song_found_in_the_folder_goes_on_from_a_save_of_the_pc_that_opens_it() {
+    for history in [true, false] {
+        let (_tmp, a_dir, b_dir) = two_folders();
+        drop(made(&a_dir, A));
+        bring(&a_dir, &b_dir, |_| true);
+        let mut b = open(&b_dir, B, None).unwrap();
+        add(&mut b, "1");
+        b.save().unwrap();
+        add(&mut b, "2");
+        b.leave(Leaving::Asked).unwrap();
+        drop(b);
+        let own = pc(B).id.folder();
+        bring(&b_dir, &a_dir, |f| {
+            f.starts_with(&own) && (history || !f.starts_with(&format!("{own}/history/")))
+        });
+        let a = open(&a_dir, A, None).unwrap();
+        let whole = a.arrival().unwrap().whole;
+        if history {
+            assert_eq!((names(&a), whole), (list(&["saved", "1", "2"]), true));
+        } else {
+            assert_eq!((names(&a), whole), (list(&["saved"]), false));
+            assert!(drafts(&a).contains(&list(&["saved", "1", "2"])));
+        }
+    }
+}
+
 /// The network is faster than the service: the song handed over goes on from a save that has
 /// come only after it, or has not come yet, and is all there is.
 #[test]

@@ -252,6 +252,10 @@ pub struct Last {
     /// from it (another process had saved the song since), as the other PCs list it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub aside: Option<String>,
+    /// The SHA-256 of the file `project.json` the song handed over goes on from
+    /// ([`super::Left::base`]): a save made since is another. None of one closed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base: Option<String>,
 }
 
 /// `pc-<id>/open.json`.
@@ -276,7 +280,8 @@ pub struct Mark {
     /// aside as this one began. None goes on from any when this is missing.
     #[serde(default)]
     pub first_version: Option<u64>,
-    /// To be shown only: no two are compared.
+    /// When the song was opened or let go. No two marks are compared by it: only what the same PC
+    /// saved, which its own clock timed, is before or after the song it handed over.
     #[serde(default)]
     pub at_ms: u64,
 }
