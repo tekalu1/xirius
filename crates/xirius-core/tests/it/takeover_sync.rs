@@ -72,7 +72,9 @@ struct Kind {
 
 /// Files a service or a drive holds back for a moment: one in some, another at each step.
 struct Faults {
+    #[cfg(feature = "test-io")]
     seed: u64,
+    #[cfg(feature = "test-io")]
     root: PathBuf,
     step: AtomicU64,
     on: AtomicBool,
@@ -316,7 +318,9 @@ impl World {
         first.save_as(&desks[0].dir).unwrap();
         let faults = kind.hard.then(|| {
             Arc::new(Faults {
+                #[cfg(feature = "test-io")]
                 seed,
+                #[cfg(feature = "test-io")]
                 root: root.to_path_buf(),
                 step: AtomicU64::new(0),
                 on: AtomicBool::new(false),
