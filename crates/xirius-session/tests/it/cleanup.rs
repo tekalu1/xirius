@@ -582,14 +582,23 @@ fn a_closed_song_opened_again_while_its_cleanup_moves_files_keeps_the_rest() {
     let (rec, cleanup) = held(&dir, &open);
 
     // Opened again (here, or by another process) while the first file moves: the opening does
-    // not wait for that one, and what the cleanup had still to move stays.
-    let release = release_soon(&open);
+    // not wait for that one, and what the cleanup had still to move stays. The bin lets go once
+    // the song is open; one that waited for it would be told by the bin that let go by itself.
+    let (opened, told) = std::sync::mpsc::channel();
+    let release = std::thread::spawn({
+        let open = open.clone();
+        move || {
+            let in_time = told.recv_timeout(Duration::from_secs(30)).is_ok();
+            open.store(true, Ordering::SeqCst);
+            in_time
+        }
+    });
     let again = Session::open(dir.0.join("song")).unwrap();
+    let _ = opened.send(());
     assert!(
-        !open.load(Ordering::SeqCst),
+        release.join().unwrap(),
         "it opened while the file was being moved"
     );
-    release.join().unwrap();
     let r = cleanup.join().unwrap();
     assert_eq!(moved(&r), 1, "{:?}", r.as_ref().map(|o| &o.data));
     assert!(rec.join("stray-2.wav").exists());
