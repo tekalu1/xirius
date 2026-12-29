@@ -455,6 +455,30 @@ fn a_mark_written_again_late_does_not_say_a_song_let_go_of_is_open() {
     }
 }
 
+/// A drive that takes most of the time a save waits to bring a mark: the save has it.
+#[test]
+fn a_mark_that_comes_slowly_is_waited_for_before_a_write() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("song");
+    let s = song(&dir);
+    let store = s.store().unwrap().clone();
+    let folder = pc(2).id.folder();
+    let stuck = Stuck::on("read", &dir, move |f| f.starts_with(&folder));
+    std::fs::create_dir_all(dir.join(pc(2).id.folder())).unwrap();
+    std::fs::write(
+        mark_path(&dir, pc(2).id),
+        serde_json::to_vec(&mark_of(&pc(2), 9)).unwrap(),
+    )
+    .unwrap();
+    stuck.wait();
+    let go = stuck.go.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(LOOK_LIMIT * 7 / 10);
+        go.store(true, Ordering::SeqCst);
+    });
+    assert!(store.write_project(&Project::new("written over")).is_err());
+}
+
 const STOPPED: &str = "XIRIUS_TEST_STOPPED";
 
 /// Runs only in the process the test below stops: a look at the marks hangs from before the stop

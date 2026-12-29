@@ -835,40 +835,47 @@ fn watch(h: &Inner) {
 }
 
 /// One look at the marks in `dir`; how many were read. A PC whose mark was seen keeps it when
-/// the file goes or cannot be read: a song taken stays taken.
+/// the file goes or cannot be read: a song taken stays taken. The marks this look begins to read
+/// have [`LOOK_LIMIT`] to come, together: a write that waits for the look gives them no less.
 fn look(dir: &Path, seen: &mut BTreeMap<PcId, Seen>) -> u64 {
     for pc in pcs(dir).unwrap_or_default() {
         seen.entry(pc).or_default();
     }
-    let mut reads = 0;
-    for (&pc, s) in seen.iter_mut() {
-        // Only the look that began the read waits for it.
-        let mut wait = Duration::ZERO;
-        if s.reading.is_none() {
-            let stamp = fs::metadata(mark_path(dir, pc)).ok().map(|m| Stamp {
-                len: m.len(),
-                modified: m.modified().ok(),
-            });
-            let settle = match s.unsettled {
-                Some(at) => at.elapsed() >= super::STAMP_SETTLES,
-                None => false,
-            };
-            if stamp.is_none() || (stamp == s.stamp && !settle) {
-                continue;
-            }
-            reads += 1;
-            let at = dir.to_path_buf();
-            // On a thread of its own: one mark that does not come hides no other.
-            let Some(rx) = Apart::start(move || read_mark(&at, pc)).0 else {
-                continue;
-            };
-            s.reading = Some((stamp, rx));
-            wait = Duration::from_millis(500);
+    let mut begun = Vec::new();
+    for (&pc, s) in seen.iter_mut().filter(|(_, s)| s.reading.is_none()) {
+        let stamp = fs::metadata(mark_path(dir, pc)).ok().map(|m| Stamp {
+            len: m.len(),
+            modified: m.modified().ok(),
+        });
+        let settle = match s.unsettled {
+            Some(at) => at.elapsed() >= super::STAMP_SETTLES,
+            None => false,
+        };
+        if stamp.is_none() || (stamp == s.stamp && !settle) {
+            continue;
         }
+        begun.push(pc);
+        let at = dir.to_path_buf();
+        // On a thread of its own: one mark that does not come hides no other.
+        if let Some(rx) = Apart::start(move || read_mark(&at, pc)).0 {
+            s.reading = Some((stamp, rx));
+        }
+    }
+    let mut awake = Awake::default();
+    for (pc, s) in seen.iter_mut() {
         let Some((stamp, rx)) = &s.reading else {
             continue;
         };
-        match rx.recv_timeout(wait) {
+        // Only the look that began the read waits for it.
+        let got = loop {
+            let mine = begun.contains(pc);
+            let got = rx.recv_timeout(if mine { STEP } else { Duration::ZERO });
+            let waits = mine && matches!(got, Err(RecvTimeoutError::Timeout));
+            if !waits || awake.now() >= LOOK_LIMIT {
+                break got;
+            }
+        };
+        match got {
             Err(RecvTimeoutError::Timeout) => {}
             got => {
                 let mark = got.ok().flatten();
@@ -883,7 +890,7 @@ fn look(dir: &Path, seen: &mut BTreeMap<PcId, Seen>) -> u64 {
             }
         }
     }
-    reads
+    begun.len() as u64
 }
 
 #[cfg(test)]
