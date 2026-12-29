@@ -2575,11 +2575,14 @@ impl Session {
     }
 
     /// Keeps `p`, edits the song does not go on from, as a draft that the timer's do not push out.
+    /// A draft that holds it already does when nothing can be written: the song still opens.
     fn keep_left(&mut self, p: &Project) -> CmdResult<VersionInfo> {
         let store = self.store().cloned().ok_or_else(no_store)?;
-        let info = self.keep_left_in(&store, DRAFT_NAME, p)?;
-        store.count_version(&self.manifest())?;
-        Ok(info)
+        let kept = self.keep_left_in(&store, DRAFT_NAME, p).and_then(|info| {
+            store.count_version(&self.manifest())?;
+            Ok(info)
+        });
+        kept.or_else(|e| store.draft_of(DRAFT_NAME, p).ok_or(e))
     }
 
     /// [`Session::keep_left`] in the place of `store`, called `name`. The manifest is not

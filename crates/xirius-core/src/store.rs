@@ -1327,25 +1327,32 @@ impl Store {
     pub fn keep_left(&self, number: u64, name: &str, p: &Project) -> CmdResult<VersionInfo> {
         let _guard = self.lock_versions()?;
         let mut all = self.own_versions()?;
-        for left in [false, true] {
-            let newest = all
-                .iter_mut()
-                .rfind(|v| v.kind == VersionKind::Auto && v.name == name && v.left == left);
-            let Some(v) = newest else { continue };
-            if !self
-                .read_listed_version(v)
-                .is_ok_and(|q| crate::session::alike(&q, p))
-            {
-                continue;
-            }
-            v.left = true;
-            let info = v.clone();
-            if !left {
-                self.write_versions(&all)?;
-            }
-            return Ok(info);
+        let Some(i) = self.draft_in(&all, name, p) else {
+            return self.add(number, name, VersionKind::Auto, true, p);
+        };
+        if !std::mem::replace(&mut all[i].left, true) {
+            self.write_versions(&all)?;
         }
-        self.add(number, name, VersionKind::Auto, true, p)
+        Ok(all.swap_remove(i))
+    }
+
+    /// The draft called `name` that holds `p` and can be read, as [`Store::keep_left`] looks for
+    /// it. Nothing is written.
+    pub(crate) fn draft_of(&self, name: &str, p: &Project) -> Option<VersionInfo> {
+        let mut all = self.own_versions().ok()?;
+        let i = self.draft_in(&all, name, p)?;
+        Some(all.swap_remove(i))
+    }
+
+    fn draft_in(&self, all: &[VersionInfo], name: &str, p: &Project) -> Option<usize> {
+        [false, true].into_iter().find_map(|left| {
+            let newest = all
+                .iter()
+                .rposition(|v| v.kind == VersionKind::Auto && v.name == name && v.left == left)?;
+            let held = self.read_listed_version(&all[newest]);
+            held.is_ok_and(|q| crate::session::alike(&q, p))
+                .then_some(newest)
+        })
     }
 
     /// Writes a version and lists it. The list is locked.

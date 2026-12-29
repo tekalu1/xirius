@@ -968,3 +968,34 @@ fn a_song_closed_without_saying_what_was_saved_may_not_be_the_newest() {
     let arrival = a.arrival().expect("it may not be the newest");
     assert_eq!((arrival.source, arrival.whole), (Source::Saved, false));
 }
+
+/// What was not saved is in the list already: that it cannot be written now loses nothing.
+#[test]
+fn a_song_whose_draft_is_there_opens_though_the_list_cannot_be_written() {
+    for (op, file) in [
+        ("write", "versions/index.json"),
+        ("lock_open", "versions/index.lock"),
+    ] {
+        let (_tmp, dir, _) = two_folders();
+        let mut s = made(&dir, A);
+        s.auto_interval_ms = 0;
+        add(&mut s, "X");
+        s.autosave_if_due(u64::MAX).unwrap().unwrap();
+        drop(s);
+        let mut s = open(&dir, A, None).unwrap();
+        let fails = failing(op, &dir, move |f| f == file);
+        s.start_from_saved().unwrap();
+        assert_eq!(names(&s), ["saved"]);
+        // Edits in no version are not let go of so.
+        add(&mut s, "Y");
+        assert!(s.leave(Leaving::Asked).is_err(), "{file}");
+        s.flush_writes();
+        drop(s);
+        let mut s = open(&dir, A, None).unwrap();
+        assert!(s.start_from_saved().is_err(), "{file}");
+        drop(fails);
+        s.start_from_saved().unwrap();
+        let all = drafts(&s);
+        assert!(all.contains(&list(&["saved", "X"])) && all.contains(&list(&["saved", "Y"])));
+    }
+}
