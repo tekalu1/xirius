@@ -68,11 +68,13 @@ pub(crate) enum Step {
     NotHere,
     /// Closed: the song as it was, its long texts left out and named in `later`. `at_ms` is
     /// when its last edit was made there, to be shown; `aside` the version that keeps there what
-    /// the song does not go on from.
+    /// the song does not go on from; `base` the hash of the saved file it goes on from.
     Song {
         at_ms: u64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         aside: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        base: Option<String>,
         sha256: String,
         song: SongDelta,
         later: Vec<String>,
@@ -205,7 +207,12 @@ async fn write_steps(
 
 async fn send_song(
     tx: &mut FrameWriter<SendStream>,
-    Handed { song, at_ms, aside }: Handed,
+    Handed {
+        song,
+        at_ms,
+        aside,
+        base,
+    }: Handed,
 ) -> Result<(), FrameError> {
     // A song may be megabytes: not on the threads that carry the sound.
     let (body, texts) = tokio::task::spawn_blocking(move || {
@@ -214,6 +221,7 @@ async fn send_song(
         let body = proto::encode(&Step::Song {
             at_ms,
             aside,
+            base,
             sha256: song_hash(&song),
             song: whole,
             later: texts.keys().cloned().collect(),
@@ -248,6 +256,8 @@ pub struct Handed {
     pub at_ms: u64,
     /// The version that keeps what was not saved there, when `song` does not go on from it.
     pub aside: Option<String>,
+    /// The hash of the `project.json` there that `song` goes on from.
+    pub base: Option<String>,
 }
 
 impl From<Left> for Handed {
@@ -256,6 +266,7 @@ impl From<Left> for Handed {
             song: left.song,
             at_ms: left.at_ms,
             aside: left.aside,
+            base: left.base,
         }
     }
 }
@@ -268,6 +279,7 @@ impl From<Handed> for Left {
             draft: None,
             at_ms: handed.at_ms,
             aside: handed.aside,
+            base: handed.base,
         }
     }
 }
@@ -372,7 +384,7 @@ pub(crate) async fn take(
 ) -> CloseState {
     rx.set_limit(SESSION_LIMIT);
     let cut = CloseState::Without(Without::Cut);
-    let (at_ms, aside, sha256, song, later) = loop {
+    let (at_ms, aside, base, sha256, song, later) = loop {
         match next(rx, quiet).await {
             Some(Step::Closing) => {}
             Some(Step::Refused { why }) => return CloseState::Refused { why },
@@ -380,10 +392,11 @@ pub(crate) async fn take(
             Some(Step::Song {
                 at_ms,
                 aside,
+                base,
                 sha256,
                 song,
                 later,
-            }) => break (at_ms, aside, sha256, song, later),
+            }) => break (at_ms, aside, base, sha256, song, later),
             Some(Step::Texts { .. }) | None => return cut,
         }
     };
@@ -419,6 +432,7 @@ pub(crate) async fn take(
             song: Arc::new(song),
             at_ms,
             aside,
+            base,
         }),
         _ => cut,
     }
@@ -455,6 +469,7 @@ mod tests {
             Step::Song {
                 at_ms: 3,
                 aside: Some("v4-b83e55".into()),
+                base: Some("ee".into()),
                 sha256: "00".into(),
                 song: SongDelta::default(),
                 later: vec!["ff".into()],

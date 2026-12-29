@@ -242,7 +242,13 @@ struct World {
     /// song before it saw that another had taken it, and neither the one that handed it over nor
     /// the one that got it can tell that from a save that is only older. It stays a step, and a
     /// version of the PC that saved it.
+    ///
+    /// Of a song that came over the network it is only what was saved here already when it came
+    /// ([`World::here`]). One found in the folder (`handed` in the mark, the song in a history or
+    /// a draft) does not say what it went on from: any save may be under it.
     over: BTreeSet<BTreeSet<String>>,
+    /// `project.json` where a song came over the network, by the opening it is of.
+    here: BTreeMap<(usize, String), Vec<u8>>,
     log: Vec<String>,
     faults: Option<Arc<Faults>>,
     #[cfg(feature = "test-io")]
@@ -293,13 +299,20 @@ impl World {
     }
 
     /// Notes what is saved in `dir` when a song handed over was opened there that does not hold it.
-    fn note_over(&mut self, dir: &Path, song: &Session) {
-        if song.arrival().is_some_and(|a| a.whole) {
-            let saved = names(&Store::new(dir).read_project().unwrap());
-            if !saved.is_subset(&names(song.project())) {
-                self.over.insert(saved);
-            }
+    fn note_over(&mut self, i: usize, dir: &Path, song: &Session) {
+        let Some(a) = song.arrival().filter(|a| a.whole) else {
+            return;
+        };
+        let saved = names(&Store::new(dir).read_project().unwrap());
+        if saved.is_subset(&names(song.project())) {
+            return;
         }
+        if a.source == Source::Received {
+            let here = &self.here[&(i, a.from.opening.clone())];
+            let now = std::fs::read(dir.join("project.json")).unwrap();
+            assert!(now == *here, "a song handed over is over a save made since");
+        }
+        self.over.insert(saved);
     }
 
     fn new(root: &Path, seed: u64, kind: Kind) -> World {
@@ -347,6 +360,7 @@ impl World {
             saved: BTreeSet::new(),
             closed: BTreeMap::new(),
             over: BTreeSet::new(),
+            here: BTreeMap::new(),
             log: Vec::new(),
         };
         w.desks[0].song = Some(first);
@@ -470,7 +484,7 @@ impl World {
                 drop(held);
                 match opened {
                     Ok(s) => {
-                        self.note_over(&dir, &s);
+                        self.note_over(i, &dir, &s);
                         self.desks[i].second = Some(s);
                         self.note(format!("{i}'s second opens"));
                     }
@@ -619,6 +633,8 @@ impl World {
                     // As its own process may have saved it since.
                     self.goes_on_from_saved(&self.desks[other].dir, &left.song);
                     keep_received(&dir, pc(i as u32).id, &from.opening, &left).unwrap();
+                    let here = std::fs::read(dir.join("project.json")).unwrap();
+                    self.here.insert((i, from.opening.clone()), here);
                     handed = Some(names(&left.song));
                     self.desks[other].song = None;
                     self.note(format!("{other} hands the song to {i}"));
@@ -640,7 +656,7 @@ impl World {
                 s
             }
         };
-        self.note_over(&dir, &song);
+        self.note_over(i, &dir, &song);
         // One that goes on from this PC's own history may be ahead of what is saved or, once
         // recovered, beside it.
         if song.recovery().is_none() {

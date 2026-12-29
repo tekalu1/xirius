@@ -557,28 +557,72 @@ fn received_path(dir: &Path, pc: PcId) -> std::path::PathBuf {
 }
 
 /// Keeps the song the PC of `opening` handed to `pc`, until `pc` has opened it: giving up
-/// meanwhile loses nothing.
+/// meanwhile loses nothing. What is saved now, here and where it comes from, is kept with it: a
+/// save made since is of neither ([`Received::onward`]).
 pub fn keep_received(dir: &Path, pc: PcId, opening: &str, left: &Left) -> CmdResult<()> {
     let bytes = serde_json::to_vec(&json!({
         "format_version": FORMAT_VERSION,
         "opening": opening,
         "at_ms": left.at_ms,
         "aside": left.aside,
+        "saved_here": Store::new(dir).project_hash().ok().flatten(),
+        "saved_there": left.base,
         "project": left.song,
     }))
     .map_err(|e| CmdError::io(e.to_string()))?;
     atomic_write(&received_path(dir, pc), &bytes)
 }
 
+/// A song handed over that waits to be opened.
+pub(super) struct Received {
+    found: Found,
+    /// The files `project.json` was as the song came: the one here, and the one the song goes on
+    /// from.
+    saves: [Option<String>; 2],
+}
+
+impl Received {
+    pub(super) fn aside(&self) -> Option<&String> {
+        self.found.aside.as_ref()
+    }
+
+    /// Where the song goes on from when `project.json` holds `saved`, and is the file of
+    /// `saved_hash`.
+    ///
+    /// The network is faster than the service, so `project.json` is as a rule still the one that
+    /// was here, and the one the song goes on from comes later: the song handed over is ahead of
+    /// both. Any other was saved by somebody who may have opened the song since. As with a history
+    /// that does not hold what is saved, nothing says which is the later: what was saved is gone
+    /// on from, and the song handed over is a draft.
+    pub(super) fn onward(self, saved: &Project, saved_hash: &str) -> Onward {
+        let same = alike(&self.found.song, saved);
+        if same || self.saves.iter().flatten().any(|h| h == saved_hash) {
+            return Onward {
+                next: (!same).then_some(self.found),
+                whole: true,
+                ..Onward::default()
+            };
+        }
+        Onward {
+            aside: vec![self.found.song],
+            ..Onward::default()
+        }
+    }
+}
+
 /// The song `pc` was handed for `opening`. One for another opening is not this one's, and one
 /// that is broken is none. An error when it cannot be read now.
-pub(super) fn received(dir: &Path, pc: PcId, opening: &str) -> CmdResult<Option<Found>> {
+pub(super) fn received(dir: &Path, pc: PcId, opening: &str) -> CmdResult<Option<Received>> {
     #[derive(Deserialize)]
     struct Head {
         opening: String,
         at_ms: u64,
         #[serde(default)]
         aside: Option<String>,
+        #[serde(default)]
+        saved_here: Option<String>,
+        #[serde(default)]
+        saved_there: Option<String>,
     }
     let read = fs::read(received_path(dir, pc)).map_err(CmdError::from);
     let Some(bytes) = unless_broken(read)? else {
@@ -589,12 +633,15 @@ pub(super) fn received(dir: &Path, pc: PcId, opening: &str) -> CmdResult<Option<
         return Ok(None);
     };
     let song = Store::parse_project(RECEIVED, &bytes).ok();
-    Ok(song.map(|(song, _)| Found {
-        song,
-        source: Source::Received,
-        at_ms: head.at_ms,
-        whole: true,
-        aside: head.aside,
+    Ok(song.map(|(song, _)| Received {
+        found: Found {
+            song,
+            source: Source::Received,
+            at_ms: head.at_ms,
+            whole: true,
+            aside: head.aside,
+        },
+        saves: [head.saved_here, head.saved_there],
     }))
 }
 

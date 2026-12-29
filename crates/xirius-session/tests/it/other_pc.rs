@@ -253,6 +253,7 @@ fn a_recording_only_another_pc_s_files_name_stays_when_the_cleanup_is_asked_for(
         draft: None,
         at_ms: 1,
         aside: None,
+        base: None,
     };
     keep_received(&dir, pc(3).id, "0123", &left).unwrap();
     std::fs::write(dir.join("Media/Recordings/stray.wav"), b"RIFF").unwrap();

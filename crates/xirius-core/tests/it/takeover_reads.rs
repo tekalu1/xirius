@@ -890,3 +890,59 @@ fn a_state_a_reload_went_back_from_is_not_what_a_song_handed_over_holds() {
     assert_eq!(names_of(&newest_left(&b_dir)), ["saved", "other", "W"]);
     assert!(left.aside.is_some());
 }
+
+/// `A` was handed the song and gave up opening it; `B` went on, and what it saved then has come
+/// without its new mark. The song handed over does not hold that save.
+#[test]
+fn a_song_handed_over_does_not_go_over_a_save_made_since() {
+    let (_tmp, a_dir, b_dir) = two_folders();
+    let mut b = made(&b_dir, B);
+    b.store().unwrap();
+    bring(&b_dir, &a_dir, |_| true);
+    add(&mut b, "X");
+    let opening = b.opening().unwrap().to_string();
+    let left = b.leave(Leaving::Asked).unwrap();
+    keep_received(&a_dir, pc(A).id, &opening, &left).unwrap();
+    drop(b);
+
+    let mut b = open(&b_dir, B, None).unwrap();
+    b.start_from_saved().unwrap();
+    add(&mut b, "Y");
+    b.save().unwrap();
+    drop(b);
+    bring(&b_dir, &a_dir, |f| f == "project.json");
+
+    let mut a = open(&a_dir, A, None).unwrap();
+    assert_eq!(names(&a), ["saved", "Y"]);
+    let arrival = a.arrival().unwrap();
+    assert_eq!((arrival.source, arrival.whole), (Source::Saved, false));
+    assert!(drafts(&a).contains(&list(&["saved", "X"])));
+    a.save().unwrap();
+    let saved = Store::new(&a_dir).read_project().unwrap();
+    assert_eq!(names_of(&saved), ["saved", "Y"]);
+}
+
+/// The network is faster than the service: the song handed over goes on from a save that has
+/// come only after it, or has not come yet, and is all there is.
+#[test]
+fn a_song_handed_over_goes_on_from_a_save_that_comes_late_or_not_yet() {
+    for comes in [false, true] {
+        let (_tmp, a_dir, b_dir) = two_folders();
+        let mut b = made(&b_dir, B);
+        b.store().unwrap();
+        bring(&b_dir, &a_dir, |_| true);
+        add(&mut b, "1");
+        b.save().unwrap();
+        add(&mut b, "2");
+        let opening = b.opening().unwrap().to_string();
+        let left = b.leave(Leaving::Asked).unwrap();
+        keep_received(&a_dir, pc(A).id, &opening, &left).unwrap();
+        if comes {
+            bring(&b_dir, &a_dir, |f| f == "project.json");
+        }
+        let a = open(&a_dir, A, None).unwrap();
+        assert_eq!(names(&a), ["saved", "1", "2"]);
+        let arrival = a.arrival().unwrap();
+        assert_eq!((arrival.source, arrival.whole), (Source::Received, true));
+    }
+}

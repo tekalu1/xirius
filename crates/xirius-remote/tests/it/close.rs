@@ -109,6 +109,7 @@ fn left(song: impl Into<Arc<Project>>) -> Left {
         draft: None,
         at_ms: 7,
         aside: None,
+        base: Some("ee".repeat(32)),
     }
 }
 

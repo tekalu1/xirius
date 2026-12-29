@@ -10,7 +10,7 @@ use super::holder::{
     song_hash, write_mark,
 };
 use super::lane::{Lane, held_here, marker, others_here, went_down};
-use super::onward::{self, Arrival, Found, Source, alike};
+use super::onward::{self, Arrival, Received, Source, alike};
 use super::renames::{Renames, names_inside, that_moved, undo_in};
 use super::*;
 use crate::store::{LaneId, Place, split_version_id};
@@ -65,6 +65,8 @@ pub struct Left {
     /// The version that keeps what was not saved when `song` does not go on from it, as the other
     /// PCs list it.
     pub aside: Option<String>,
+    /// The SHA-256 of the file `project.json` that `song` goes on from.
+    pub base: Option<String>,
 }
 
 /// Why a session takes no commands.
@@ -122,7 +124,7 @@ pub(super) struct Decided {
     pub(super) marks: Marks,
     /// The PC the song is taken from.
     pub(super) from: Option<Mark>,
-    pub(super) received: Option<Found>,
+    pub(super) received: Option<Received>,
     pub(super) received_unread: bool,
     pub(super) place: Place,
     pub(super) moved_from: Option<Place>,
@@ -269,16 +271,12 @@ impl Session {
         self.writer.hold();
         let handed = decided.from.as_ref().filter(|m| m.state == Opened::Handed);
         let put_aside = match &decided.received {
-            Some(got) => got.aside.clone(),
+            Some(got) => got.aside().cloned(),
             None => handed.and_then(|m| m.left.as_ref()?.aside.clone()),
         };
         let put_aside = put_aside.filter(|id| split_version_id(id).is_some());
         let onward = match (&decided.from, decided.received) {
-            (Some(_), Some(got)) => onward::Onward {
-                next: (!alike(&got.song, &saved)).then_some(got),
-                whole: true,
-                ..onward::Onward::default()
-            },
+            (Some(_), Some(got)) => got.onward(&saved, saved_hash),
             (Some(m), None) => onward::find(&store.dir, m, &saved, saved_hash)?,
             (None, _) => onward::Onward::default(),
         };
@@ -608,8 +606,8 @@ impl Session {
         let gone = how == Leaving::Taken && taker.as_ref().is_some_and(|m| m.pc != pc.id);
         // Taken by either, how it is handed over is said already: what is saved is not taken in,
         // which would write what is no longer this session's.
-        let saved = match &taker {
-            Some(_) if how == Leaving::Taken => None,
+        let (saved, base) = match &taker {
+            Some(_) if how == Leaving::Taken => (None, None),
             _ => self.saved_since()?,
         };
         // The draft holds the song without the history too.
@@ -690,29 +688,31 @@ impl Session {
             draft,
             at_ms,
             aside,
+            base,
         })
     }
 
     /// The song as another process saved it since, when this session's does not go on from that,
-    /// and when it was saved. With nothing unsaved here it is taken in instead. One recovered
-    /// after a crash may have been beside what is saved from the start.
-    fn saved_since(&mut self) -> CmdResult<Option<(Arc<Project>, u64)>> {
+    /// and when it was saved; with the hash of the file that is saved. With nothing unsaved here
+    /// it is taken in instead. One recovered after a crash may have been beside what is saved from
+    /// the start.
+    fn saved_since(&mut self) -> CmdResult<(Option<(Arc<Project>, u64)>, Option<String>)> {
         if self.disk_changed()?.is_none() && self.recovery.is_none() {
-            return Ok(None);
+            return Ok((None, self.disk_hash.clone()));
         }
         if !self.unsaved() && !self.is_dirty() {
             self.catch_up_with_disk()?;
-            return Ok(None);
+            return Ok((None, self.disk_hash.clone()));
         }
         let store = self.store.clone().ok_or_else(no_store)?;
-        let (saved, _, _) = store.read_project_hashed_report()?;
+        let (saved, hash) = store.read_project_hashed()?;
         let root = self.hist.index().root(self.hist.cursor);
         for n in (root..=self.hist.cursor).rev().take(HOLDS) {
             if alike(&*self.state_at(n)?, &saved) {
-                return Ok(None);
+                return Ok((None, Some(hash)));
             }
         }
         let at_ms = store.read_manifest()?.saved_at_ms;
-        Ok(Some((Arc::new(saved), at_ms)))
+        Ok((Some((Arc::new(saved), at_ms)), Some(hash)))
     }
 }
