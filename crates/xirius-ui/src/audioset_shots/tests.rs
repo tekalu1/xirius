@@ -208,6 +208,8 @@ fn midi_input_drives_the_selected_instrument_and_disabled_ports_do_not() {
 #[test]
 fn midi_activity_does_not_require_a_track_or_a_note() {
     let (mut s, _) = setup();
+    // The light stays on for 250 ms: a busy runner's slow frame must not outlast it.
+    let mut clock = crate::wait::TestClock::stopped();
     s.live_midi_input(Box::new(xirius_engine::record::MockMidi::with_ports(
         vec!["Keys".into()],
         vec![(0, 0, [0xb0, 1, 64])],
@@ -215,6 +217,9 @@ fn midi_activity_does_not_require_a_track_or_a_note() {
     s.tick();
     assert_eq!(s.song.io.lock().unwrap().view.received, ["Keys"]);
     assert!(!s.transport.is_live());
+    clock.advance(std::time::Duration::from_millis(250));
+    s.poll_io();
+    assert!(s.song.io.lock().unwrap().view.received.is_empty());
 }
 
 #[test]
