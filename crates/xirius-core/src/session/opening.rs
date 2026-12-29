@@ -856,12 +856,18 @@ pub(crate) mod io {
         super::before("write", path.as_ref())?;
         std::fs::write(path, bytes)
     }
+    /// Whether an error says that nothing is there: no such name, or a file where a folder of the
+    /// path would be. Windows says the first for both.
+    pub fn none_there(kind: std::io::ErrorKind) -> bool {
+        use std::io::ErrorKind::{NotADirectory, NotFound};
+        matches!(kind, NotFound | NotADirectory)
+    }
     /// Whether `path` is there. An error when that cannot be told: a file a service holds, or on
     /// a drive that does not answer, is not one that is gone.
     pub fn there(path: &Path) -> std::io::Result<bool> {
         match metadata(path) {
             Ok(_) => Ok(true),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(e) if none_there(e.kind()) => Ok(false),
             Err(e) => Err(e),
         }
     }

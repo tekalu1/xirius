@@ -577,6 +577,37 @@ fn a_folder_no_mark_can_be_written_to_opens_and_saves_as_before() {
     assert!(s.recovery().is_none());
 }
 
+/// Closing says so in the song's folder. One thrown away or moved while the song was open is not
+/// made again for that.
+#[test]
+fn closing_a_song_whose_folder_is_gone_makes_no_folder() {
+    for saved in [true, false] {
+        for agreed in [false, true] {
+            let tmp = tempfile::tempdir().unwrap();
+            let dir = tmp.path().join("song");
+            let mut s = Session::new("Night Walk").on_pc(pc(B));
+            s.save_as(&dir).unwrap();
+            if agreed {
+                // Another PC's, just taken.
+                drop(s);
+                s = open(&dir, A, None).unwrap();
+            }
+            if !saved {
+                add(&mut s, "one");
+                s.flush_writes();
+            }
+            std::fs::remove_dir_all(&dir).unwrap();
+            assert!(!dir.exists());
+            drop(s);
+            assert!(
+                !dir.exists(),
+                "saved {saved}, agreed {agreed}: {:?}",
+                files(&dir)
+            );
+        }
+    }
+}
+
 #[test]
 fn a_song_of_one_pc_gains_a_mark_and_nothing_else() {
     let tmp = tempfile::tempdir().unwrap();

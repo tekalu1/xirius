@@ -201,7 +201,7 @@ pub fn others_open_among(dir: &Path, own: Option<LaneId>, lanes: &[LaneId]) -> b
                 Err(TryLockError::WouldBlock) => true,
                 Err(TryLockError::Error(_)) => marked(dir, l),
             },
-            Err(e) => e.kind() != std::io::ErrorKind::NotFound && marked(dir, l),
+            Err(e) => !fs::none_there(e.kind()) && marked(dir, l),
         }
     })
 }

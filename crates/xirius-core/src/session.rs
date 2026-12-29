@@ -583,6 +583,7 @@ impl Drop for Session {
         // A song from another PC that could not be made this one's yet: once more.
         if let Some(store) = self.store.clone()
             && store.held().is_some_and(|h| !h.claimed())
+            && !store.is_gone()
         {
             let _ = self.settle_history(&store);
         }

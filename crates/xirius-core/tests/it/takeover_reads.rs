@@ -1033,3 +1033,30 @@ fn a_process_that_cannot_ask_for_the_first_lane_leaves_it_to_who_has_it() {
         assert_eq!(names(&again), ["saved", "1", "3"], "{op} {which}");
     }
 }
+
+/// A file where this PC's folder would be. Windows says that nothing is below it, and the others
+/// that it is not a folder: neither keeps the song from opening.
+#[test]
+fn a_file_in_the_place_of_the_folder_of_this_pc_keeps_no_song_from_opening() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("song");
+    drop(made(&dir, B));
+    let folder = dir.join(pc(B).id.folder());
+    std::fs::remove_dir_all(&folder).unwrap();
+    std::fs::write(&folder, b"").unwrap();
+    let _not_a_folder = observe(Arc::new(move |_: &str, path: &Path| {
+        if path != folder && path.starts_with(&folder) {
+            return Err(std::io::ErrorKind::NotADirectory.into());
+        }
+        Ok(())
+    }));
+    let mut s = open(&dir, B, None).unwrap();
+    add(&mut s, "one");
+    s.save().unwrap();
+    s.step_aside().unwrap();
+    assert!(s.dir().is_some());
+    drop(s);
+    let s = open(&dir, B, None).unwrap();
+    assert_eq!(names(&s), ["saved", "one"]);
+    assert!(s.recovery().is_none());
+}

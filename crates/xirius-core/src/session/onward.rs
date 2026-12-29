@@ -507,7 +507,7 @@ pub(super) fn ends_of(dir: &Path, place: Place) -> CmdResult<Vec<Project>> {
 pub(super) fn unless_broken<T>(read: CmdResult<T>) -> CmdResult<Option<T>> {
     match read {
         Ok(v) => Ok(Some(v)),
-        Err(e) if e.io_kind.is_some_and(|k| k != std::io::ErrorKind::NotFound) => Err(e),
+        Err(e) if e.io_kind.is_some_and(|k| !fs::none_there(k)) => Err(e),
         Err(_) => Ok(None),
     }
 }
@@ -652,7 +652,7 @@ pub fn received_songs(dir: &Path) -> CmdResult<Vec<Project>> {
     for pc in super::holder::pcs(dir)? {
         match fs::read(received_path(dir, pc)) {
             Ok(bytes) => out.push(Store::parse_project(RECEIVED, &bytes)?.0),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) if fs::none_there(e.kind()) => {}
             Err(e) => return Err(e.into()),
         }
     }

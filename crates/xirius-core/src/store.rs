@@ -495,7 +495,7 @@ pub(crate) fn list_dir(dir: &Path) -> CmdResult<Vec<fs::DirEntry>> {
     };
     match fs::read_dir(dir) {
         Ok(entries) => entries.map(|e| e.map_err(fail)).collect(),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) if fs::none_there(e.kind()) => Ok(Vec::new()),
         Err(e) => Err(fail(e)),
     }
 }
@@ -522,6 +522,12 @@ impl Store {
         }
         serde_json::from_slice(&self.read_bytes("view.json")?)
             .map_err(|e| Self::corrupt("view.json", e))
+    }
+
+    /// Whether the song's folder was thrown away or moved. Nothing more is written then: that
+    /// would make a folder with no song in it.
+    pub(crate) fn is_gone(&self) -> bool {
+        matches!(fs::there(&self.dir), Ok(false))
     }
 
     /// Whether the file `rel` of the song's folder is there; an error when that cannot be told.
@@ -676,7 +682,7 @@ impl Store {
                 }
             }
             // One that is there and cannot be read now is not written over.
-            Err(e) if e.io_kind.is_some_and(|k| k != std::io::ErrorKind::NotFound) => {
+            Err(e) if e.io_kind.is_some_and(|k| !fs::none_there(k)) => {
                 return Err(e);
             }
             Err(_) => {}
@@ -1143,7 +1149,7 @@ impl Store {
             Ok(bytes) => Ok(serde_json::from_slice::<LaneFile>(&bytes)
                 .ok()
                 .map(|f| f.saved_step)),
-            Err(e) if e.io_kind == Some(std::io::ErrorKind::NotFound) => Ok(None),
+            Err(e) if e.io_kind.is_some_and(fs::none_there) => Ok(None),
             Err(e) => Err(e),
         }
     }
@@ -1169,7 +1175,7 @@ impl Store {
         let path = self.p(&self.place.rel(&lane_rel(lane)));
         match fs::remove_dir_all(&path) {
             Ok(()) => Ok(()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) if fs::none_there(e.kind()) => Ok(()),
             Err(e) => Err(CmdError::io(format!(
                 "{} を消せません: {e}",
                 path.display()
