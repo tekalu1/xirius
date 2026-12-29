@@ -222,14 +222,20 @@ fn open_with_config(
 }
 
 /// Closing a saved song (`xirius play`): the recordings nothing uses any more go to the
-/// recycle bin. Said on stderr when there were any.
+/// recycle bin. Said on stderr when there were any. Not those of a song another PC opened too:
+/// its work may not have come yet, and may use them.
 pub fn close(g: &Global, session: &mut Session) {
-    if g.no_save || session.dir().is_none() {
+    if g.no_save
+        || session
+            .dir()
+            .is_none_or(xirius_core::session::holder::shared)
+    {
         return;
     }
     let mut opts = RunOptions::human();
     opts.dry_run = g.dry_run;
-    match commands::run(session, None, CLEANUP, &Map::new(), &opts) {
+    let own = Map::from_iter([("own".to_string(), true.into())]);
+    match commands::run(session, None, CLEANUP, &own, &opts) {
         Ok(r) if g.dry_run || r.data["moved"].as_array().is_some_and(|m| !m.is_empty()) => {
             eprintln!("{}", r.message);
         }
@@ -260,13 +266,28 @@ pub fn no_song() -> CmdError {
 ///
 /// With a running engine, `host` follows the song after the command. The export and
 /// transport commands of `xirius-session` are answered here too.
+///
+/// A run that goes on for many commands (`play`, `batch`) lets the song go between two of them
+/// once another PC has taken it (PRJ-036).
 pub fn run_and_persist(
     s: &mut Session,
-    host: Option<&mut SessionHost>,
+    mut host: Option<&mut SessionHost>,
     name: &str,
     raw: &Map<String, Value>,
     opts: &RunOptions,
 ) -> Result<RunResult, CmdError> {
+    // What was done in the plugins' windows is taken into the song before it goes.
+    if name != "plugin.collect" {
+        let recording = host.as_ref().is_some_and(|h| h.is_recording());
+        if let Err(e) = s.step_aside_for(Some(name), recording) {
+            if s.has_left()
+                && let Some(host) = &mut host
+            {
+                host.stop();
+            }
+            return Err(e);
+        }
+    }
     let before = s.state.selection.clone();
     let r = commands::run(s, host, name, raw, opts)?;
     if s.state.selection != before {

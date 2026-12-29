@@ -9,6 +9,15 @@ const ID: OpenId = OpenId {
     generation: 4,
 };
 
+/// The lock of the song's lane `k`, when no session holds it.
+fn lane_lock(dir: &Path, k: u32) -> std::io::Result<Option<std::fs::File>> {
+    let id = crate::store::LaneId {
+        place: crate::store::Place::Song,
+        k,
+    };
+    super::super::lane::try_hold(dir, id)
+}
+
 struct Gate {
     release: Arc<(Mutex<bool>, Condvar)>,
     entered: mpsc::Receiver<()>,
@@ -119,7 +128,7 @@ fn worker_cutoff_before_return_recovers_original_session_and_lane() {
         .expect("the receiver must recover its original session");
     assert!(out.result.is_err());
     assert_eq!(out.session.uses_id(), uses);
-    assert!(super::super::lane::try_hold(&dir, 0).unwrap().is_none());
+    assert!(lane_lock(&dir, 0).unwrap().is_none());
 }
 
 #[test]
@@ -146,7 +155,7 @@ fn cutoff_during_old_retirement_returns_the_committed_real_session() {
     );
     assert_eq!(out.session.store.as_ref().unwrap().dir, target);
     assert!(out.session.lane.is_some());
-    assert!(super::super::lane::try_hold(&target, 0).unwrap().is_none());
+    assert!(lane_lock(&target, 0).unwrap().is_none());
     assert_eq!(out.session.notices.len(), 1);
 }
 
@@ -301,7 +310,7 @@ fn gates_keep_io_and_retirement_off_caller_and_cancel_returns_exact_old_session(
         assert_eq!(restored.state.view.scroll_tick, 123);
         assert!(restored.writes_in_background());
         assert!(!restored.hash_people);
-        assert_eq!(restored.lane.as_ref().unwrap().k, 0);
+        assert_eq!(restored.lane.as_ref().unwrap().id.k, 0);
         assert!(a.join("session.lock").is_file());
         gate.off_caller();
     }
@@ -317,17 +326,17 @@ fn same_song_has_one_lane_owner_through_ready_abort_and_adoption() {
         let gate = Gate::new("read", "project.json");
         let job = start(old, &dir.join("."), &gate);
         gate.reached();
-        assert!(super::super::lane::try_hold(&dir, 0).unwrap().is_none());
+        assert!(lane_lock(&dir, 0).unwrap().is_none());
         gate.release();
         job.ready.recv_timeout(LIMIT).unwrap();
-        assert!(super::super::lane::try_hold(&dir, 0).unwrap().is_none());
+        assert!(lane_lock(&dir, 0).unwrap().is_none());
         job.decide(ID, adopt_it);
         let out = finished(&job);
         assert_eq!(out.result.is_ok(), adopt_it);
-        assert_eq!(out.session.lane.as_ref().unwrap().k, 0);
+        assert_eq!(out.session.lane.as_ref().unwrap().id.k, 0);
         assert_eq!(out.session.uses_id() == uses, !adopt_it);
         assert!(dir.join("session.lock").is_file());
-        assert!(super::super::lane::try_hold(&dir, 0).unwrap().is_none());
+        assert!(lane_lock(&dir, 0).unwrap().is_none());
         assert!(!dir.join("history/lanes/1.lock").exists());
         gate.off_caller();
     }
@@ -387,12 +396,12 @@ fn failures_and_panics_return_lane_history_and_marker() {
         assert!(out.result.is_err());
         assert!(Arc::ptr_eq(&out.session.current, &current));
         assert!(dir.join("session.lock").is_file());
-        assert!(super::super::lane::try_hold(&dir, 0).unwrap().is_none());
+        assert!(lane_lock(&dir, 0).unwrap().is_none());
     }
 }
 
 #[test]
-fn successful_load_has_six_reads_and_retires_old_marker_before_handoff() {
+fn successful_load_has_seven_reads_and_retires_old_marker_before_handoff() {
     let tmp = tempfile::tempdir().unwrap();
     let a = tmp.path().join("a");
     let b = tmp.path().join("b");
@@ -415,11 +424,18 @@ fn successful_load_has_six_reads_and_retires_old_marker_before_handoff() {
         .filter(|(op, _, _)| op == "read")
         .map(|(_, p, _)| p.clone())
         .collect();
-    // view, manifest, project, history index, cursor state, versions index:
-    // six reads, down from seven with the second project hash read.
-    assert_eq!(reads.len(), 6, "{reads:?}");
+    // This PC's own marks (PRJ-036): the opened song's before it is written, and the old one's.
+    let (marks, song): (Vec<_>, Vec<_>) = reads.iter().partition(|p| p.ends_with("open.json"));
+    assert_eq!(marks.len(), 2, "{marks:?}");
+    // The mark of the song that closes says what is saved in it, whoever saved it: its project
+    // and its manifest.
+    let (closed, song): (Vec<_>, Vec<_>) = song.into_iter().partition(|p| p.starts_with(&a));
+    assert_eq!(closed.len(), 2, "{closed:?}");
+    // view, manifest, project, history index, cursor state, versions index, and that again for
+    // the mark, which says where this opening's versions begin: another process may add one.
+    assert_eq!(song.len(), 7, "{song:?}");
     assert_eq!(
-        reads.iter().filter(|p| p.ends_with("project.json")).count(),
+        song.iter().filter(|p| p.ends_with("project.json")).count(),
         1
     );
     assert_eq!(reads.len() as u64, job.progress.latest().unwrap().reads);
@@ -629,17 +645,17 @@ fn cancelling_nonzero_lane_reopen_returns_it_before_next_generation_starts() {
     let b = tmp.path().join("b");
     let first = song(&a);
     let old = Session::open(&a).unwrap();
-    assert_eq!(old.lane.as_ref().unwrap().k, 1);
+    assert_eq!(old.lane.as_ref().unwrap().id.k, 1);
     drop(song(&b));
     let gate = Gate::new("read", "project.json");
     let a_job = start(old, &a, &gate);
     gate.reached();
     assert!(a_job.cancel());
-    assert!(super::super::lane::try_hold(&a, 1).unwrap().is_none());
+    assert!(lane_lock(&a, 1).unwrap().is_none());
     gate.release();
     let out = finished(&a_job);
     assert!(out.result.is_err());
-    assert_eq!(out.session.lane.as_ref().unwrap().k, 1);
+    assert_eq!(out.session.lane.as_ref().unwrap().id.k, 1);
     assert!(a.join("history/lanes/1/session.lock").is_file());
     let next = OpenId {
         job: 2,
@@ -691,7 +707,7 @@ fn panicking_notification_keeps_extensions_and_original_session() {
     assert!(Arc::ptr_eq(&current, &out.session.current));
     assert_eq!(out.session.extensions.len(), 1);
     assert!(dir.join("session.lock").is_file());
-    assert!(super::super::lane::try_hold(&dir, 0).unwrap().is_none());
+    assert!(lane_lock(&dir, 0).unwrap().is_none());
 }
 
 #[test]
@@ -756,11 +772,7 @@ fn version_ready_keeps_destination_private_and_preserves_another_saved_session()
                 std::fs::metadata(path).unwrap().len()
             );
         }
-        assert!(
-            super::super::lane::try_hold(&destination, 0)
-                .unwrap()
-                .is_none()
-        );
+        assert!(lane_lock(&destination, 0).unwrap().is_none());
         other.save().unwrap();
         assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 2);
     }
@@ -835,7 +847,7 @@ fn version_publication_collision_and_cross_volume_failure_never_copy_or_replace(
         let out = adopt(&job);
         assert!(out.result.is_err(), "{fault}");
         assert_eq!(out.session.uses_id(), uses);
-        assert!(super::super::lane::try_hold(&source, 0).unwrap().is_none());
+        assert!(lane_lock(&source, 0).unwrap().is_none());
         match fault {
             "file" => assert_eq!(std::fs::read(&destination).unwrap(), b"foreign"),
             "empty-directory" => assert_eq!(std::fs::read_dir(&destination).unwrap().count(), 0),

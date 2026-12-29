@@ -117,6 +117,7 @@ crates/xirius-ui/src/drawer_edge.rs	std :: fs :: rename	1
 crates/xirius-ui/src/drawer_edge.rs	std :: fs :: write	1
 crates/xirius-ui/src/edit_prefs.rs	lock	1
 crates/xirius-ui/src/editor_settings.rs	set	1
+crates/xirius-ui/src/elsewhere.rs	lock	2
 crates/xirius-ui/src/export.rs	lock	2
 crates/xirius-ui/src/export.rs	run	6
 crates/xirius-ui/src/export.rs	run_command	1

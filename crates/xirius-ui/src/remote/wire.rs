@@ -147,6 +147,7 @@ fn pair_of(one_way: Duration, slower: Duration, rate: Option<u64>) -> (TestWire,
             inn: b.clone(),
             sound_out: sound_a.clone(),
             sound_in: sound_b.clone(),
+            sound_taken: Rc::default(),
             one_way,
             slower,
             rate,
@@ -157,6 +158,7 @@ fn pair_of(one_way: Duration, slower: Duration, rate: Option<u64>) -> (TestWire,
             inn: a,
             sound_out: sound_b,
             sound_in: sound_a,
+            sound_taken: Rc::default(),
             one_way,
             slower,
             rate,
@@ -173,6 +175,8 @@ pub(crate) struct TestWire {
     inn: Rc<RefCell<Lane>>,
     sound_out: Lanes,
     sound_in: Lanes,
+    /// The sound coming in is given once, as over a network.
+    sound_taken: Rc<std::cell::Cell<bool>>,
     one_way: Duration,
     slower: Duration,
     /// Bytes a second, when the link has a set speed.
@@ -312,10 +316,12 @@ impl Wire for TestWire {
     }
 
     fn sound_in(&mut self) -> Option<Box<dyn SoundIn>> {
-        Some(Box::new(TestSoundIn {
-            lane: self.sound_in.clone(),
-            heard: self.heard.clone(),
-        }))
+        (!self.sound_taken.replace(true)).then(|| {
+            Box::new(TestSoundIn {
+                lane: self.sound_in.clone(),
+                heard: self.heard.clone(),
+            }) as Box<dyn SoundIn>
+        })
     }
 
     fn sound_out(&self) -> std::sync::Arc<dyn SoundOut> {

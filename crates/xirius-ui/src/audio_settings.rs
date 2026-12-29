@@ -1,6 +1,5 @@
 //! Connects the settings' observations to the running studio.
 use crate::studio::Studio;
-use std::time::Instant;
 
 impl Studio {
     pub(crate) fn bind_window_io(&mut self) {
@@ -46,7 +45,9 @@ impl Studio {
         }
         if self.transport.recording {
             if let Some(control) = &self.transport.midi_control {
-                control.update(&settings.prefs, |name| io.receiving(name, Instant::now()));
+                control.update(&settings.prefs, |name| {
+                    io.receiving(name, crate::wait::now())
+                });
                 control.assign(&settings.midimap);
                 self.live_midi
                     .assign
@@ -76,7 +77,7 @@ impl Studio {
         if !detecting && let Err(e) = io.load_routes(settings.dir.as_deref()) {
             self.error = Some(e);
         }
-        io.poll(Instant::now());
+        io.poll(crate::wait::now());
         if detecting
             && !io.detecting()
             && let Err(e) = io.save_routes(settings.dir.as_deref())

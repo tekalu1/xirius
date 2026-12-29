@@ -2490,6 +2490,20 @@ pub(crate) fn fit_text(s: &str, w: f32, mut measure: impl FnMut(&str) -> f32) ->
     cut(lo)
 }
 
+/// `{before}{name}{after}` in a line `w` wide: the name is cut, never what is said of it.
+/// `measure` is how wide a text comes out.
+pub(crate) fn around(
+    before: &str,
+    name: &str,
+    after: &str,
+    w: f32,
+    mut measure: impl FnMut(&str) -> f32,
+) -> String {
+    let room = w - measure(before) - measure(after);
+    let name = fit_text(name, room, &mut measure);
+    format!("{before}{name}{after}")
+}
+
 /// Both mode radios and the length toggle use the approved fill/on_fill pair (UI-343).
 fn roll_control_colors(c: &Colors, on: bool, hot: bool) -> (Hsla, Hsla) {
     if on {

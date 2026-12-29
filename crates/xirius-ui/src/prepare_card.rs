@@ -458,6 +458,33 @@ impl Studio {
         }
     }
 
+    /// Tracks could not be built, and the card waits for 「再試行」 or 「このまま開く」.
+    pub(crate) fn prepare_asks(&self) -> bool {
+        let card = self.preparing.as_ref();
+        card.is_some_and(|c| !c.cancelling && !c.failures.is_empty())
+    }
+
+    /// The files of the song were read again and are as they were a moment ago: a track that
+    /// could not be built for want of one that is there now is built again, in the preparation
+    /// that waits for an answer or in the song that plays. True when one is.
+    pub(crate) fn rebuild_for_files(&mut self, song: &xirius_core::Project) -> bool {
+        let pool = &self.browser.pool;
+        let came = |id, files: &xirius_session::file_ops::TrackFiles| {
+            let track = song.tracks.get(&id);
+            track.and_then(|t| files.came(t, pool))
+        };
+        if let Some(card) = &self.preparing {
+            let mut failed = card.failures.iter();
+            let again = failed.any(|f| f.track.is_some_and(|id| came(id, &f.files).is_some()));
+            if again {
+                self.prepare_retry();
+            }
+            return again;
+        }
+        let host = self.transport.host_mut();
+        host.is_some_and(|host| host.rebuild_for_files(came))
+    }
+
     /// The player could not be started, and its card waits for 「もう一度」 or 「中止」 from a
     /// person at this PC: it is let go, nothing being prepared any more. Another PC operating
     /// this one asks for another song, which replaces this one, with nobody here. True when it

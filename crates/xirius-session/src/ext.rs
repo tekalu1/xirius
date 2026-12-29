@@ -36,7 +36,7 @@ use serde_json::{Map, Value, json};
 use xirius_core::command::{Args, CommandDef, Output};
 use xirius_core::id::TrackId;
 use xirius_core::model::{Plugin, PluginKind, Project};
-use xirius_core::store::now_ms;
+use xirius_core::store::{LaneId, now_ms};
 use xirius_core::{CmdError, CmdResult, ExtContext, Extension};
 use xirius_engine::record::MidiInput;
 use xirius_plugins::{Catalog, ScanOptions, ScanReport, scan, scan_seeing};
@@ -51,6 +51,7 @@ use crate::midi_out::MidiOutMaker;
 use crate::os;
 use crate::output::{Output as Sink, OutputMode};
 use crate::places;
+use crate::record::SongFolder;
 use crate::reveal;
 mod disk_cache;
 
@@ -1489,9 +1490,13 @@ impl SessionExt {
             return Err(CmdError::conflict("録音していません"));
         }
         let player = self.player(cx)?;
+        let song = cx.dir.map(|dir| SongFolder {
+            dir,
+            pc: cx.lane.and_then(LaneId::pc),
+        });
         if name != "record.stop" {
             let (message, data) =
-                crate::record::record_on(&mut player.host, cx.project, cx.dir, name, args)?;
+                crate::record::record_on(&mut player.host, cx.project, song, name, args)?;
             return Ok(Output::with(message, data));
         }
         let f = player.host.record_takes(crate::record::STOP_WAIT)?;
@@ -1508,7 +1513,7 @@ impl SessionExt {
     }
 
     /// `project.cleanup`, unless a recording or an AI's work copy may still need the files.
-    fn cleanup(&self, cx: &ExtContext<'_>, dry: bool) -> CmdResult<Output> {
+    fn cleanup(&self, cx: &ExtContext<'_>, args: &Args, dry: bool) -> CmdResult<Output> {
         let Some(dir) = cx.dir else {
             return Ok(Output::with(
                 "曲が保存されていないため、録音のファイルはありません",
@@ -1531,6 +1536,7 @@ impl SessionExt {
         let own = cleanup::Own {
             uses: Some(cx.uses),
             lane: cx.lane,
+            by_itself: args.flag("own"),
         };
         cleanup::run(cx.project, dir, dry, &self.trash, own)
     }
@@ -1851,6 +1857,11 @@ impl Extension for SessionExt {
             || crate::pool::NAMES.contains(&name)
     }
 
+    fn at_work(&self) -> bool {
+        self.player.as_ref().is_some_and(|p| p.host.is_recording())
+            || self.jobs.iter().any(|j| j.is_export() && j.running())
+    }
+
     fn run(
         &mut self,
         cx: &ExtContext<'_>,
@@ -1965,7 +1976,7 @@ impl Extension for SessionExt {
                 "プラグインの編集の反映は `xirius play` の中で使用してください",
             )),
             n if RECORD.contains(&n) => self.recording(cx, n, args, dry),
-            CLEANUP => self.cleanup(cx, dry),
+            CLEANUP => self.cleanup(cx, args, dry),
             n if import::NAMES.contains(&n) => {
                 let plan = import::run(cx, args, dry)?;
                 self.pending.extend(plan.edits);

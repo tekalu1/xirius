@@ -307,7 +307,7 @@ fn serve(
 
 /// Takes the edits made in the plugins' editors into the song's history (the draft).
 fn collect(g: &Global, session: &mut Session, host: &mut SessionHost) {
-    if !host.plugins().live() {
+    if !host.plugins().live() || session.has_left() {
         return;
     }
     let none = Map::new();

@@ -422,8 +422,8 @@ fn an_edit_after_a_request_thrown_away_is_not_the_save_made_in_it() {
     assert_eq!(drafts(&s), [["B"]]);
 }
 
-/// A history that cannot be read starts again from the file, with none of the steps the number
-/// was of.
+/// A history that cannot be read starts again from the file, with numbers after those of the
+/// states there.
 #[test]
 fn an_edit_of_a_history_started_again_is_not_the_one_saved_before() {
     let (_dir_tmp, dir) = temp_dir("again");
@@ -440,7 +440,7 @@ fn an_edit_of_a_history_started_again_is_not_the_one_saved_before() {
     s.start_from_saved().unwrap();
     assert!(!s.unsaved());
     run(&mut s, "track.add.audio", json!({"name": "B"}));
-    assert_eq!(s.cursor(), saved);
+    assert!(s.cursor() > saved);
     assert!(s.unsaved());
     drop(s);
     let mut s = Session::open(&dir).unwrap();

@@ -11,12 +11,12 @@ use super::*;
 const NO_STEP: u64 = i64::MAX as u64;
 
 /// How many of the last saves are read to tell whether a state was one.
-const SAVES: usize = 8;
+pub(super) const SAVES: usize = 8;
 
 /// The song without what is written into a state after it was made, by no edit of a person's:
 /// what the next id is, the record arm that follows the selection, and the plugins' own states
 /// and values. A built-in device has none of its own: its values are edits.
-fn bare(p: &Project) -> Project {
+pub(super) fn bare(p: &Project) -> Project {
     let mut p = p.clone();
     p.next_id = 0;
     p.ara = Default::default();
@@ -44,7 +44,7 @@ fn same_edits(a: &Project, b: &Project) -> bool {
 }
 
 /// The versions the saves left, newest first.
-fn saves(versions: &[VersionInfo]) -> impl Iterator<Item = &VersionInfo> {
+pub(super) fn saves(versions: &[VersionInfo]) -> impl Iterator<Item = &VersionInfo> {
     versions
         .iter()
         .rev()
@@ -52,7 +52,7 @@ fn saves(versions: &[VersionInfo]) -> impl Iterator<Item = &VersionInfo> {
 }
 
 /// The step a song opened from the disk was last saved at. `written` is the number kept there,
-/// `versions` the list there, and `saved` what `project.json` holds.
+/// `versions` the list of the PC the history is of, and `saved` what `project.json` holds.
 pub(super) fn step_on_open(
     store: &Store,
     written: Option<u64>,
@@ -71,7 +71,7 @@ pub(super) fn step_on_open(
     // An Xirius that went by the number alone called an edit saved that is in no save. A state
     // that is in one is only older than a file written since. Another process's lane is left
     // as it is: where it got to is kept as a version when it closes.
-    let reused = store.lane == 0
+    let reused = store.lane_id().k == 0
         && n == hist.cursor
         && !same_edits(current, saved)
         && !saves(versions).take(SAVES).any(|v| {
@@ -110,6 +110,13 @@ impl Session {
         Ok(())
     }
 
+    /// The song's file was written, and the save did not come to its end.
+    pub(super) fn no_step_is_saved(&mut self) {
+        self.saved_step = NO_STEP;
+        // What failed is told already; the disk has the step saved before, which is not this one.
+        let _ = self.write_manifest();
+    }
+
     fn has_step(&self, n: u64) -> bool {
         (self.hist.first..=self.hist.last()).contains(&n)
     }
@@ -124,7 +131,14 @@ impl Session {
             if *self.current != **saved {
                 let mut base = (**saved).clone();
                 base.next_id = base.next_id.max(self.hist.id_floor);
+                // Another state than the one the steps after it went on from.
+                *self.hist.id(self.hist.cursor) = new_state_id();
+                let made = self.hist.rel(self.hist.cursor).checked_sub(1);
+                if let Some(step) = made.and_then(|i| self.hist.steps.get_mut(i)) {
+                    step.from_file = true;
+                }
                 self.amend(|p| *p = base)?;
+                self.persist_cursor();
             }
         } else if *self.current == **saved {
             self.saved_step = self.hist.cursor;
@@ -133,13 +147,7 @@ impl Session {
             let mut base = (**saved).clone();
             base.next_id = base.next_id.max(self.hist.id_floor);
             let changes = diff(&self.current, &base);
-            self.push_step(
-                base,
-                "project.reload",
-                json!({}),
-                &Author::Human,
-                changes.summary(),
-            );
+            self.push_step(base, RELOAD, json!({}), &Author::Human, changes.summary());
             self.saved_step = self.hist.cursor;
             self.write_manifest()?;
         }

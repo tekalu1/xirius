@@ -66,7 +66,7 @@ fn ended(s: &UpdateState) -> bool {
 }
 
 /// An endpoint holding `key`, speaking without the crate's guest.
-async fn raw(key: SecretKey) -> Endpoint {
+pub(crate) async fn raw(key: SecretKey) -> Endpoint {
     Endpoint::builder(presets::Minimal)
         .secret_key(key)
         .relay_mode(RelayMode::Disabled)

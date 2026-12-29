@@ -1,6 +1,7 @@
 //! PRJ-033: leaving an unsaved song asks 「変更を保存しますか」 (やめる・保存しない・保存), and says
 //! which plug-ins are saved as they were because they did not say their state (PRJ-035).
-use crate::draw::Pen;
+use crate::draw::{Pen, around};
+use crate::elsewhere::{CLOSE_AND_OPEN, ElsewhereAsk};
 use crate::studio::{Geometry, Rect, Studio};
 use gpui::{accesskit, div, prelude::*, px};
 use std::{cell::RefCell, rc::Rc};
@@ -11,6 +12,8 @@ pub(crate) enum Pending {
     Save(SaveAsk),
     /// The song's own record could not be written (UI-288): closing loses the edits since.
     CloseUnwritten,
+    /// PRJ-036: the song to open is open on another PC.
+    Elsewhere(ElsewhereAsk),
     /// UI-351: a draft on the start screen's list, to delete once the person says so.
     DeleteDraft(DraftAsk),
 }
@@ -54,9 +57,9 @@ pub(crate) struct DraftAsk {
     pub ago: String,
 }
 pub(crate) struct Question {
-    pending: Pending,
+    pub(crate) pending: Pending,
     /// The button the keys are on, counted from the left.
-    focus: usize,
+    pub(crate) focus: usize,
 }
 pub const TITLE: &str = "保存せずに進みますか";
 pub const PROCEED: &str = "保存せずに進む";
@@ -78,11 +81,12 @@ pub const DELETE_WARNING: &str = "削除すると元に戻せません。";
 
 impl Studio {
     pub(crate) fn ask_unsaved(&mut self, pending: Pending) {
-        // 「保存」 is where the keys start (Enter saves); the others start on 「戻る」.
-        let focus = if matches!(pending, Pending::Save(_)) {
-            2
-        } else {
-            0
+        // 「保存」 is where the keys start (Enter saves), and 「閉じてから開く」, which loses
+        // nothing; the others start on 「戻る」.
+        let focus = match &pending {
+            Pending::Save(_) => 2,
+            Pending::Elsewhere(ask) if ask.refused.is_none() => 1,
+            _ => 0,
         };
         self.unsaved = Some(Question { pending, focus });
     }
@@ -127,6 +131,7 @@ impl Studio {
                 }
             }
             Pending::CloseUnwritten => self.drop_update_install("更新を取りやめました".into()),
+            Pending::Elsewhere(ask) => self.answer_elsewhere(ask, proceed),
             Pending::Save(_) => unreachable!(),
         }
     }
@@ -197,22 +202,33 @@ impl Studio {
         } else {
             None
         };
-        let shown = matches!(
-            self.save_question().map(|a| &a.after),
-            Some(After::Remote { .. })
-        );
+        let shown = match self.unsaved.as_ref().map(|q| &q.pending) {
+            Some(Pending::Save(ask)) => matches!(ask.after, After::Remote { .. }),
+            Some(Pending::Elsewhere(ask)) => ask.open.is_none(),
+            _ => false,
+        };
         match asked {
-            Some(crate::remote::Question::Unsaved { name, new_song })
-                if !shown && self.unsaved.is_none() =>
-            {
-                let pc = self.remote_link().map(|(_, pc)| pc).unwrap_or_default();
-                self.ask_unsaved(Pending::Save(SaveAsk {
-                    after: After::Remote { pc },
-                    new_song,
-                    name,
-                    left: Default::default(),
-                    unwritten: false,
-                }));
+            Some(question) if !shown && self.unsaved.is_none() => {
+                self.ask_unsaved(match question {
+                    crate::remote::Question::Unsaved { name, new_song } => {
+                        let pc = self.remote_link().map(|(_, pc)| pc).unwrap_or_default();
+                        Pending::Save(SaveAsk {
+                            after: After::Remote { pc },
+                            new_song,
+                            name,
+                            left: Default::default(),
+                            unwritten: false,
+                        })
+                    }
+                    crate::remote::Question::Elsewhere { name, pc, why } => {
+                        Pending::Elsewhere(ElsewhereAsk {
+                            name,
+                            pc,
+                            refused: why,
+                            open: None,
+                        })
+                    }
+                });
                 true
             }
             None if shown => {
@@ -243,6 +259,14 @@ impl Studio {
         )
     }
 
+    /// The question about a song open on another PC, if it is that one.
+    pub(crate) fn elsewhere_question(&self) -> Option<&ElsewhereAsk> {
+        match self.unsaved.as_ref().map(|q| &q.pending) {
+            Some(Pending::Elsewhere(ask)) => Some(ask),
+            _ => None,
+        }
+    }
+
     /// The save question being asked, if it is that one.
     pub(crate) fn save_question(&self) -> Option<&SaveAsk> {
         match self.unsaved.as_ref().map(|q| &q.pending) {
@@ -255,10 +279,10 @@ impl Studio {
         let Some(q) = self.unsaved.as_mut() else {
             return false;
         };
-        let n = if matches!(q.pending, Pending::Save(_)) {
-            3
-        } else {
-            2
+        let n = match &q.pending {
+            Pending::Save(_) => 3,
+            Pending::Elsewhere(ask) if ask.refused.is_some() => 1,
+            _ => 2,
         };
         match key {
             "escape" => self.answer_unsaved(false),
@@ -351,9 +375,23 @@ fn save_buttons_in(r: Rect) -> [Rect; 3] {
         Rect::new(r.right() - 128.0, y, 112.0, 28.0),
     ]
 }
+/// 「やめる」 and 「閉じてから開く」 as the save question has its first and last; with nothing to
+/// go on to, 「やめる」 alone at the right.
+fn elsewhere_buttons_in(r: Rect, refused: bool) -> Vec<Rect> {
+    let y = r.bottom() - 44.0;
+    if refused {
+        return vec![Rect::new(r.right() - 80.0, y, 64.0, 28.0)];
+    }
+    vec![
+        Rect::new(r.right() - 200.0, y, 64.0, 28.0),
+        Rect::new(r.right() - 128.0, y, 112.0, 28.0),
+    ]
+}
 /// The buttons of the question asked, left to right.
 fn buttons_of(s: &Studio, g: &Geometry) -> Vec<Rect> {
-    if s.save_question().is_some() {
+    if let Some(ask) = s.elsewhere_question() {
+        elsewhere_buttons_in(card(g, 0.0), ask.refused.is_some())
+    } else if s.save_question().is_some() {
         save_buttons_in(card(g, extra(s))).to_vec()
     } else {
         let (back, proceed) = buttons(g, extra(s));
@@ -369,11 +407,8 @@ pub(crate) fn question_rects(g: &Geometry) -> (Rect, Rect, Rect) {
 
 /// `「name」{tail}`, the name cut on its own side to leave the tail whole when the line is
 /// `w` wide. `measure` is how wide a text comes out.
-fn named_title(name: &str, tail: &str, w: f32, mut measure: impl FnMut(&str) -> f32) -> String {
-    let tail = format!("」{tail}");
-    let room = w - measure("「") - measure(&tail);
-    let name = crate::draw::fit_text(name, room, &mut measure);
-    format!("「{name}{tail}")
+fn named_title(name: &str, tail: &str, w: f32, measure: impl FnMut(&str) -> f32) -> String {
+    around("「", name, &format!("」{tail}"), w, measure)
 }
 
 /// The deletion's question: `「name」を削除しますか`.
@@ -446,6 +481,22 @@ pub(crate) fn paint(pen: &mut Pen, s: &Studio, g: &Geometry) -> bool {
                 (DISCARD, Look::Button),
                 (save_label(ask), Look::Primary),
             ]
+        }
+        Pending::Elsewhere(ask) => {
+            let w = r.w - 32.0;
+            let title = ask.title(w, |t| pen.measure(t, FontSize::Lead, Weight::Semibold));
+            for (i, text) in title.into_iter().enumerate() {
+                let at = Rect::new(r.x + 16.0, r.y + 16.0 + 20.0 * i as f32, w, 28.0);
+                let look = Look::Clean(crate::cleanup_dialog::CleanLook::Title);
+                cells.push(Cell::new(at, look).text(text));
+            }
+            let body = ask.body(w, |t| pen.measure(t, FontSize::Caption, Weight::Semibold));
+            cells.push(Cell::new(line(68.0), Look::Label).text(body));
+            let mut labels = vec![(CANCEL, Look::Button)];
+            if ask.refused.is_none() {
+                labels.push((CLOSE_AND_OPEN, Look::Primary));
+            }
+            labels
         }
         Pending::CloseUnwritten => {
             cells[0] = cells[0].clone().text(TITLE);
@@ -527,6 +578,15 @@ pub(crate) fn said(s: &Studio, g: &Geometry) -> Option<Said> {
                 format!("{title}。{left}")
             };
             (title, vec![CANCEL, DISCARD, save_label(ask)])
+        }
+        Pending::Elsewhere(ask) => {
+            let [song, pc] = ask.title(f32::INFINITY, |_| 0.0);
+            let body = ask.body(f32::INFINITY, |_| 0.0);
+            let mut labels = vec![CANCEL];
+            if ask.refused.is_none() {
+                labels.push(CLOSE_AND_OPEN);
+            }
+            (format!("{song}{pc}。{body}"), labels)
         }
         Pending::CloseUnwritten => (TITLE.to_string(), vec!["戻る", PROCEED]),
     };

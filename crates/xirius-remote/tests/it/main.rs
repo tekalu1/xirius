@@ -4,6 +4,7 @@
 //!
 //! A test's name is `<file>::<test>`: `cargo test -p xirius-remote --test it link::`.
 
+mod close;
 mod link;
 mod lost;
 mod update;

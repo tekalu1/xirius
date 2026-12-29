@@ -24,6 +24,7 @@ impl Studio {
             | self.poll_recent_close()
             | self.poll_view()
             | self.poll_update();
+        let handed = self.poll_elsewhere();
         let opened = self.poll_opening();
         if self.opening.is_some() {
             return Idle {
@@ -43,6 +44,10 @@ impl Studio {
             // Preparation owns the song. Poll its result/cleanup even when the
             // window is minimized, without entering unrelated monitor/file I/O.
             self.poll_preparing();
+            if self.prepare_asks() {
+                // The audio a track wants may come while it waits for the answer.
+                self.follow_pool();
+            }
             return Idle {
                 changed: true,
                 went_down: false,
@@ -95,7 +100,7 @@ impl Studio {
             | self.poll_dawproject()
             | self.poll_tidy();
         Idle {
-            changed: changed | saved | opened | prefs,
+            changed: changed | saved | opened | handed | prefs,
             went_down: self.take_went_down(),
         }
     }

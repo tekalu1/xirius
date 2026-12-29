@@ -13,9 +13,11 @@
 
 use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
+use std::time::SystemTime;
 
 use serde_json::{Map, Value, json};
-use xirius_core::model::{ClipBody, Media, Project};
+use xirius_core::model::{ClipBody, Media, Project, Track};
+use xirius_core::session::holder::PcId;
 use xirius_core::session::is_external;
 use xirius_core::{Args, CmdError, CmdResult, ErrorCode, ExtContext, Output};
 
@@ -121,6 +123,7 @@ pub struct Entry {
     pub kind: &'static str,
     /// 0 when the file is not found.
     pub bytes: u64,
+    pub modified: Option<SystemTime>,
     pub exists: bool,
     /// Outside both the song's folder and its media folder.
     pub external: bool,
@@ -192,6 +195,7 @@ pub fn pool(p: &Project, dir: Option<&Path>) -> Vec<Entry> {
             Entry {
                 kind: kind_of(&u),
                 bytes: meta.as_ref().map_or(0, |m| m.len()),
+                modified: meta.as_ref().and_then(|m| m.modified().ok()),
                 exists: meta.is_some(),
                 external: dir.is_some_and(|d| is_external(&p.media, d, &u.path.to_string_lossy())),
                 file: u.file,
@@ -202,6 +206,64 @@ pub fn pool(p: &Project, dir: Option<&Path>) -> Vec<Entry> {
             }
         })
         .collect()
+}
+
+/// A file as it was found: its size and when it was written. `None` when it was not there.
+pub type Seen = Option<(u64, Option<SystemTime>)>;
+
+impl Entry {
+    pub fn seen(&self) -> Seen {
+        self.exists.then_some((self.bytes, self.modified))
+    }
+}
+
+/// The files a track plays, each as it was found just before the track was built. A track that
+/// could not be built for want of one is built again once they are all there (PRJ-036): the
+/// services that keep a folder on two PCs bring the song before its audio.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TrackFiles(BTreeMap<String, Seen>);
+
+impl TrackFiles {
+    /// By the names the song gives them: the frozen sound, or what its clips and devices play.
+    fn names(t: &Track) -> Vec<&String> {
+        if let Some(z) = &t.frozen {
+            return vec![&z.file];
+        }
+        let clips = t.clips.iter().filter(|c| !c.muted);
+        clips
+            .filter_map(|c| match &c.body {
+                ClipBody::Audio { file, .. } => Some(file),
+                _ => None,
+            })
+            .chain(
+                t.inserts
+                    .iter()
+                    .filter(|x| x.runs())
+                    .flat_map(|x| &x.samples),
+            )
+            .collect()
+    }
+
+    pub(crate) fn of(t: &Track, dir: Option<&Path>) -> TrackFiles {
+        let seen = |file: &String| {
+            let path = disk_path(file, dir).unwrap_or_else(|_| PathBuf::from(file));
+            let meta = std::fs::metadata(path).ok().filter(|m| m.is_file())?;
+            Some((meta.len(), meta.modified().ok()))
+        };
+        let names = Self::names(t).into_iter();
+        TrackFiles(names.map(|f| (f.clone(), seen(f))).collect())
+    }
+
+    /// What `t` plays, when all of it is in `pool` now and is not what it was built from: worth
+    /// building again.
+    pub fn came(&self, t: &Track, pool: &[Entry]) -> Option<TrackFiles> {
+        let there = |file: &String| {
+            let i = pool.binary_search_by(|e| e.file.cmp(file)).ok()?;
+            Some((file.clone(), Some(pool[i].seen()?)))
+        };
+        let now: Option<BTreeMap<_, _>> = Self::names(t).into_iter().map(there).collect();
+        now.map(TrackFiles).filter(|now| now != self)
+    }
 }
 
 /// The parts of `path` with `.` and `..` folded.
@@ -277,7 +339,7 @@ fn guard(dir: Option<&Path>, path: &Path, cannot: &str) -> CmdResult<()> {
     }
     if let Some(rest) = below(path, dir)
         && let Some(first) = rest.first()
-        && SONG_OWN.iter().any(|own| same(own, first))
+        && (SONG_OWN.iter().any(|own| same(own, first)) || PcId::of_folder(first).is_some())
     {
         return Err(CmdError::conflict(format!(
             "{} は曲のデータのため、{cannot}",

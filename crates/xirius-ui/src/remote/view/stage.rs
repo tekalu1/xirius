@@ -78,6 +78,8 @@ pub struct Stage {
     /// The whole songs that came.
     pub came: u64,
     pub question: Option<Question>,
+    /// The PC the host waits for to close the song it opens.
+    pub waits: Option<(String, bool)>,
     /// A link asked for is refused at once.
     pub refuse: bool,
     /// What the host said of updating it from here.
@@ -219,6 +221,12 @@ impl Source for Stage {
     }
     fn question(&self) -> Option<Question> {
         self.question.clone()
+    }
+    fn take_over(&mut self, _go: bool) {
+        self.question = None;
+    }
+    fn waits(&self) -> Option<(String, bool)> {
+        self.waits.clone()
     }
     fn answer(&mut self, choice: crate::unsaved::Choice) {
         if self.question.take().is_some() {

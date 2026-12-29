@@ -18,12 +18,15 @@
 //! - [`hello`]: the versions exchanged first.
 //! - [`update`]: while the versions differ, the device may ask the host to update itself from
 //!   its own release feed; nothing else passes until they match.
+//! - [`close`]: a device about to open a song the host has open asks the host to close it, and
+//!   takes the song as it was there.
 //!
 //! Nothing is made (no key, no folder, no socket) before [`device::Device::start`]. Xirius calls
 //! it as it starts only where the remote link is used ([`store::Store::kept`]: devices may
 //! connect, or a host is registered), and otherwise once the person lets devices connect or
 //! adds a host.
 
+pub mod close;
 pub mod code;
 pub mod device;
 pub mod frame;
@@ -39,6 +42,7 @@ pub mod state;
 pub mod store;
 pub mod update;
 
+pub use close::{CloseHandle, CloseLink, CloseState, Handed, Without};
 pub use code::{CodeError, PairCode};
 pub use device::Device;
 pub use guest::{Guest, LinkHandle, PairError, UpdateHandle};

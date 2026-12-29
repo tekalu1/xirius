@@ -30,7 +30,7 @@ reason = "遠隔でほかの PC が開いた他社のプラグインのつまみ
 
 [[host_only]]
 file = "crates/xirius-ui/src/remote/mod.rs"
-count = 10
+count = 11
 reason = "遠隔操作でこの PC がホストになる側（接続コード、登録した端末、いま操作している端末、操作の許可の入・切とその保存）。再生機ではない"
 
 [[host_only]]
@@ -100,8 +100,8 @@ reason = "他社のプラグインの窓の鍵盤が求めた再生を受け取�
 
 [[host_only]]
 file = "crates/xirius-ui/src/prepare_card.rs"
-count = 4
-reason = "プラグインの状態の保存に失敗した後の、組み直しのやり直し"
+count = 5
+reason = "プラグインの状態の保存に失敗した後の、組み直しのやり直しと、後から届いた音声のトラックの組み直し"
 
 [[host_only]]
 file = "crates/xirius-ui/src/saving.rs"

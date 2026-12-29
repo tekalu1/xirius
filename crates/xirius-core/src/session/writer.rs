@@ -30,7 +30,7 @@ use crate::store::{HistoryIndex, Manifest, Store, VersionInfo};
 const ERRORS_KEPT: usize = 20;
 
 pub(super) enum Job {
-    /// Saved cursor after adopting an external project; ordered after its step.
+    /// The step saved, ordered after the steps handed over before.
     Manifest {
         store: Store,
         manifest: Manifest,
@@ -62,14 +62,21 @@ pub(super) enum Job {
         state: Arc<Project>,
         manifest: Manifest,
     },
-    /// A state alone: the first of a history started afresh on open.
+    /// A state alone.
     State {
         store: Store,
         n: u64,
+        id: u64,
         state: Arc<Project>,
     },
     /// The blobs no kept state points to go (after a save).
-    Prune { store: Store, first: u64, last: u64 },
+    Prune {
+        store: Store,
+        first: u64,
+        last: u64,
+        /// The states below `first` stay: one of them is still to be read.
+        before: bool,
+    },
 }
 
 fn run(job: Job) -> CmdResult<()> {
@@ -79,9 +86,11 @@ fn run(job: Job) -> CmdResult<()> {
             manifest,
             saved_step,
         } => {
-            store.update_manifest(&manifest)?;
-            if store.lane != 0 {
-                store.write_lane_saved_step(saved_step)?;
+            // The manifest is every PC's: only the one whose step is in it writes it.
+            if store.is_first() {
+                store.count_version(&manifest)?;
+            } else {
+                store.write_saved_step(saved_step)?;
             }
         }
         Job::Step {
@@ -95,7 +104,7 @@ fn run(job: Job) -> CmdResult<()> {
             if let Some(b) = before {
                 store.write_index(&b)?;
             }
-            store.write_state(n, &state)?;
+            store.write_state(n, index.id(n), &state)?;
             store.write_index(&index)?;
             for abs in remove {
                 store.remove_state(abs);
@@ -121,13 +130,23 @@ fn run(job: Job) -> CmdResult<()> {
             let added = store.add_version(number(&info), &info.name, info.kind, &state)?;
             let mut manifest = manifest;
             manifest.next_version = manifest.next_version.max(number(&added) + 1);
-            store.update_manifest(&manifest)?;
+            store.count_version(&manifest)?;
             store.prune_auto(AUTO_KEEP)?;
         }
-        Job::State { store, n, state } => store.write_state(n, &state)?,
-        Job::Prune { store, first, last } => {
+        Job::State {
+            store,
+            n,
+            id,
+            state,
+        } => store.write_state(n, id, &state)?,
+        Job::Prune {
+            store,
+            first,
+            last,
+            before,
+        } => {
             // Only clearing up: the next save tries again.
-            let _ = store.prune_blobs(first, last);
+            let _ = store.prune_blobs(first, last, before);
         }
     }
     Ok(())
@@ -151,13 +170,13 @@ fn replaces(next: &Job, job: &Job) -> bool {
                 remove,
                 ..
             },
-        ) => a.dir == b.dir && a.lane == b.lane && m == n && remove.is_empty(),
+        ) => a.dir == b.dir && a.lane_id() == b.lane_id() && m == n && remove.is_empty(),
         _ => false,
     }
 }
 
 fn number(info: &VersionInfo) -> u64 {
-    info.id[1..].parse().unwrap_or(0)
+    info.own_number().unwrap_or(0)
 }
 
 #[derive(Default)]
@@ -229,6 +248,8 @@ struct Thread {
 pub(super) struct Writer {
     shared: Arc<Shared>,
     thread: Option<Thread>,
+    /// The jobs of a session that may yet not be used, kept until it is ([`Writer::release`]).
+    held: Mutex<Option<Vec<Job>>>,
 }
 
 pub(super) fn message(e: &crate::error::CmdError) -> String {
@@ -280,6 +301,12 @@ impl Writer {
     /// Hands a job over. On the spot, its error comes back; from the thread it comes later
     /// through [`Writer::take_errors`].
     pub(super) fn submit(&self, job: Job) -> CmdResult<()> {
+        let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(jobs) = held.as_mut() {
+            jobs.push(job);
+            return Ok(());
+        }
+        drop(held);
         if let Some(t) = &self.thread {
             *self
                 .shared
@@ -296,6 +323,29 @@ impl Writer {
             }
         }
         self.run_here(job)
+    }
+
+    /// Keeps the jobs from now on instead of writing them.
+    pub(super) fn hold(&self) {
+        *self.held.lock().unwrap_or_else(PoisonError::into_inner) = Some(Vec::new());
+    }
+
+    /// Writes the jobs kept since [`Writer::hold`]; false when one could not be (its error is
+    /// kept, and the next save writes the history again).
+    pub(super) fn release(&self) -> bool {
+        let held = self
+            .held
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        let mut done = true;
+        for job in held.into_iter().flatten() {
+            if let Err(e) = self.run_here(job) {
+                self.keep_error(e);
+                done = false;
+            }
+        }
+        done
     }
 
     /// A job written on the spot: its error goes back to the caller, and the next save

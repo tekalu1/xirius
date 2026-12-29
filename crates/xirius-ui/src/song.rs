@@ -675,6 +675,7 @@ impl Song {
             "folder.bus.add" => "フォルダーを新しいバスに接続".to_string(),
             "version.restore" => "バージョンを復元".to_string(),
             "project.reload" => "ほかのアプリの変更".to_string(),
+            "project.take-over" => "ほかの PC の続き".to_string(),
             "record.take.add" => "録音".to_string(),
             "track.input.set" => "入力を変更".to_string(),
             "plugin.isolation.set" => "プラグインの動かし方を変更".to_string(),
@@ -747,6 +748,11 @@ impl Song {
             return None;
         }
         self.session.dir().map(Path::to_path_buf)
+    }
+
+    /// The PC whose own place the song is open in (PRJ-036): the audio made here is named after it.
+    pub fn files_of(&self) -> Option<xirius_core::session::holder::PcId> {
+        self.session.store()?.lane_id().pc()
     }
 
     /// Where the peaks of the song's audio are kept (`peaks::store_dir`). A test's song not

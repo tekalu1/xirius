@@ -24,6 +24,12 @@ pub struct OpenId {
 #[derive(Clone, Debug)]
 pub enum OpenRequest {
     Song(PathBuf),
+    /// A song another PC has open, whose opening `opening` a person agreed to end (PRJ-036):
+    /// it goes on from what that PC left.
+    TakeOver {
+        path: PathBuf,
+        opening: String,
+    },
     /// Construct an unsaved song on the owner worker.
     Build(fn() -> crate::model::Project),
     Dawproject {
@@ -153,6 +159,7 @@ impl CreatedSong {
 
     fn publish(&mut self, candidate: Session) -> CmdResult<Session> {
         let registry = candidate.registry.clone();
+        let who = candidate.who();
         // Windows can refuse to rename a directory with open descendants.
         // Retire the private candidate before publication. Never carry its lane
         // across the unlocked publication gap: a public opener may take lane 0.
@@ -167,7 +174,9 @@ impl CreatedSong {
         // A failure to reopen leaves the complete published song untouched and
         // returns the original session. Normal lane acquisition also handles a
         // concurrent public opener without sharing its history lane.
-        Session::open_inner(&self.destination, registry, &mut None)
+        let mut song = Session::open_inner(&self.destination, registry, &who, &mut None)?;
+        song.land();
+        Ok(song)
     }
 
     fn cleanup(self) -> CmdResult<()> {
@@ -547,7 +556,7 @@ impl OpenJob {
                 let built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     let _scope = Scope::enter(report.clone());
                     let path = match &request {
-                        OpenRequest::Song(path) => path,
+                        OpenRequest::Song(path) | OpenRequest::TakeOver { path, .. } => path,
                         OpenRequest::Version { destination, .. }
                         | OpenRequest::CopyVersion { destination, .. } => destination,
                         OpenRequest::Dawproject { path, .. } => path,
@@ -575,7 +584,8 @@ impl OpenJob {
                     }
                     match &request {
                         OpenRequest::Build(build) => {
-                            return Ok(Session::with_registry(build(), old.registry.clone()));
+                            return Ok(Session::with_registry(build(), old.registry.clone())
+                                .on_pc(old.pc()));
                         }
                         OpenRequest::Dawproject { path, media } => {
                             // A unique child, never the caller's directory, is our cleanup boundary.
@@ -602,12 +612,18 @@ impl OpenJob {
                                 .map_err(CmdError::io)?;
                             check()?;
                             delivery.skipped = Some(got.skipped);
-                            return Ok(Session::with_registry(got.project, old.registry.clone()));
+                            return Ok(Session::with_registry(got.project, old.registry.clone())
+                                .on_pc(old.pc()));
                         }
                         _ => {}
                     }
+                    let mut who = old.who();
                     let path = match &request {
                         OpenRequest::Song(path) => path,
+                        OpenRequest::TakeOver { path, opening } => {
+                            who.agreed = Some(opening.clone());
+                            path
+                        }
                         OpenRequest::Build(_) | OpenRequest::Dawproject { .. } => unreachable!(),
                         OpenRequest::Version { id, destination }
                         | OpenRequest::CopyVersion { id, destination } => {
@@ -622,9 +638,11 @@ impl OpenJob {
                         delivery.loan = old.lane.take();
                     }
                     let mut song =
-                        Session::open_inner(path, old.registry.clone(), &mut delivery.loan)?;
+                        Session::open_inner(path, old.registry.clone(), &who, &mut delivery.loan)?;
+                    // One from another PC is put together from what was saved already.
                     if report.from_saved.load(Ordering::Relaxed)
                         && matches!(request, OpenRequest::Song(_))
+                        && !song.arriving()
                     {
                         song.start_from_saved()?;
                     }
@@ -639,7 +657,7 @@ impl OpenJob {
                 }
                 let _retirement = Scope::enter(report.clone());
                 let handoff_path = match &request {
-                    OpenRequest::Song(path) => path,
+                    OpenRequest::Song(path) | OpenRequest::TakeOver { path, .. } => path,
                     OpenRequest::Version { destination, .. }
                     | OpenRequest::CopyVersion { destination, .. } => destination,
                     OpenRequest::Dawproject { path, .. } => path,
@@ -674,6 +692,9 @@ impl OpenJob {
                         }
                     }
                 }
+                if committed && let Some(candidate) = &mut delivery.candidate {
+                    candidate.land();
+                }
                 if committed && matches!(request, OpenRequest::CopyVersion { .. }) {
                     // Publication owns only the new copy. No old extensions, writer,
                     // history, request or lane is moved into that copy.
@@ -691,7 +712,7 @@ impl OpenJob {
                             registry: &candidate.registry,
                             audition: None,
                             work_copy: false,
-                            lane: candidate.lane.as_ref().map(|l| l.k),
+                            lane: candidate.lane.as_ref().map(|l| l.id),
                             uses: candidate.uses.id(),
                         };
                         for extension in &mut old.extensions {
@@ -835,11 +856,20 @@ pub(crate) mod io {
         super::before("write", path.as_ref())?;
         std::fs::write(path, bytes)
     }
-    pub fn exists(path: &Path) -> bool {
-        metadata(path).is_ok()
+    /// Whether an error says that nothing is there: no such name, or a file where a folder of the
+    /// path would be. Windows says the first for both.
+    pub fn none_there(kind: std::io::ErrorKind) -> bool {
+        use std::io::ErrorKind::{NotADirectory, NotFound};
+        matches!(kind, NotFound | NotADirectory)
     }
-    pub fn is_file(path: &Path) -> bool {
-        metadata(path).is_ok_and(|m| m.is_file())
+    /// Whether `path` is there. An error when that cannot be told: a file a service holds, or on
+    /// a drive that does not answer, is not one that is gone.
+    pub fn there(path: &Path) -> std::io::Result<bool> {
+        match metadata(path) {
+            Ok(_) => Ok(true),
+            Err(e) if none_there(e.kind()) => Ok(false),
+            Err(e) => Err(e),
+        }
     }
 }
 

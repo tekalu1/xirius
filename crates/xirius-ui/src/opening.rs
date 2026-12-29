@@ -1,4 +1,5 @@
 //! PRJ-029: one nonblocking replacement boundary for the window and its MCP connection.
+use crate::elsewhere::Ahead;
 use crate::studio::{FileRequest, Geometry, Studio};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::TryRecvError;
@@ -47,6 +48,8 @@ pub(crate) struct Opening {
     command: Option<PreparedOpen>,
     replace: bool,
     pub job: Option<OpenJob>,
+    /// What comes ahead of reading the song: another PC may have it open (PRJ-036).
+    pub(crate) ahead: Ahead,
     id: OpenId,
     pending: Option<OpenRequest>,
     pull: Option<xirius_session::plugins::StatePull>,
@@ -146,6 +149,9 @@ impl Opening {
         }
     }
     pub fn detail(&self) -> String {
+        if let Some((pc, rest)) = self.ahead.line().filter(|_| !self.cancelled) {
+            return format!("{pc}{rest}");
+        }
         if self.status.reads == 0
             && !self.cancelled
             && matches!(self.status.stage, "writer" | "lock")
@@ -154,6 +160,46 @@ impl Opening {
         }
         format!("{} {} ファイル", self.state(), count(self.status.reads))
     }
+    /// The folder of the song it opens, until it is read.
+    pub(crate) fn dir(&self) -> Option<&Path> {
+        match &self.pending {
+            Some(OpenRequest::Song(path) | OpenRequest::TakeOver { path, .. }) => Some(path),
+            _ => None,
+        }
+    }
+
+    /// The person agreed: the song is taken from the PC that has it (PRJ-036).
+    pub(crate) fn take_over(&mut self) {
+        if let Ahead::Agreed(mark) = &self.ahead
+            && let Some(path) = self.dir().map(Path::to_path_buf)
+        {
+            self.pending = Some(OpenRequest::TakeOver {
+                path,
+                opening: mark.opening.clone(),
+            });
+        }
+    }
+
+    /// `ahead` as the card says it, with the song's `name` under it.
+    pub(crate) fn show_ahead(&mut self, ahead: Ahead, name: PathBuf) {
+        self.ahead = ahead;
+        self.status.current = name;
+        let said = self.detail();
+        if self.can_cancel() && self.announcement != said {
+            self.announcement = said;
+        }
+    }
+
+    /// The song open here was let go of already (PRJ-036): the start screen's empty one takes
+    /// its place, and nothing is asked or taken of it.
+    pub(crate) fn song_gone(&mut self) {
+        self.asked = true;
+        self.to_home = true;
+        if let Some(pull) = self.pull.take() {
+            pull.cancel();
+        }
+    }
+
     fn update(&mut self, now: Instant, reduced: bool) {
         if self.cancelled {
             return;
@@ -275,6 +321,9 @@ impl Studio {
             return false;
         }
         let replace = !matches!(&request, Request::Core(OpenRequest::CopyVersion { .. }));
+        // A command (the AI's, a script's) asks nobody: of a song another PC has open, it is
+        // told that PC's name.
+        let asks = !matches!(&request, Request::Core(_));
         let (request, sample) = match request {
             Request::File(FileRequest::OpenVersion(id), destination) => {
                 (OpenRequest::Version { id, destination }, false)
@@ -300,33 +349,15 @@ impl Studio {
             self.warn(e.clone(), None);
             return false;
         }
-        // A device's knob still turning belongs to the song being left, on every way out
-        // (N-par-1); not when the open is refused, nor when a version's copy leaves it open.
-        if replace {
-            self.device_sweep_end();
-            // Not every way out passes the keeping (closing to the start screen does not).
-            self.keep.abandon = self.empty_draft();
-        }
-        if let OpenRequest::Song(path) = &request {
-            self.stop_tidy(path);
-        }
-        self.transport.pause();
-        self.pc_keys_release();
-        self.roll.cancel();
         self.popup = None;
         self.palette = None;
-        self.preparing = None;
         self.clear_error();
-        // Both remote and local owner requests return identified value receipts;
-        // state collection never enters an SDK on the window thread.
-        // Writer flush and candidate construction belong to OpenJob.
-        // A version command copies an existing snapshot; it must not turn live
-        // plugin state into new edits on the song that remains open.
-        let pull = if replace {
-            self.transport.host_mut().map(|h| h.begin_pull_states())
+        let ahead = if asks {
+            Ahead::of(&request, self)
         } else {
-            None
+            Ahead::Clear
         };
+        let looks = matches!(ahead, Ahead::Looking(_));
         self.open_generation += 1;
         let id = OpenId {
             job: self.open_generation,
@@ -338,14 +369,12 @@ impl Studio {
             replace,
             job: None,
             id,
+            ahead,
             pending: Some(request),
-            pull,
+            pull: None,
             after: None,
             since: now,
-            status: OpenStatus {
-                stage: "writer",
-                ..Default::default()
-            },
+            status: OpenStatus::default(),
             cancelled: false,
             adopting: false,
             confirm_close: false,
@@ -362,7 +391,43 @@ impl Studio {
             closing,
             mcp: None,
         });
+        if !looks {
+            self.leave_for_open();
+        }
         true
+    }
+
+    /// The open goes on: the song open here begins to be left, or only copied from.
+    pub(crate) fn leave_for_open(&mut self) {
+        let Some(mut open) = self.opening.take() else {
+            return;
+        };
+        // A device's knob still turning belongs to the song being left, on every way out
+        // (N-par-1); not when the open is refused, nor when a version's copy leaves it open.
+        if open.replace {
+            self.device_sweep_end();
+            // Not every way out passes the keeping (closing to the start screen does not).
+            self.keep.abandon = self.empty_draft();
+        }
+        if let Some(path) = open.dir() {
+            self.stop_tidy(path);
+        }
+        self.transport.pause();
+        self.pc_keys_release();
+        self.roll.cancel();
+        self.preparing = None;
+        // Both remote and local owner requests return identified value receipts;
+        // state collection never enters an SDK on the window thread.
+        // Writer flush and candidate construction belong to OpenJob.
+        // A version command copies an existing snapshot; it must not turn live
+        // plugin state into new edits on the song that remains open.
+        if open.replace {
+            open.pull = self.transport.host_mut().map(|h| h.begin_pull_states());
+        }
+        // The plug-ins are waited for from now.
+        open.since = crate::wait::now();
+        open.status.stage = "writer";
+        self.opening = Some(open);
     }
     pub(crate) fn after_open(&mut self, after: impl FnOnce(&mut Studio) + 'static) {
         self.opening.as_mut().expect("an open request").after = Some(Box::new(after));
@@ -526,6 +591,11 @@ impl Studio {
                 }
                 return true;
             }
+            // PRJ-036: before anything of the song open here is touched.
+            if self.poll_look() {
+                return true;
+            }
+            let open = self.opening.as_mut().unwrap();
             // PRJ-035: the plugins that fail or are late keep the state the song has for them;
             // the wait is over the frames, never inside a callback.
             let mut left = crate::left_out::Left::default();
@@ -570,6 +640,11 @@ impl Studio {
                 self.ask_save(crate::unsaved::After::Open(Box::new(open)), new_song, left);
                 return true;
             }
+            // The PC that has the song is asked last: nothing here can call the open off by now
+            // but the person.
+            if self.poll_ask() {
+                return true;
+            }
             let open = self.opening.as_mut().unwrap();
             let session = self.song.take_session_for_save();
             let started = if let Some(command) = &open.command {
@@ -579,7 +654,8 @@ impl Studio {
                 let request = open.pending.take().unwrap();
                 // A song kept by the person starts from what was last saved (PRJ-032); a draft
                 // has nothing saved to start from and goes on where it was.
-                let from_saved = matches!(&request, OpenRequest::Song(path)
+                let from_saved = matches!(&request,
+                    OpenRequest::Song(path) | OpenRequest::TakeOver { path, .. }
                     if !self.keep.is_draft_dir(path));
                 if from_saved {
                     OpenJob::start_from_saved(session, request, open.id)
@@ -661,6 +737,9 @@ impl Studio {
         {
             after(self);
         }
+        if result.is_ok() && open.replace {
+            self.tell_arrival();
+        }
         if let Some(job) = open.mcp.take() {
             job.answer(result.and_then(|()| {
                 command_result
@@ -740,6 +819,14 @@ impl Studio {
         if let Some(job) = open.mcp.take() {
             job.answer(Err(error));
         }
+    }
+
+    /// The song cannot be opened, and nothing of the one open here was touched: `why` is said.
+    pub(crate) fn open_not_begun(&mut self, why: &str) {
+        if let Some(open) = self.opening.take() {
+            self.abandon_state_open(open);
+        }
+        self.warn(why.into(), None);
     }
 
     fn open_preflight_failed(&mut self, error: CmdError) {

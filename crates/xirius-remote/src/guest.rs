@@ -18,6 +18,7 @@ use tokio::{
 };
 
 use crate::{
+    close::{self, CloseHandle, CloseState, Without},
     code::PairCode,
     frame::{FrameReader, FrameWriter, HANDSHAKE_LIMIT},
     hello::{Hello, HelloReply},
@@ -270,6 +271,28 @@ impl Guest {
             stop: stop_tx,
         }
     }
+
+    /// Asks `host` to close the song it has open as `opening` (its mark in the song's folder
+    /// says so) and to hand it over ([`crate::close`]). One attempt, given up after
+    /// [`Options::attempt_timeout`] while the host is not reached, and once it is after
+    /// [`Options::handshake_timeout`] without a word: the song is then opened from what is in
+    /// the folder.
+    pub fn close_song(&self, host: PublicKey, opening: &str) -> CloseHandle {
+        let (state_tx, state) = watch::channel(CloseState::Connecting);
+        let (stop, mut stop_rx) = watch::channel(false);
+        let inner = self.inner.clone();
+        let ask = close::Ask {
+            opening: opening.to_owned(),
+        };
+        tokio::spawn(async move {
+            let end = tokio::select! {
+                end = inner.close_song(host, ask, &state_tx) => end,
+                _ = stopped(&mut stop_rx) => CloseState::Without(Without::Stopped),
+            };
+            state_tx.send_replace(end);
+        });
+        CloseHandle { state, stop }
+    }
 }
 
 /// An update asked of a host, or watched there.
@@ -339,6 +362,7 @@ async fn run_update(
     let greeting = Greeting {
         hello: inner.options.hello.clone(),
         update: Some(ask),
+        close: None,
     };
     let answer = timeout(inner.options.handshake_timeout, async {
         let (send, recv) = conn.open_bi().await.map_err(|_| LinkError::Closed)?;
@@ -453,6 +477,64 @@ impl Inner {
         addr
     }
 
+    /// One ask to close a song, to its end.
+    async fn close_song(
+        &self,
+        host: PublicKey,
+        ask: close::Ask,
+        state: &watch::Sender<CloseState>,
+    ) -> CloseState {
+        let without = |code: Option<CloseCode>| {
+            CloseState::Without(match code {
+                Some(CloseCode::UnknownKey | CloseCode::Revoked) => Without::NotRegistered,
+                _ => Without::NotReached,
+            })
+        };
+        let greeting = Greeting {
+            hello: self.options.hello.clone(),
+            update: None,
+            close: Some(ask),
+        };
+        // Reaching the host is bounded as one attempt of a link is, its answer included.
+        let reached = timeout(self.options.attempt_timeout, async {
+            let conn = match self
+                .endpoint
+                .connect(self.addr_of(host, None), REMOTE_ALPN)
+                .await
+            {
+                Ok(conn) => Leaving(conn),
+                Err(e) => return Err(without(CloseCode::of_connect(&e))),
+            };
+            let answer = async {
+                let (send, recv) = conn.0.open_bi().await.map_err(|_| LinkError::Closed)?;
+                let mut tx = FrameWriter::new(send, HANDSHAKE_LIMIT);
+                let mut rx = FrameReader::new(recv, HANDSHAKE_LIMIT);
+                tx.write_json(&greeting).await?;
+                let reply = rx.read_json::<HelloReply>().await?;
+                Ok::<_, LinkError>((tx, rx, reply))
+            }
+            .await;
+            match answer {
+                Ok((tx, rx, Some(HelloReply::Closing { .. }))) => Ok((conn, tx, rx)),
+                Ok((_, _, Some(HelloReply::Version { .. }))) => {
+                    Err(CloseState::Without(Without::Version))
+                }
+                _ => Err(without(
+                    conn.0.close_reason().as_ref().and_then(CloseCode::of),
+                )),
+            }
+        })
+        .await;
+        // `tx` is only held: a stream let go would tell the host the device left.
+        let (_conn, _tx, mut rx) = match reached {
+            Ok(Ok(reached)) => reached,
+            Ok(Err(end)) => return end,
+            Err(_) => return CloseState::Without(Without::NotReached),
+        };
+        state.send_replace(CloseState::Closing);
+        close::take(&mut rx, self.options.handshake_timeout, state).await
+    }
+
     async fn attempt(&self, host: PublicKey) -> Attempt {
         let addr = self.addr_of(host, None);
         // The whole attempt is bounded by the caller ([`Options::attempt_timeout`]).
@@ -503,6 +585,15 @@ impl Inner {
                 Attempt::from_code(code)
             }
         }
+    }
+}
+
+/// A connection closed however the work on it ends, given up in the middle included.
+struct Leaving(Connection);
+
+impl Drop for Leaving {
+    fn drop(&mut self) {
+        self.0.close(CloseCode::Normal.var(), b"");
     }
 }
 

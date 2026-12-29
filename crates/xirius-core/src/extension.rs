@@ -32,7 +32,7 @@ pub struct ExtContext<'a> {
     pub audition: Option<(&'a Arc<Project>, &'a Arc<Project>)>,
     /// The history lane the session holds in its song folder (PRJ-023): with
     /// [`others_open`](crate::session::others_open), whether another process has the song open.
-    pub lane: Option<u32>,
+    pub lane: Option<crate::store::LaneId>,
     /// The session's id among those whose files [`crate::in_use`] notes.
     pub uses: u64,
 }
@@ -44,6 +44,12 @@ pub trait Extension: Send {
     /// Whether a window is there to do what the screen alone can (a key action, a view
     /// change). The CLI's extensions leave this false.
     fn has_screen(&self) -> bool {
+        false
+    }
+
+    /// Whether it is at work the song must stay for: a recording, an export. A song another PC
+    /// took is let go once that ends (PRJ-036).
+    fn at_work(&self) -> bool {
         false
     }
 

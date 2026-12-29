@@ -53,6 +53,16 @@ impl Left {
         self.ara || self.plugins.iter().any(|p| p.touched)
     }
 
+    /// Whose edits those are, as a notice names them.
+    pub fn held_by(&self) -> String {
+        let held = self.plugins.iter().filter(|p| p.touched);
+        let held: Vec<LeftOut> = held.cloned().collect();
+        if held.is_empty() {
+            return "プラグイン".into();
+        }
+        names(&held, NAMED)
+    }
+
     /// Once the answers were to go in the song: one that went out of date just before is left
     /// out too, and all of them when they did not go in. The song is as it was then, and is
     /// saved; a disk that cannot be written says so itself.

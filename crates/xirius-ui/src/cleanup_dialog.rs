@@ -330,7 +330,7 @@ fn read_view(
     xirius_core::io_test::before("cleanup_list", &dir).map_err(|e| e.to_string())?;
     let own = xirius_session::cleanup::Own {
         uses: Some(uses),
-        lane: None,
+        ..Default::default()
     };
     // design-lint: allow(ui-blocking-io) PRJ-031 review: worker-only browser transaction/read helper or cleanup read_view; UI only submits and polls.
     let found = xirius_session::cleanup::unused(&project, &dir, own).map_err(|e| e.to_string())?;

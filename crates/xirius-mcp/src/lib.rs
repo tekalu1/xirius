@@ -90,10 +90,14 @@ fn close(session: &Arc<Mutex<Session>>, opts: &ServeOptions) {
     let Ok(mut s) = session.lock() else {
         return;
     };
-    if s.dir().is_none() || s.registry().get("project.cleanup").is_none() {
+    // Another PC's work on the song may not have come, and may use what nothing here does.
+    if s.dir().is_none_or(xirius_core::session::holder::shared)
+        || s.registry().get("project.cleanup").is_none()
+    {
         return;
     }
-    match s.run("project.cleanup", &Map::new(), &RunOptions::human()) {
+    let own = Map::from_iter([("own".to_string(), true.into())]);
+    match s.run("project.cleanup", &own, &RunOptions::human()) {
         Ok(r) if r.data["moved"].as_array().is_some_and(|m| !m.is_empty()) => {
             eprintln!("{}", r.message);
         }

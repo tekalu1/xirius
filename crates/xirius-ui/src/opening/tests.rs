@@ -103,8 +103,13 @@ fn every_entry_returns_before_worker_io_and_blocks_input_before_the_veil() {
                 .unwrap()
                 .visible(since + Duration::from_millis(200))
         );
-        s.poll_opening();
-        entered.recv_timeout(Duration::from_secs(10)).expect(entry);
+        // The marks of the other PCs are read ahead of it, on a thread of their own (PRJ-036).
+        let end = Instant::now() + Duration::from_secs(10);
+        while entered.try_recv().is_err() {
+            assert!(Instant::now() < end, "{entry}");
+            s.poll_opening();
+            std::thread::yield_now();
+        }
         assert!(s.tick());
         assert!(s.idle().changed);
         assert!(!s.run_command("track.add.audio", json!({"name":"blocked"})));

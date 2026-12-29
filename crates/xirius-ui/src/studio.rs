@@ -823,6 +823,8 @@ pub struct Studio {
     pub(crate) unsaved: Option<crate::unsaved::Question>,
     /// What 「保存…」 on a new song left waiting for the place it is saved to (PRJ-033).
     pub(crate) save_as_after: Option<crate::unsaved::After>,
+    /// The PCs that wait for the song open here (PRJ-036).
+    pub(crate) handing: crate::elsewhere::Handing,
     /// UI-351: the draft the start list is deleting, until the worker has said.
     pub(crate) draft_removal: Option<crate::home::delete::Removal>,
     /// The watch on the song's file for another app's save ([`crate::other_change`], UI-289).
@@ -1024,6 +1026,7 @@ impl Studio {
             saving: None,
             unsaved: None,
             save_as_after: None,
+            handing: Default::default(),
             draft_removal: None,
             opening: None,
             open_generation: 0,

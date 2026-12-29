@@ -20,7 +20,7 @@ struct Reply {
 
 pub(super) struct Monitor {
     dir: PathBuf,
-    lane: u32,
+    lane: xirius_core::store::LaneId,
     send: SyncSender<Request>,
     receive: Receiver<Reply>,
     _owner: Job<()>,
@@ -37,7 +37,7 @@ impl Monitor {
         let (send, requests) = mpsc::sync_channel::<Request>(1);
         let (replies, receive) = mpsc::sync_channel(1);
         let dir = store.dir.clone();
-        let lane = store.lane;
+        let lane = store.lane_id();
         let owner = Job::spawn("external project watcher", move || {
             let mut watch = Watch::new(store.dir.clone());
             let mut heard = Some(Instant::now());
@@ -105,7 +105,7 @@ impl Studio {
             .other
             .window
             .as_ref()
-            .is_none_or(|m| m.dir != store.dir || m.lane != store.lane)
+            .is_none_or(|m| m.dir != store.dir || m.lane != store.lane_id())
         {
             self.other = OtherChange::default();
             match Monitor::start(store) {

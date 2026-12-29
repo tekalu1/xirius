@@ -282,6 +282,8 @@ until the process ends; it is copied under `target/` (`xirius_test_vst3::copies_
 
 `scripts/ci_tests.py` runs the tests with a temporary folder of the run's own, and with the
 variables the programs find the person's folders by pointed at an empty folder of the run's own,
+and with `XIRIUS_PC_ID` set (a program that opens a song otherwise keeps this PC's id in
+`pc-id` there, PRJ-036; two values make one PC two),
 as on a PC where Xirius never ran: `LOCALAPPDATA` and `APPDATA` on Windows; `HOME` on macOS, with
 `CARGO_HOME` and `RUSTUP_HOME` left naming cargo's and rustup's folders; `XDG_CONFIG_HOME` and
 `XDG_CACHE_HOME` elsewhere. A test cannot reach the person's folders that way, and a file it makes

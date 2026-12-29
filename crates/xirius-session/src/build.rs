@@ -35,6 +35,7 @@ use xirius_params::Kind;
 use xirius_plugins::Catalog;
 
 use crate::clap_plugins::is_hosted;
+use crate::file_ops::TrackFiles;
 use crate::graph::{DISCARD, Graph, Mix, Scope, Select, Structure, db_to_gain, song_end_tick};
 use crate::plugins::{Isolation, OpenTime, PluginLoader};
 use crate::rack_row::{BranchMix, Slot};
@@ -198,6 +199,8 @@ pub struct PreparationFailure {
     pub track: Option<xirius_core::id::TrackId>,
     pub name: String,
     pub reason: String,
+    /// What the track was built from.
+    pub files: TrackFiles,
 }
 
 fn preparation_reason(name: &str, warnings: &[String]) -> String {
@@ -219,6 +222,8 @@ fn preparation_reason(name: &str, warnings: &[String]) -> String {
 pub struct Builder {
     strict_preparation: bool,
     unavailable: BTreeMap<xirius_core::id::TrackId, String>,
+    /// The tracks something was wrong with when they were last built, and what from.
+    tried: BTreeMap<xirius_core::id::TrackId, TrackFiles>,
     retry_keep: BTreeMap<xirius_core::id::TrackId, usize>,
     live_inserts: BTreeMap<xirius_core::id::TrackId, (usize, Vec<PluginId>)>,
     rate: u32,
@@ -248,6 +253,7 @@ impl Builder {
         Builder {
             strict_preparation: false,
             unavailable: BTreeMap::new(),
+            tried: BTreeMap::new(),
             retry_keep: BTreeMap::new(),
             live_inserts: BTreeMap::new(),
             rate,
@@ -268,6 +274,48 @@ impl Builder {
 
     pub fn unavailable(&self) -> &BTreeMap<xirius_core::id::TrackId, String> {
         &self.unavailable
+    }
+
+    /// Builds `tracks`, which were left out, again: one that fails is left out as before, and
+    /// says so in [`Built::failures`].
+    pub(crate) fn try_again(&mut self, tracks: &BTreeSet<xirius_core::id::TrackId>) {
+        self.strict_preparation = !tracks.is_empty();
+        self.unavailable.retain(|id, _| !tracks.contains(id));
+    }
+
+    pub(crate) fn tried(&self) -> &BTreeMap<xirius_core::id::TrackId, TrackFiles> {
+        &self.tried
+    }
+
+    pub(crate) fn set_tried(&mut self, tried: BTreeMap<xirius_core::id::TrackId, TrackFiles>) {
+        self.tried = tried;
+    }
+
+    fn note_tried(&mut self, id: xirius_core::id::TrackId, files: &TrackFiles, wrong: bool) {
+        if wrong {
+            self.tried.insert(id, files.clone());
+        } else {
+            self.tried.remove(&id);
+        }
+    }
+
+    /// [`Builder::timeline`] for a track that plays, keeping what it was built from when
+    /// something is wrong with it.
+    pub(crate) fn live_timeline(
+        &mut self,
+        p: &Project,
+        t: &Track,
+        tmap: &TempoMap,
+        warnings: &mut Vec<String>,
+    ) -> Timeline {
+        if self.unavailable.contains_key(&t.id) {
+            return Timeline::default();
+        }
+        let files = TrackFiles::of(t, self.dir.as_deref());
+        let before = warnings.len();
+        let timeline = self.timeline(p, t, tmap, warnings);
+        self.note_tried(t.id, &files, warnings.len() > before);
+        timeline
     }
 
     /// Reuse complete independent tracks in the unpublished candidate. Keyed
@@ -458,6 +506,8 @@ impl Builder {
             }
             let warning_start = warnings.len();
             let unavailable = self.unavailable.contains_key(id);
+            // As they are before any of them is read: one that comes meanwhile is a change.
+            let files = TrackFiles::of(t, self.dir.as_deref());
             track(t.id, false);
             let (shape, strip) = (&structure.tracks[i], &mix.tracks[i]);
             let included = scope.includes(*id);
@@ -559,8 +609,12 @@ impl Builder {
                         track: Some(*id),
                         name: t.name.clone(),
                         reason,
+                        files: files.clone(),
                     });
                 }
+            }
+            if !unavailable {
+                self.note_tried(*id, &files, warnings.len() > warning_start);
             }
             if self.unavailable.contains_key(id) {
                 spec.unavailable = true;
@@ -616,6 +670,7 @@ impl Builder {
                         track: Some(shape.id),
                         name: name.clone(),
                         reason,
+                        files: TrackFiles::default(),
                     });
                 }
             }
@@ -654,6 +709,7 @@ impl Builder {
                     track: None,
                     name: "マスター".into(),
                     reason: preparation_reason("master", &warnings[warning_start..]),
+                    files: TrackFiles::default(),
                 });
             }
         }
@@ -705,11 +761,12 @@ impl Builder {
 
     /// Copy material cache handles, never SDK instances or controller ownership.
     pub(crate) fn material_copy(&self) -> impl FnOnce() -> Builder + Send + 'static {
-        let (rate, dir, cache, unavailable, owner, ara) = (
+        let (rate, dir, cache, unavailable, tried, owner, ara) = (
             self.rate,
             self.dir.clone(),
             self.cache.clone(),
             self.unavailable.clone(),
+            self.tried.clone(),
             self.owner,
             self.ara.clone(),
         );
@@ -717,6 +774,7 @@ impl Builder {
             let mut builder = Builder::new(rate, dir);
             builder.cache = cache;
             builder.unavailable = unavailable;
+            builder.tried = tried;
             builder.owner = owner;
             builder.ara = ara;
             builder

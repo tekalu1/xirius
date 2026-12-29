@@ -1070,7 +1070,7 @@ impl Transport {
     pub fn record(
         &mut self,
         p: &Project,
-        dir: Option<PathBuf>,
+        song: Option<(PathBuf, Option<xirius_core::session::holder::PcId>)>,
         plan: xirius_session::punch::Plan,
         playhead: Tick,
         midi: bool,
@@ -1082,6 +1082,7 @@ impl Transport {
         if !crate::audition::halt_ready() || !crate::audition::release_output_ready() {
             return Err(PREVIEW_CLOSING.into());
         }
+        let (dir, pc) = song.map_or((None, None), |(dir, pc)| (Some(dir), pc));
         let mode = self.mode;
         let prefs = self.io_prefs.clone();
         let midimap = self.midimap.clone();
@@ -1108,6 +1109,7 @@ impl Transport {
                 prefs.number("audio.record-offset"),
                 prefs.number("midi.input-offset"),
             ],
+            pc,
             ..RecordOptions::default()
         };
         let device = mode == OutputMode::Device;
@@ -1889,7 +1891,8 @@ impl Studio {
             .lock()
             .map_or(0, |s| s.prefs.number("audio.count-in").max(0.0) as u32);
         let from = (!self.transport.playing).then(|| plan.at.unwrap_or(at));
-        match self.transport.record(&p, dir, plan, at, midi, count_in) {
+        let song = dir.map(|dir| (dir, self.song.files_of()));
+        match self.transport.record(&p, song, plan, at, midi, count_in) {
             Ok(warnings) => {
                 // The playhead goes to where the song plays from (the pre-roll or the range).
                 if let Some(from) = from {
@@ -3602,12 +3605,13 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         assert_eq!(s.close_window_song(), Ok(()));
+        // That of the song open then is over: only the one the drive holds is still running, and
+        // it runs until the drive answers, however long it is waited for.
+        crate::tidy::wait_ended(&other.0);
         let dir = Scratch::new("tidy-late-cache");
         let later = dir.0.join("tidy-later.txt");
-        let t = Instant::now();
         let mut said = Vec::new();
-        let n = s.wait_tidy(Duration::from_millis(300), &later, &mut |e| said.push(e));
-        assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
+        let n = s.wait_tidy(Duration::ZERO, &later, &mut |e| said.push(e));
         assert_eq!(n, 0);
         assert!(said.is_empty(), "{said:?}");
         assert!(!s.is_tidying());
@@ -3616,12 +3620,8 @@ mod tests {
         assert_eq!(kept, std::slice::from_ref(&song.0));
         // Once the drive answers, the file it was moving goes; the next is left.
         open.store(true, Ordering::SeqCst);
-        let t = Instant::now();
-        while in_bin() == 0 {
-            assert!(t.elapsed() < Duration::from_secs(60));
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        std::thread::sleep(Duration::from_millis(200));
+        crate::tidy::wait_ended(&song.0);
+        assert_eq!(in_bin(), 1);
         assert_eq!((asked.load(Ordering::SeqCst), strays()), (1, 1));
         s.transport.reset();
         drop(s);

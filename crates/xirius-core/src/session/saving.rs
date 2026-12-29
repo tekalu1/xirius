@@ -102,15 +102,16 @@ impl Session {
     /// Worker forks use save_preview instead and remain executable.
     pub fn presentation_snapshot(&self) -> Session {
         let mut preview = self.save_preview();
-        preview.unavailable = true;
+        preview.unavailable = Some(broken());
         preview
     }
     /// A presentation copy with no writer, locks or extensions. The screen must not edit it.
     /// Dropping it cannot remove the real session's marker.
     pub fn save_preview(&self) -> Session {
         let mut preview = Session::from_project((*self.current).clone());
-        preview.unavailable = self.unavailable;
+        preview.unavailable = self.unavailable.clone();
         preview.registry = self.registry.clone();
+        preview.pc = self.pc.clone();
         preview.hist = self.hist.clone();
         preview.group = self.group;
         preview.turn = self.turn;
@@ -148,8 +149,12 @@ impl Session {
             let mut total = 0;
             if let Some(store) = &self.store {
                 for version in store.list_versions()? {
-                    total += fs::metadata(store.dir.join(format!("versions/{}.json", version.id)))?
-                        .len();
+                    match fs::metadata(store.dir.join(store.version_rel(&version.id)?)) {
+                        Ok(m) => total += m.len(),
+                        // Another PC's that has not come is not copied either.
+                        Err(_) if version.own_number().is_none() => {}
+                        Err(e) => return Err(e.into()),
+                    }
                 }
             }
             let mut names = std::collections::BTreeSet::new();
@@ -395,7 +400,7 @@ mod tests {
         session.save_as(&dir).unwrap();
         drop(session.save_preview());
         assert!(dir.join("session.lock").exists());
-        assert_eq!(session.lane.as_ref().unwrap().k, 0);
+        assert_eq!(session.lane.as_ref().unwrap().id.k, 0);
     }
 
     #[test]

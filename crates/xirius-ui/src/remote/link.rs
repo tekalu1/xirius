@@ -8,13 +8,14 @@ use std::time::Instant;
 use serde_json::{Map, Value};
 use xirius_core::delta::SongDelta;
 use xirius_core::model::Project;
-use xirius_remote::proto::{self, Bulk, Heard, Malformed, ToHost, ToNear};
+use xirius_remote::proto::{self, Bulk, Elsewhere, Heard, Malformed, ToHost, ToNear};
 use xirius_session::remote_audio::receive::{MAX_MS, RELAY_MAX_MS};
 
 use super::host::{Operated, Outgoing};
 use super::update::near::Wanted;
 use super::wire::{Event, Frame, Wire};
 use super::{DeviceId, Opening, Question, SongRow};
+use crate::elsewhere::THIS_PC;
 use crate::studio::Studio;
 
 /// The host's end of a session.
@@ -152,6 +153,9 @@ pub(crate) struct NearLink {
     pub(crate) songs: Vec<SongRow>,
     pub(crate) opening: Option<Opening>,
     pub(crate) question: Option<Question>,
+    /// The PC the host waits for to close the song it opens: its name, and whether it was
+    /// reached (PRJ-036).
+    pub(crate) waits: Option<(String, bool)>,
     /// Edits dropped: the host's song changed first (by itself, or while the link was down),
     /// and they no longer applied.
     pub(crate) dropped: usize,
@@ -216,6 +220,7 @@ impl NearLink {
             songs: Vec::new(),
             opening: None,
             question: None,
+            waits: None,
             dropped: 0,
             closed: false,
             asks: vec![ToHost::Songs],
@@ -454,6 +459,7 @@ impl Studio {
         // What was opening is not coming, and what the host asked is not waited for.
         link.opening = None;
         link.question = None;
+        link.waits = None;
         if let Some((shadow, _)) = self.song.shadow_mut() {
             shadow.lose_link();
         }
@@ -527,6 +533,7 @@ impl Studio {
                     .collect();
             }
             ToNear::Opening { stage } => {
+                link.waits = None;
                 link.opening = match stage {
                     proto::Stage::Opening => Some(Opening::Asked),
                     proto::Stage::Sending { bytes } => Some(Opening::Song {
@@ -544,6 +551,26 @@ impl Studio {
             ToNear::Question { name, new_song } => {
                 link.question = Some(Question::Unsaved { name, new_song });
             }
+            ToNear::Elsewhere(told) => match told {
+                Elsewhere::Open {
+                    name,
+                    pc,
+                    here,
+                    why,
+                } => {
+                    link.waits = None;
+                    link.question = Some(Question::Elsewhere {
+                        name,
+                        pc: if here { THIS_PC.into() } else { pc },
+                        why,
+                    });
+                }
+                Elsewhere::Waits { pc, closing } => link.waits = Some((pc, closing)),
+                Elsewhere::Opened(told) => {
+                    let now = xirius_core::store::now_ms();
+                    self.warn(crate::elsewhere::arrived_text(now, &told), None);
+                }
+            },
             ToNear::Refused { reason } => self.error = Some(reason),
             ToNear::Saved { folder, name } => {
                 let pc = self

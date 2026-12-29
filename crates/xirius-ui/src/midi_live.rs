@@ -320,7 +320,7 @@ impl Studio {
             {
                 // design-lint: allow(ui-blocking-io) PRJ-030/031: memory-only snapshot/queue; producers release this mutex before I/O.
                 let mut io = self.song.io.lock().unwrap_or_else(|e| e.into_inner());
-                let now = std::time::Instant::now();
+                let now = crate::wait::now();
                 match note_of(msg) {
                     Some(NoteKind::On { pitch, .. }) => io.heard(name, pitch, now),
                     _ => io.receiving(name, now),

@@ -9229,6 +9229,92 @@ done_when = "run_and_persist は命令のたびに project.json を書かず、�
 status = "done"
 
 [[item]]
+id = "PRJ-036"
+title = "別の PC で開いたままの曲は、その PC で閉じてから開き、2 台が同じ曲に書かない"
+area = "PRJ"
+phase = "v1.1"
+source = "2026-12-28 の持ち主の承認（Issue #275）"
+after = ["PRJ-023", "PRJ-032", "ARC-066"]
+done_when = "曲のフォルダーを同期のサービスで 2 台以上に置いても、別の PC で開いたままの曲を落ちた曲と見なさず、2 台が同じファイルを書かない。形は 3 つの規則で決める（2026-12-28）。(1) 曲の持ち主は番（turn）の一番大きい開き方。開くたびに見えている番の最大 + 1 を自分の印 pc-<id>/open.json に書き、同じ番は開き方の id（乱数 128 bit）で決める。PC の時計は比べない。印は消さない。(2) 履歴と版は PC ごとの置き場所に書く。最初の PC は今までの場所、ほかは pc-<id>/ の下で、ほかの PC の置き場所は読むだけ。(3) project.json・manifest.toml・view.json を書くのは持ち主だけで、書く直前に印を見る（1 秒で答えが無ければ最後に読めた印で決める）。session.lock は番号だけのまま、印の無い曲と 1 台だけの曲と同じ PC の中の動きは今までと同じ。自分より大きい番を見た PC は、下書きを自分の置き場所に残して曲を閉じる。録音中・書き出し中は終わってから、下書きを書けなければ閉じない。触ったプラグインが状態を答えないとき（遅れた ARA の編集も）も、そこにだけ編集がありうるので閉じず、頼んだ PC には理由を返し、もう取られていればこの PC の人にプラグインの名前を 1 回知らせて、取り出せたら閉じる。続きは、接続で受け取ったもの、前の PC の履歴の最後、版の下書き、保存した状態の順で、読めないものは次へ進む。下書きの中身が、読めた履歴のどの状態にも無ければ、下書きのほうを採る。候補にする下書きは、前の PC が今の開き方の間に 30 秒ごとに残したものだけ（印の first_version と版の番号で決める）。続きは保存した状態の上に 1 手（「ほかの PC の続き」）として積む。前の PC の 2 つ以上のプロセスに未保存の編集があれば、最後に編集したものを採り、ほかは下書きに残す。自分の履歴に保存した曲が無ければ、ほかで保存された後の古い履歴と見て、未保存の編集を下書きに残して知らせ、保存した曲から始める。印は続きを自分の履歴に書けてから書き、見張りが書き直すのは、曲を離すのと同じロックの中で読み直して、まだ離していないときだけにし、曲のフォルダーの一覧が読めないときは印なしと見なさずに開かない。保存していないファイル名の変更（file.rename）は、元に戻すか保存した状態から開くとディスクの名前も戻る。人が保存するまで project.json は変わらない。元に戻す履歴は PC をまたいで続かない。CLI・MCP は、別の PC が開いている曲にはその PC の名前と「Xirius の画面で開くと引き継げます」を返して何も書かず、開いたままの間に取られたら次の命令から同じ文を返す。普通に閉じた印にも、保存されていた曲の SHA-256 と時刻を書き、開く側の project.json と違うか、書かれていなければ、最新とは限らないと知らせる。接続で受け取った曲（received.json）には、受け取ったときの手元の project.json と、渡した側が元にした project.json の SHA-256 を残し、開くときの project.json がどちらとも違えば、その保存から始めて受け取った曲を下書きに残し、最新とは限らないと知らせる。フォルダーから見つけた曲（引き継ぎのために閉じた印と、履歴か下書き）も同じで、印に書いた、渡した曲の元の project.json の SHA-256 と違い、渡す前の保存とも分からない（渡した曲で終わる履歴の前の状態にも、前の PC が印を書く前に保存した版にも無い）project.json からは、その保存から始める。離す側は、同じ PC のほかのプロセスが保存した曲を含まない状態を渡さず、保存された曲を渡して自分の編集は下書きに残す。続きにならなかった編集を残した下書きは、30 秒ごとの下書きと分けて 20 件まで残す。ファイルや一覧が「無い」と見なすのは、名前が無いときと、途中のフォルダーの場所にファイルがあるときだけにし、読めなかった自分の履歴は、読めて版に残すまで上書きも片付けもしない（1 台だけの曲も同じ）。ロックを確かめられないレーンはほかのプロセスのものかもしれないので使わず、次の番号を使う。残す編集が読める下書きとしてもう版にあれば、版の一覧を書けなくても曲は開く。曲を離した後に来たファイルの窓の答え（別名で保存など）は捨てる。曲のフォルダーを作るのは新しく保存するときだけで、開いている間に消されるか移されたら、印・ロック・履歴・版・保存のどれのためにも作り直さない（保存は失敗を知らせ、別名で保存できる）。直下を使わない PC の録音・バウンス・フリーズの名前に id の頭を入れ、ほかの PC も開いた曲は自動で片付けず、ほかの PC の id の頭が入った録音も自動では片付けない。接続では、登録済みで接続を許した PC どうしで、開き方の id だけを送って閉じてもらい、曲を SHA-256 で確かめて受け取る（PROTOCOL_VERSION は 6 のまま）。画面では、開く前に「閉じてから開く」の窓を出し、前の PC では曲を閉じて知らせを残し、続きが最新と限らないときは時刻を知らせる。遅れ・順番の入れ替わり・途中までの到着をまねる試験で、どの途中でも曲が開けて編集が失われないことを確かめる"
+status = "partial"
+remaining = "本物の 2 台と同期のサービスでの確認"
+note = "PC の id は %LOCALAPPDATA%/Xirius/pc-id に 1 回だけ作る。設定のフォルダー（%APPDATA%・XIRIUS_CONFIG_DIR）は PC をまたぐことも、同じ PC の中で分けることもあるので使わない。試験で 1 台を 2 台にするときは XIRIUS_PC_ID で渡す。2 台とも、この直しの入った版にするまで効かない（古い版は印を知らず、開いたまま書き続ける）。履歴の番号は元に戻して別の編集をすると使い回すので、一覧と状態のファイルの両方に状態の id（乱数。省ける欄）を書き、ほかの PC の履歴では同じ時のものだけを読む。どちらかに id が無ければ（古い版が書いた）合っていると見る。曲のファイルで書き直した手（省ける欄 from_file と project.reload）より前の状態は、続きの元と見ない。壊れて読めない状態は、後で読める見込みが無いので待つ一覧（unread）に入れない。保存した手の見分けは PRJ-037 の形を使う"
+tests = [
+    "xirius-core::it elsewhere::a_song_open_on_another_pc_is_not_taken_for_one_that_went_down",
+    "xirius-core::it elsewhere::opening_a_song_another_pc_has_open_names_that_pc_and_writes_nothing",
+    "xirius-core::it takeover::the_song_the_other_pc_hands_over_goes_on_here_unsaved",
+    "xirius-core::it takeover::a_pc_that_does_not_answer_is_taken_over_from_as_far_as_its_history_came",
+    "xirius-core::it takeover::a_song_taken_writes_none_of_the_files_the_pcs_share",
+    "xirius-core::it takeover::a_draft_that_cannot_be_written_keeps_the_song_open",
+    "xirius-core::it takeover::a_state_that_has_not_come_gives_way_to_the_one_before_it_and_then_to_the_draft",
+    "xirius-core::it takeover::a_look_reads_the_marks_only_when_they_change",
+    "xirius-core::it takeover::closing_a_song_whose_folder_is_gone_makes_no_folder",
+    "xirius-core::it takeover::a_song_open_whose_folder_is_gone_makes_no_folder_until_it_is_saved_as_another",
+    "xirius-core::it takeover_reads::a_file_in_the_place_of_the_folder_of_this_pc_keeps_no_song_from_opening",
+    "xirius-core::it takeover::a_process_left_behind_brings_no_old_state_back",
+    "xirius-core::it takeover::a_song_saved_on_another_pc_is_not_gone_back_from_to_what_a_process_here_had",
+    "xirius-core::it takeover::a_value_saved_on_another_pc_is_not_gone_back_from",
+    "xirius-core::it takeover::runs_beside_a_window_go_on_from_each_other_in_a_song_two_pcs_have",
+    "xirius-core::it takeover::the_song_goes_on_from_any_process_of_the_other_pc_and_the_rest_are_drafts",
+    "xirius-core::it takeover::a_file_renamed_on_the_other_pc_goes_back_with_the_undo_to_what_was_saved",
+    "xirius-core::it takeover::a_file_renamed_and_not_saved_has_its_name_back_when_the_song_starts_from_what_was_saved",
+    "xirius-core::it takeover_sync::no_edit_is_lost_whatever_order_the_files_come_in",
+    "xirius-core session::holder::tests::a_mark_that_does_not_come_keeps_no_edit_and_no_save_waiting",
+    "xirius-core session::holder::tests::a_song_is_not_opened_while_the_pcs_that_have_it_cannot_be_listed",
+    "xirius-core session::holder::tests::the_mark_waits_for_the_song_to_be_in_the_history_here",
+    "xirius-core session::holder::tests::a_mark_written_again_late_does_not_say_a_song_let_go_of_is_open",
+    "xirius-session::it other_pc::audio_made_in_a_place_of_its_own_is_named_after_the_pc_and_the_first_pc_s_as_ever",
+    "xirius-session::it other_pc::a_song_another_pc_opened_is_not_cleaned_up_by_itself_once_it_is_closed",
+    "xirius-mcp::it takeover::a_song_taken_between_two_commands_is_let_go_with_a_draft_and_the_next_one_is_told",
+    "xirius-mcp::it takeover::a_song_taken_while_it_records_is_let_go_once_that_ends",
+    "xirius-cli::it takeover_cli::a_song_open_on_another_pc_is_refused_with_its_name_and_nothing_is_written",
+    "xirius-cli::it takeover_cli::nothing_is_played_or_recorded_once_the_song_is_let_go",
+    "xirius-remote::it close::a_song_closed_on_the_host_goes_on_where_it_was_asked_for_with_what_was_not_saved",
+    "xirius-remote::it close::a_link_cut_or_silent_while_the_song_closes_ends_the_ask",
+    "xirius-remote::it close::a_device_operating_the_host_goes_on_while_another_asks",
+    "xirius-core::it takeover_reads::where_a_history_that_cannot_be_read_ended_is_a_draft_once_it_can",
+    "xirius-core::it takeover_reads::a_song_another_process_saved_meanwhile_is_not_gone_back_from",
+    "xirius-core::it takeover_reads::a_draft_one_pc_put_aside_is_not_gone_on_from_by_the_next",
+    "xirius-core::it takeover_reads::versions_whose_list_cannot_be_asked_for_stay_in_it",
+    "xirius-core::it takeover_reads::a_song_recovered_beside_a_save_hands_over_what_is_saved",
+    "xirius-core::it takeover::a_draft_beside_what_this_pc_saved_is_not_gone_on_from",
+    "xirius-core::it takeover::a_song_whose_last_save_has_not_come_says_it_may_not_be_the_newest",
+    "xirius-core::it takeover::a_draft_that_came_before_the_history_it_is_ahead_of_is_gone_on_from",
+    "xirius-core::it takeover::edits_left_are_not_pushed_out_by_the_drafts_of_the_timer",
+    "xirius-session::it other_pc::a_take_of_another_pc_that_came_before_its_folder_is_not_cleaned_up_by_itself",
+    "xirius-core::it takeover_reads::where_a_history_ended_that_is_broken_is_not_waited_for",
+    "xirius-core::it takeover_reads::states_of_two_times_are_not_taken_for_one_history",
+    "xirius-core::it takeover_reads::a_history_an_older_xirius_wrote_over_is_still_one",
+    "xirius-core::it takeover_reads::a_state_a_reload_went_back_from_is_not_what_the_song_went_on_from",
+    "xirius-core::it takeover_reads::a_song_handed_over_does_not_go_over_a_save_made_since",
+    "xirius-core::it takeover_reads::a_song_handed_over_goes_on_from_a_save_that_comes_late_or_not_yet",
+    "xirius-core::it takeover_reads::a_song_found_in_the_folder_does_not_go_over_a_save_made_since",
+    "xirius-core::it takeover_reads::a_song_found_in_the_folder_goes_on_from_a_save_that_comes_late_or_not_yet",
+    "xirius-core::it takeover_reads::a_song_found_in_the_folder_goes_on_from_a_save_of_the_pc_that_opens_it",
+    "xirius-core::it takeover_reads::a_song_closed_without_saying_what_was_saved_may_not_be_the_newest",
+    "xirius-core::it takeover_reads::a_song_whose_draft_is_there_opens_though_the_list_cannot_be_written",
+    "xirius-core::it takeover_reads::a_process_that_cannot_ask_for_the_first_lane_leaves_it_to_who_has_it",
+    "xirius-ui save_states_tests::a_song_taken_waits_for_the_edit_in_a_plugin_that_does_not_answer",
+    "xirius-ui save_states_tests::a_song_taken_goes_though_a_plugin_nothing_touched_does_not_answer",
+    "xirius-ui save_states_tests::a_song_asked_for_is_not_handed_over_without_the_edit_in_a_plugin",
+    "xirius-ui elsewhere::tests::a_file_chosen_for_a_song_that_was_let_go_of_is_not_written",
+    "xirius-ui elsewhere::tests::a_song_open_elsewhere_is_asked_about_before_the_one_open_here_is_touched",
+    "xirius-ui elsewhere::tests::a_pc_that_is_not_reached_is_taken_over_from_and_closes_the_song_when_it_sees_it",
+    "xirius-ui elsewhere::tests::a_pc_that_is_reached_hands_the_song_over_and_closes_it",
+    "xirius-ui elsewhere::tests::a_pc_that_records_says_so_and_only_the_way_back_is_offered",
+    "xirius-ui elsewhere::tests::a_song_taken_while_it_records_or_is_exported_is_closed_once_that_ends",
+    "xirius-ui elsewhere::tests::a_song_whose_draft_cannot_be_written_stays_open_and_the_window_does_not_drop_it",
+    "xirius-ui elsewhere::tests::an_open_called_off_after_the_song_was_handed_over_goes_on_from_it_the_next_time",
+    "xirius-ui elsewhere::tests::a_song_opened_on_a_pc_operated_from_here_is_asked_about_here",
+    "xirius-ui elsewhere::tests::a_song_open_on_the_pc_that_operates_another_is_said_to_be_open_on_this_pc",
+    "xirius-ui transport::prepared::tests::a_song_whose_audio_comes_while_the_card_asks_opens_by_itself",
+    "xirius-ui transport::prepared::tests::a_track_left_out_sounds_once_its_audio_has_come_while_the_song_plays",
+    "xirius-ui transport::prepared::tests::a_clip_whose_audio_is_gone_when_it_is_edited_sounds_once_it_is_back",
+    "xirius-ui transport::prepared::tests::a_waveform_drawn_as_missing_is_read_once_its_file_has_come",
+    "xirius-ui transport::prepared::tests::a_track_left_out_waits_for_a_mix_that_can_be_made_and_is_tried_once_for_its_files",
+]
+
+[[item]]
 id = "UI-378"
 title = "Ctrl+Shift+S を「別名で保存」にし、ソロをすべて解除するキーを Ctrl+Alt+S に移す"
 area = "UI"

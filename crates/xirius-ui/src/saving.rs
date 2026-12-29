@@ -22,6 +22,8 @@ pub(crate) enum Leave {
     Close,
     Dawproject(PathBuf),
     Version(String),
+    /// Another PC takes the song over (PRJ-036).
+    Elsewhere(crate::elsewhere::Going),
 }
 
 pub(crate) struct Saving {
@@ -124,6 +126,7 @@ impl Saving {
     /// person asked for, and a close, can still be called off; 「別名で保存」 while it writes too.
     pub fn cancellable(&self) -> bool {
         (self.target.is_some() || matches!(self.work, Work::States(_)))
+            && !matches!(self.leaving, Some(Leave::Elsewhere(_)))
             && self.mcp.is_none()
             && self.command.is_none()
     }
@@ -502,7 +505,7 @@ impl Studio {
                 self.request_open(crate::opening::Request::Sample);
                 return;
             }
-            Leave::Close | Leave::Dawproject(_) | Leave::Version(_) => {}
+            Leave::Close | Leave::Dawproject(_) | Leave::Version(_) | Leave::Elsewhere(_) => {}
         }
         // The person here closes while another PC operates this one (UI-391): the song comes
         // back first, as with 「ここで操作する」. This PC's own work still holds the close.
@@ -561,6 +564,8 @@ impl Studio {
             Leave::New => self.new_song(),
             Leave::Sample => self.open_sample(),
             Leave::Close => self.window_ask = Some(crate::context::key_more::WindowAsk::Quit),
+            // Ends in [`Studio::song_let_go`].
+            Leave::Elsewhere(_) => {}
             Leave::Dawproject(path) => {
                 self.dawproject_export_ready(&path);
             }
@@ -575,6 +580,11 @@ impl Studio {
         ) {
             self.leaving_ready = false;
         }
+    }
+
+    /// The song is let go of to another PC, its plug-ins' states in it first.
+    pub(crate) fn launch_handing(&mut self, going: crate::elsewhere::Going) {
+        self.launch_save_with_capture(None, Some(Leave::Elsewhere(going)), true, None, None);
     }
 
     fn launch_save(&mut self, target: Option<PathBuf>, leaving: Option<Leave>) {
@@ -668,7 +678,7 @@ impl Studio {
         );
         let progress = Arc::new(SaveProgress::default());
         let work =
-            Work::Writing(self.save_worker(None, false, progress.clone(), Some(command.clone())));
+            Work::Writing(self.save_worker(None, None, progress.clone(), Some(command.clone())));
         // Keeping a draft does not cancel a gesture, release held notes, close
         // the current popover, or claim the user's song has been saved.
         self.saving = Some(Saving {
@@ -793,7 +803,7 @@ impl Studio {
     fn quiet_on_worker(&mut self, command: SaveCommand, mcp: Option<McpSave>) {
         let progress = Arc::new(SaveProgress::default());
         let work =
-            Work::Writing(self.save_worker(None, false, progress.clone(), Some(command.clone())));
+            Work::Writing(self.save_worker(None, None, progress.clone(), Some(command.clone())));
         let command = mcp.is_none().then_some(command);
         self.saving = Some(Saving {
             device_entry: None,
@@ -986,7 +996,7 @@ impl Studio {
             Work::Writing(
                 self.save_worker(
                     target.clone(),
-                    leaving.is_some(),
+                    leaving.clone(),
                     progress.clone(),
                     command
                         .clone()
@@ -1024,7 +1034,7 @@ impl Studio {
     fn save_worker(
         &mut self,
         worker_target: Option<PathBuf>,
-        only_wait: bool,
+        leaving: Option<Leave>,
         worker_progress: Arc<SaveProgress>,
         command: Option<SaveCommand>,
     ) -> JoinHandle<(Session, CmdResult<Option<RunResult>>)> {
@@ -1077,7 +1087,9 @@ impl Studio {
                     }
                     xirius_mcp::persist::run_and_persist(&mut session, &command, &args, &opts)
                         .map(Some)
-                } else if only_wait {
+                } else if let Some(Leave::Elsewhere(going)) = &leaving {
+                    going.let_go(&mut session).map(|()| None)
+                } else if leaving.is_some() {
                     session.flush_writes();
                     Ok(None)
                 } else if let Some(target) = worker_target {
@@ -1203,6 +1215,20 @@ impl Studio {
                 self.ask_save(crate::unsaved::After::Close, new_song, left);
                 return true;
             }
+            // PRJ-036: another PC gets the song with every edit in it, or does not get it yet.
+            if let Some(Leave::Elsewhere(going)) = &save.leaving
+                && left.may_hold_edits()
+            {
+                let going = going.clone();
+                if matches!(&collected, Some(Ok(c)) if c.changed) {
+                    self.after_edit();
+                }
+                self.song_held(&going, &left);
+                if save.close_when_done {
+                    self.window_ask = Some(crate::context::key_more::WindowAsk::Quit);
+                }
+                return true;
+            }
             save.left = left;
             save.captured_states = save.left.is_empty();
             if save.captured_states
@@ -1219,7 +1245,7 @@ impl Studio {
             save.work = Work::Writing(
                 self.save_worker(
                     save.target.clone(),
-                    save.leaving.is_some(),
+                    save.leaving.clone(),
                     save.progress.clone(),
                     save.command
                         .clone()
@@ -1263,6 +1289,16 @@ impl Studio {
             });
         let saved_as = (save.target.is_some() && committed) || saved_by_command;
         self.song.finish_session_save(session, saved_as);
+        if let Some(Leave::Elsewhere(going)) = &save.leaving {
+            let going = going.clone();
+            // What could not be written on the way is in the draft, or the song is still here.
+            let _ = self.song.take_write_failures();
+            self.song_let_go(going, result.map(|_| ()));
+            if save.close_when_done {
+                self.window_ask = Some(crate::context::key_more::WindowAsk::Quit);
+            }
+            return true;
+        }
         if save.stop_take && self.transport.take.is_some() {
             self.finish_take();
         }

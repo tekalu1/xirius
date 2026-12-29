@@ -5,7 +5,7 @@ use std::{
     collections::HashMap,
     time::{Duration, Instant},
 };
-use xirius_core::store::Store;
+use xirius_core::store::{LaneId, Store};
 
 struct Cache<T> {
     job: Option<Ticket<T>>,
@@ -58,7 +58,7 @@ impl<T: Clone + Send + 'static> Cache<T> {
 }
 #[derive(Default)]
 pub(super) struct Reads {
-    source: Option<(PathBuf, u32)>,
+    source: Option<(PathBuf, LaneId)>,
     versions: Cache<Vec<VersionItem>>,
     project: Option<Arc<Project>>,
     details: HashMap<String, Cache<VersionDetail>>,
@@ -72,7 +72,7 @@ impl Reads {
         changed
     }
     fn source(&mut self, store: &Store) {
-        let key = (store.dir.clone(), store.lane);
+        let key = (store.dir.clone(), store.lane_id());
         if self.source.as_ref() != Some(&key) {
             *self = Self {
                 source: Some(key),

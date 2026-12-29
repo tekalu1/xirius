@@ -98,6 +98,9 @@ pub enum ToHost {
     New,
     /// Answers [`ToNear::Question`].
     Answer { choice: Answer },
+    /// Answers [`Elsewhere::Open`]: that PC closes the song and it is gone on with here
+    /// (`go`), or it is left there and nothing opens.
+    TakeOver { go: bool },
     /// A clip's peaks, by its id: answered on a bulk stream.
     Peaks { clip: String },
     /// The near side's fingerprint of the confirmed song, after a quiet second: the host sends
@@ -220,6 +223,8 @@ pub enum ToNear {
     Opening { stage: Stage },
     /// The host's song has unsaved changes and would be replaced.
     Question { name: String, new_song: bool },
+    /// The song asked for is open on a third PC, or on the near side's own (PRJ-036).
+    Elsewhere(Elsewhere),
     /// Something the near side asked for could not be done: why, without the host's paths.
     Refused { reason: String },
     /// A song never saved was saved as the near side asked: the last name of the folder it is
@@ -265,6 +270,34 @@ pub enum Stage {
     Done,
     /// It did not open.
     Failed,
+}
+
+/// What the near side is told of a song that is open on another PC than the host (PRJ-036).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "at", rename_all = "snake_case")]
+pub enum Elsewhere {
+    /// The question before it is taken from there, answered with [`ToHost::TakeOver`]. `here`:
+    /// that PC is the near side's own. `why`: it was asked, and does not close the song now.
+    Open {
+        name: String,
+        pc: String,
+        here: bool,
+        why: Option<String>,
+    },
+    /// That PC is being reached, then closing the song (`closing`).
+    Waits { pc: String, closing: bool },
+    /// The song is open, and something of it is to be told.
+    Opened(Arrived),
+}
+
+/// What a song that came from another PC does not show by itself.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Arrived {
+    /// It goes on from a draft of this time (milliseconds), or a save (`true`), that may not be
+    /// the last of that PC's.
+    pub older: Option<(u64, bool)>,
+    /// The version that keeps what was not saved there, which the song does not go on from.
+    pub aside: Option<String>,
 }
 
 /// One message on a bulk stream.
@@ -375,6 +408,7 @@ mod tests {
             ToHost::Answer {
                 choice: Answer::Discard,
             },
+            ToHost::TakeOver { go: true },
             ToHost::Check {
                 seen: 4,
                 hash: "00ff".into(),
@@ -399,6 +433,29 @@ mod tests {
             result: Ok(serde_json::json!({"rows": []})),
         });
         assert_eq!(decode::<ToNear>(&encode(&more)).unwrap(), more);
+        let open = |why: Option<&str>| {
+            ToNear::Elsewhere(Elsewhere::Open {
+                name: "夜の散歩".into(),
+                pc: "スタジオの PC".into(),
+                here: false,
+                why: why.map(Into::into),
+            })
+        };
+        for told in [
+            open(None),
+            open(Some("録音中のため")),
+            ToNear::Elsewhere(Elsewhere::Waits {
+                pc: "スタジオの PC".into(),
+                closing: true,
+            }),
+            ToNear::Elsewhere(Elsewhere::Opened(Arrived {
+                older: Some((3, false)),
+                aside: Some("v4-b83e55".into()),
+            })),
+            ToNear::Elsewhere(Elsewhere::Opened(Arrived::default())),
+        ] {
+            assert_eq!(decode::<ToNear>(&encode(&told)), Ok(told));
+        }
         for told in [ToNear::Here, ToNear::NoSong] {
             assert_eq!(decode::<ToNear>(&encode(&told)), Ok(told));
         }

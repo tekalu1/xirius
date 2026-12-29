@@ -27,6 +27,10 @@ pub fn load_selection(s: &mut Session) {
 
 pub fn store_selection(s: &Session) {
     let Some(dir) = s.dir() else { return };
+    // The PCs share the file: the one that has the song writes it.
+    if s.taken().is_some() {
+        return;
+    }
     #[cfg(feature = "test-io")]
     if xirius_core::io_test::before("selection_write", dir).is_err() {
         return;

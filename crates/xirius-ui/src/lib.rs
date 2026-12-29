@@ -245,6 +245,8 @@ mod search_field_tests;
 #[cfg(test)]
 mod text_field_tests;
 // Windows-only: these scenarios send Win32 messages to native plugin editor windows.
+mod elsewhere;
+pub mod elsewhere_shots;
 pub mod folder_row_shots;
 mod left_out;
 pub mod left_out_shots;
@@ -435,6 +437,7 @@ pub const SCRIPTS: &[(&str, &[shot::Shot])] = &[
     ("drum-view", drum_view_shots::SHOTS),
     ("e2e", e2e_shots::SHOTS),
     ("edit3", edit3_shots::EDIT3),
+    ("elsewhere", elsewhere_shots::SHOTS),
     ("eng3", eng3_shots::ENG3),
     ("export-actions", export_actions_shots::SHOTS),
     ("export-defaults", export_defaults_shots::SHOTS),

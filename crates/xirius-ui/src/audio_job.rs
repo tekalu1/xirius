@@ -20,6 +20,7 @@ use xirius_core::{Args, CmdResult};
 use xirius_session::bounce::Planned;
 use xirius_session::export::Progress;
 use xirius_session::import::Plan;
+use xirius_session::record::SongFolder;
 
 use crate::studio::Studio;
 
@@ -120,10 +121,11 @@ impl Studio {
         };
         let project = self.project();
         let dir = self.song.dir();
+        let pc = self.song.files_of();
         // Checked first, so what cannot be done is said before anything is written.
         let checked = xirius_session::bounce::prepare(
             &project,
-            dir.as_deref(),
+            dir.as_deref().map(|dir| SongFolder { dir, pc }),
             None,
             name,
             &args,
@@ -165,6 +167,7 @@ impl Studio {
     ) {
         let project = self.project();
         let dir = self.song.dir();
+        let pc = self.song.files_of();
         let planned = xirius_session::bounce::planned(&project, name, &args).unwrap_or_default();
         let moved = moved(&project, name, &args, &clips);
         let catalog = self.plugin_catalog();
@@ -177,7 +180,7 @@ impl Studio {
         std::thread::spawn(move || {
             let done = xirius_session::bounce::prepare(
                 &project,
-                dir.as_deref(),
+                dir.as_deref().map(|dir| SongFolder { dir, pc }),
                 Some(catalog),
                 &command,
                 &args,

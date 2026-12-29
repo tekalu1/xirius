@@ -30,7 +30,7 @@ pub(crate) mod near;
 pub(crate) mod net;
 pub(crate) mod sound;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 pub(crate) mod update;
 pub mod view;
 pub(crate) mod wire;
@@ -173,6 +173,13 @@ pub enum Opening {
 pub enum Question {
     /// The song open on the host has changes not saved: 「変更を保存しますか」.
     Unsaved { name: String, new_song: bool },
+    /// The song asked for is open on `pc`, which does not close it now when there is a `why`
+    /// (PRJ-036).
+    Elsewhere {
+        name: String,
+        pc: String,
+        why: Option<String>,
+    },
 }
 
 /// Which song is open on a host, as another device's copy of it knows it (ARC-065): new for
@@ -336,7 +343,7 @@ fn row(p: &xirius_remote::Peer) -> PeerRow {
 }
 
 impl Remote {
-    fn device(&self) -> Result<&xirius_remote::Device, RemoteError> {
+    pub(crate) fn device(&self) -> Result<&xirius_remote::Device, RemoteError> {
         self.net
             .as_ref()
             .and_then(|n| n.device.as_deref())
@@ -661,6 +668,49 @@ impl Remote {
         }
     }
 
+    /// Answers [`Question::Elsewhere`].
+    pub fn take_over(&mut self, go: bool) {
+        let Some(near) = &mut self.near else {
+            return;
+        };
+        if near.question.take().is_some() {
+            if !go {
+                near.opening = None;
+            }
+            near.asks
+                .push(xirius_remote::proto::ToHost::TakeOver { go });
+        }
+    }
+
+    /// Asks the PC of `mark` to close the song in `dir`, when it is one this PC may operate
+    /// (PRJ-036). `None` when it is not, or this device is not up.
+    pub(crate) fn ask_to_close(
+        &self,
+        dir: &std::path::Path,
+        mark: &xirius_core::session::holder::Mark,
+        pc: xirius_core::session::holder::PcId,
+    ) -> Option<net::Asking> {
+        let device = mark.device.as_deref()?;
+        let host = self
+            .hosts()
+            .into_iter()
+            .find(|h| crate::elsewhere::device_mark(&h.id.0) == device)?;
+        let (dir, opening) = (dir.to_path_buf(), mark.opening.clone());
+        self.net
+            .as_ref()?
+            .close_song(host.id.0, &mark.opening, move |handed| {
+                crate::elsewhere::keep(&dir, pc, &opening, handed);
+            })
+    }
+
+    /// Whether the device operating this one is the one a song's mark names.
+    pub(crate) fn operator_is(&self, device: Option<&str>) -> bool {
+        self.device()
+            .ok()
+            .and_then(|d| d.host().operator())
+            .is_some_and(|p| Some(crate::elsewhere::device_mark(&p.key).as_str()) == device)
+    }
+
     /// Whether a session is open, either way: the song moves on every [`STEP`].
     pub(crate) fn active(&self) -> bool {
         self.host.is_some() || self.near.is_some()
@@ -886,6 +936,11 @@ impl crate::studio::Studio {
             }
         };
         if came {
+            // The songs opened from now on say in their folder which device this one is, so that
+            // another PC can ask for them (PRJ-036).
+            let device = net.device.as_ref().map(|d| d.id());
+            let mark = device.map(|id| crate::elsewhere::device_mark(&id));
+            xirius_core::session::holder::set_device(mark);
             self.remote_do_asked();
         }
         self.poll_link_events(now);
@@ -917,6 +972,11 @@ impl crate::studio::Studio {
                 xirius_remote::HostEvent::Session(session) => sessions.push(net.wire(session)),
                 xirius_remote::HostEvent::Update(link) => {
                     self.remote.serving.incoming.push(Box::new(link));
+                }
+                xirius_remote::HostEvent::Close(link) => {
+                    // Taken: closing it may wait for something (PRJ-036).
+                    link.closing();
+                    self.handing.asked.push(link);
                 }
             }
         }
@@ -990,6 +1050,11 @@ impl crate::studio::Studio {
         self.remote.kept = None;
         if let Some(old) = self.remote.near.take() {
             link.dropped = old.dropped;
+        }
+        // The sound is this link's from now on. The old link may be replaced before its end
+        // was heard (a screen that stood still over the loss), its sound thread still there.
+        if let Some(far) = &mut self.transport.far {
+            far.hang_up();
         }
         if self.song.shadow().is_some() {
             link.again();
