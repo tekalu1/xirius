@@ -543,7 +543,7 @@ impl World {
         let here = std::fs::read(dir.join("project.json")).unwrap();
         if from.state == Opened::Closed {
             if let Some(at_close) = self.closed.get(&from.opening) {
-                let missing = from.left.is_some() && *at_close != here;
+                let missing = from.left.is_none() || *at_close != here;
                 assert_eq!(song.arrival().is_some_and(|a| !a.whole), missing);
             }
             return;

@@ -265,7 +265,8 @@ pub(super) fn find(
         // small and may come before the save does. Another program may have written the file too,
         // so nothing else is gone on from: it is only told.
         return Ok(Onward {
-            whole: from.left.as_ref().is_none_or(|l| l.sha256 == saved_hash),
+            // One that does not say what was saved could not read it as it closed.
+            whole: from.left.as_ref().is_some_and(|l| l.sha256 == saved_hash),
             ..Onward::default()
         });
     }

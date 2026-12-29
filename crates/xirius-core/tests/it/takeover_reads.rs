@@ -946,3 +946,25 @@ fn a_song_handed_over_goes_on_from_a_save_that_comes_late_or_not_yet() {
         assert_eq!((arrival.source, arrival.whole), (Source::Received, true));
     }
 }
+
+/// Its mark says that it closed the song, and not what it had saved: the save may come later.
+#[test]
+fn a_song_closed_without_saying_what_was_saved_may_not_be_the_newest() {
+    let (_tmp, a_dir, b_dir) = two_folders();
+    let mut b = made(&b_dir, B);
+    b.store().unwrap();
+    bring(&b_dir, &a_dir, |_| true);
+    add(&mut b, "X");
+    b.save().unwrap();
+    let fails = failing("read", &b_dir, |f| f == "manifest.toml");
+    drop(b);
+    drop(fails);
+    let closed = mark(&b_dir, B).unwrap();
+    assert_eq!((closed.state, closed.left), (Opened::Closed, None));
+    bring(&b_dir, &a_dir, |f| f.starts_with("pc-"));
+
+    let a = open(&a_dir, A, None).unwrap();
+    assert_eq!(names(&a), ["saved"]);
+    let arrival = a.arrival().expect("it may not be the newest");
+    assert_eq!((arrival.source, arrival.whole), (Source::Saved, false));
+}
