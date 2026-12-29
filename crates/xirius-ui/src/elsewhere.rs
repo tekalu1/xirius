@@ -42,6 +42,7 @@ pub const RECORDING: &str = "録音中のため、いまは閉じられません
 pub const EXPORTING: &str = "書き出し中のため、いまは閉じられません";
 pub const OPENING: &str = "別の曲を開く途中のため、いまは閉じられません";
 pub const UNWRITTEN: &str = "下書きを保存できないため、いまは閉じられません";
+pub const UNCOLLECTED: &str = "プラグインの編集を取り出せないため、いまは閉じられません";
 
 /// The width the notice of a song let go of is cut to: the start screen's list and buttons.
 const NOTICE_W: f32 = 592.0;
@@ -158,6 +159,11 @@ fn left_text(name: &str, pc: &str) -> String {
     around("「", name, &tail, NOTICE_W, |t| {
         crate::fonts::measure(t, FontSize::Small, Weight::Regular)
     })
+}
+
+/// What the person is told of a song another PC has, which stays for an edit in its plug-ins.
+fn held_text(plugins: &str, pc: &str) -> String {
+    format!("{plugins}の編集を取り出せないため、曲を閉じられません。この曲は{pc} で開かれています")
 }
 
 /// How this device is told from the others a PC may operate, in a song's marks: the hash of its
@@ -313,7 +319,9 @@ pub(crate) struct Handing {
     pub(crate) asked: Vec<CloseLink>,
     told: Option<Instant>,
     /// The last time it could not be let go of, which is not said again by itself.
-    failed: Option<Instant>,
+    pub(crate) failed: Option<Instant>,
+    /// The opening another PC took whose plug-ins hold an edit, which the person was told.
+    held: Option<String>,
 }
 
 /// The song being let go of.
@@ -395,6 +403,16 @@ impl Studio {
         if how == Leaving::Taken && self.handing.failed.is_some_and(lately) {
             return false;
         }
+        // The plug-ins asked for their edits have not answered: asking again would only hold the
+        // person up. What they say goes in the song by itself, and the song goes after it.
+        let waits = self.late_pull.as_ref().is_some_and(|p| !p.ready());
+        if how == Leaving::Taken
+            && waits
+            && self.handing.held.is_some()
+            && self.handing.held == mine
+        {
+            return false;
+        }
         self.handing.asked = ours;
         if self.sound_preparing() {
             // As for a song another PC opens here: nobody may be at this PC to choose.
@@ -430,19 +448,14 @@ impl Studio {
     /// The session let the song go, or could not: the PCs that asked get it, and the start
     /// screen comes back.
     pub(crate) fn song_let_go(&mut self, going: Going, done: CmdResult<()>) {
-        // One that came meanwhile may ask for another song, and is answered next.
-        let asked = std::mem::take(&mut self.handing.asked);
-        let (asked, others): (Vec<_>, Vec<_>) = asked
-            .into_iter()
-            .partition(|a| going.opening.as_deref() == Some(a.opening()));
-        self.handing.asked = others;
         // design-lint: allow(ui-blocking-io) PRJ-036: the worker is done with it, and never held it over I/O.
         let left = std::mem::take(&mut *going.left.lock().unwrap_or_else(PoisonError::into_inner));
         match (done, left) {
             (Ok(()), Some(left)) => {
                 self.handing.failed = None;
+                self.handing.held = None;
                 let text = left_text(&left.song.name, &going.pc);
-                for link in asked {
+                for link in self.asked_for(&going) {
                     if going.how == Leaving::Asked {
                         link.hand(left.clone());
                     }
@@ -450,16 +463,41 @@ impl Studio {
                 self.home_after_leaving(text);
             }
             (done, _) => {
-                // The song stays: what is not saved would be lost with it. Closing the window
-                // asks first, as for any song that could not be written (UI-288).
-                self.handing.failed = Some(Instant::now());
-                for link in asked {
-                    link.refuse(UNWRITTEN);
-                }
+                self.song_stays(&going, UNWRITTEN);
                 if let Err(e) = done {
                     self.save_failed(&e);
                 }
             }
+        }
+    }
+
+    /// The PCs that asked for the song `going` is about. One that came meanwhile may ask for
+    /// another, and is answered next.
+    fn asked_for(&mut self, going: &Going) -> Vec<CloseLink> {
+        let asked = std::mem::take(&mut self.handing.asked);
+        let (asked, others) = asked
+            .into_iter()
+            .partition(|a| going.opening.as_deref() == Some(a.opening()));
+        self.handing.asked = others;
+        asked
+    }
+
+    /// The song stays: what is not saved would be lost with it. Closing the window asks first,
+    /// as for any song that could not be written (UI-288).
+    fn song_stays(&mut self, going: &Going, why: &str) {
+        self.handing.failed = Some(Instant::now());
+        for link in self.asked_for(going) {
+            link.refuse(why);
+        }
+    }
+
+    /// The song stays for an edit that is in its plug-ins alone. The PC that asked says so
+    /// there; of one that has the song already, the person here is told, once.
+    pub(crate) fn song_held(&mut self, going: &Going, left: &crate::left_out::Left) {
+        self.song_stays(going, UNCOLLECTED);
+        if going.how == Leaving::Taken && self.handing.held != going.opening {
+            self.handing.held.clone_from(&going.opening);
+            self.warn(held_text(&left.held_by(), &going.pc), None);
         }
     }
 

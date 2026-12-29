@@ -926,3 +926,147 @@ fn answers_that_do_not_go_in_the_song_are_named() {
     assert!(left.may_hold_edits());
     d.s.transport.reset();
 }
+
+/// Another PC takes the song of `d` over, as one that could not reach this PC does.
+fn taken_by_another(d: &Desk) -> xirius_core::Session {
+    use xirius_core::session::holder::{Pc, PcId};
+    let laptop = Pc::new(PcId::parse("00000b00000b").unwrap(), "ノート PC");
+    let opening = d.s.song.session().opening().unwrap().to_string();
+    let registry = xirius_session::commands::shared_registry();
+    let dir = d.root.path().join("song");
+    xirius_core::Session::open_as(dir, registry, laptop.into(), Some(&opening)).unwrap()
+}
+
+/// What the versions of the song hold of the spoiled plug-in.
+fn patches(d: &Desk) -> Vec<Option<String>> {
+    let store = xirius_core::store::Store::new(d.root.path().join("song"));
+    let all = store.list_versions().unwrap();
+    let songs = all.iter().map(|v| store.read_listed_version(v).unwrap());
+    // The first versions are from before it was added.
+    let has = |p: &Project| {
+        let mut all = p.tracks.values().flat_map(|t| &t.inserts);
+        all.any(|x| x.id == d.spoiled)
+    };
+    songs.filter(has).map(|p| state(&p, d.spoiled)).collect()
+}
+
+/// Another PC has the song now, and a plug-in here holds an edit it cannot say: the song stays,
+/// the person is told once which plug-in, and it goes with the edit once that is said (PRJ-036).
+fn a_song_taken_waits_for_an_edit_in_a_plugin(trouble: Trouble) {
+    let mut d = Desk::new("xirius-ui-taken-held-");
+    let before = patches(&d);
+    d.edited(trouble);
+    let _laptop = taken_by_another(&d);
+    d.frames("tried", |s| s.handing.failed.is_some() || s.home.is_some());
+    assert!(d.s.home.is_none(), "{trouble:?}: the song went without it");
+    assert!(d.s.song.dir().is_some());
+    let told = d.told().unwrap();
+    assert!(told.contains("「Xirius Test Latency」"), "{told}");
+    assert!(told.contains("ノート PC"), "{told}");
+
+    // Tried again after a while, and not said again.
+    d.s.toast = None;
+    d.s.handing.failed = None;
+    if trouble == Late {
+        // It was asked and has not answered: the person works on meanwhile.
+        for _ in 0..40 {
+            d.step();
+            assert!(d.s.saving.is_none(), "asked again while it does not answer");
+        }
+    } else {
+        d.frames("tried again", |s| s.handing.failed.is_some());
+    }
+    assert_eq!(d.told(), None);
+    assert!(d.s.song.dir().is_some());
+
+    d.held = None;
+    d.answers("");
+    if trouble == HostGone {
+        let host = d.s.transport.host().unwrap();
+        let server = host.plugins().server_of(d.spoiled).unwrap();
+        server.restart().unwrap();
+    }
+    let end = Instant::now() + Duration::from_secs(40);
+    while d.s.home.is_none() || d.s.opening.is_some() {
+        assert!(Instant::now() < end, "{trouble:?}: the song did not go");
+        d.s.handing.failed = None;
+        d.step();
+    }
+    assert!(
+        d.told()
+            .unwrap()
+            .ends_with("ノート PC で開いたため、閉じました")
+    );
+    let after = patches(&d);
+    assert!(
+        after.iter().any(|p| !before.contains(p)),
+        "{trouble:?}: the edit is in no version"
+    );
+    d.end();
+}
+
+#[test]
+fn a_song_taken_waits_for_the_edit_in_a_plugin_that_does_not_answer() {
+    a_song_taken_waits_for_an_edit_in_a_plugin(Late);
+}
+#[test]
+fn a_song_taken_waits_for_the_edit_in_a_plugin_that_cannot_say_its_state() {
+    a_song_taken_waits_for_an_edit_in_a_plugin(Fails);
+}
+#[test]
+fn a_song_taken_waits_for_the_edit_in_a_plugin_whose_host_is_gone() {
+    a_song_taken_waits_for_an_edit_in_a_plugin(HostGone);
+}
+
+/// A plug-in nothing touched holds no edit, whatever it would answer: the song goes (PRJ-036).
+#[test]
+fn a_song_taken_goes_though_a_plugin_nothing_touched_does_not_answer() {
+    for trouble in [Late, Fails] {
+        let mut d = Desk::new("xirius-ui-taken-untouched-");
+        assert!(d.s.run_command("track.add.audio", json!({ "name": "Kept" })));
+        d.spoil(trouble);
+        let _laptop = taken_by_another(&d);
+        d.frames("let go", |s| s.home.is_some() && s.opening.is_none());
+        assert!(d.s.handing.failed.is_none(), "{trouble:?}");
+        d.end();
+    }
+}
+
+/// Asked by another PC, this one says why it keeps the song, and has it still (PRJ-036).
+#[test]
+fn a_song_asked_for_is_not_handed_over_without_the_edit_in_a_plugin() {
+    use crate::elsewhere::{UNCOLLECTED, device_mark};
+    use crate::remote::net::Ended;
+    use crate::remote::tests::{net_at, register};
+
+    let mut d = Desk::new("xirius-ui-asked-held-");
+    let mut laptop = Studio::new(crate::song::Song::empty());
+    net_at(&mut d.s, d.root.path(), "studio");
+    net_at(&mut laptop, d.root.path(), "laptop");
+    register(&mut d.s, &mut laptop);
+    d.edited(Fails);
+    let dir = d.root.path().join("song");
+    let marks = xirius_core::session::holder::Marks::read(&dir).unwrap();
+    let mut mark = marks.holder().unwrap().clone();
+    let pc = xirius_core::session::holder::PcId::parse("00000b00000b").unwrap();
+    mark.device = Some(device_mark(&d.s.remote.device().unwrap().id()));
+    let asking = laptop.remote.ask_to_close(&dir, &mark, pc).unwrap();
+    let end = Instant::now() + Duration::from_secs(40);
+    let ended = loop {
+        assert!(Instant::now() < end, "no answer");
+        d.s.remote_step(Instant::now(), false);
+        laptop.remote_step(Instant::now(), false);
+        d.step();
+        if let Ok(ended) = asking.end.try_recv() {
+            break ended;
+        }
+    };
+    assert!(
+        matches!(&ended, Ended::Refused(why) if why == UNCOLLECTED),
+        "the song went without the edit"
+    );
+    assert!(d.s.home.is_none() && d.s.song.dir().is_some());
+    assert_eq!(d.told(), None, "nobody took it: the one that asked is told");
+    assert!(!dir.join(pc.folder()).join("received.json").exists());
+    d.end();
+}

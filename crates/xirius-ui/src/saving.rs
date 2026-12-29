@@ -1215,6 +1215,20 @@ impl Studio {
                 self.ask_save(crate::unsaved::After::Close, new_song, left);
                 return true;
             }
+            // PRJ-036: another PC gets the song with every edit in it, or does not get it yet.
+            if let Some(Leave::Elsewhere(going)) = &save.leaving
+                && left.may_hold_edits()
+            {
+                let going = going.clone();
+                if matches!(&collected, Some(Ok(c)) if c.changed) {
+                    self.after_edit();
+                }
+                self.song_held(&going, &left);
+                if save.close_when_done {
+                    self.window_ask = Some(crate::context::key_more::WindowAsk::Quit);
+                }
+                return true;
+            }
             save.left = left;
             save.captured_states = save.left.is_empty();
             if save.captured_states
