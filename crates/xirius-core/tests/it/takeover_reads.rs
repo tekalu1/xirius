@@ -999,3 +999,37 @@ fn a_song_whose_draft_is_there_opens_though_the_list_cannot_be_written() {
         assert!(all.contains(&list(&["saved", "X"])) && all.contains(&list(&["saved", "Y"])));
     }
 }
+
+/// A service holds the lock of the first lane, which another process of this PC has: what that
+/// one writes is its own, and it keeps the song.
+#[test]
+fn a_process_that_cannot_ask_for_the_first_lane_leaves_it_to_who_has_it() {
+    for (op, which) in [
+        ("lock_open", "history/lanes/0.lock"),
+        ("try_lock", "history/lanes/0.lock"),
+        ("lock_open", "history/lanes/"),
+        ("try_lock", "history/lanes/"),
+    ] {
+        let (_tmp, dir, _) = two_folders();
+        let mut first = made(&dir, A);
+        add(&mut first, "1");
+        first.store().unwrap();
+        let fails = failing(op, &dir, move |f| f.starts_with(which));
+        let mut second = open(&dir, A, None).unwrap();
+        drop(fails);
+        add(&mut second, "2");
+        let at = |s: &Session| s.store().unwrap().lane_id();
+        assert_ne!(at(&first), at(&second), "{op} {which}");
+        for _ in 0..3 {
+            first.step_aside().unwrap();
+            second.step_aside().unwrap();
+        }
+        assert!(!first.has_left() && !second.has_left(), "{op} {which}");
+        add(&mut first, "3");
+        first.store().unwrap();
+        first.simulate_crash();
+        drop(second);
+        let again = open(&dir, A, None).unwrap();
+        assert_eq!(names(&again), ["saved", "1", "3"], "{op} {which}");
+    }
+}

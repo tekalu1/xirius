@@ -31,8 +31,8 @@ pub const MAX_LANES: u32 = 16;
 /// A history lane this process holds (dropping it lets the lane go).
 pub(crate) struct Lane {
     pub(crate) id: LaneId,
-    /// `None` when the lock file could not be made (a folder that cannot be written to): the
-    /// session then works as one alone.
+    /// `None` when no lock can be had here (a folder that cannot be written to): the session
+    /// then goes by the markers alone.
     file: Option<File>,
 }
 
@@ -69,7 +69,12 @@ pub(crate) fn try_hold(dir: &Path, lane: LaneId) -> std::io::Result<Option<File>
 impl Lane {
     /// The first lane of `place` in `dir` no process holds; with `first_only`, lane 0 or none
     /// (a new song folder).
+    ///
+    /// A lane whose lock cannot be asked for (a service holds the file) may be another process's:
+    /// the next is taken, and nothing is written over that one's history.
     pub(crate) fn take(dir: &Path, place: Place, first_only: bool) -> CmdResult<Lane> {
+        let mut held = false;
+        let mut untold = Vec::new();
         for k in 0..MAX_LANES {
             let id = LaneId { place, k };
             match try_hold(dir, id) {
@@ -79,19 +84,24 @@ impl Lane {
                         file: Some(file),
                     });
                 }
-                Ok(None) => {}
-                // No lock file can be made here: nothing else can have taken a lane either.
-                Err(_) if k == 0 => return Ok(Lane { id, file: None }),
-                Err(e) => {
-                    return Err(CmdError::io(format!(
-                        "{} を開けません: {e}",
-                        lock_path(dir, id).display()
-                    )));
-                }
+                Ok(None) => held = true,
+                Err(e) => untold.push((id, e)),
             }
-            if first_only {
+            // Two of them: it is not a file somebody holds, but a folder with no locks.
+            if first_only || untold.len() == 2 {
                 break;
             }
+        }
+        // With no locks no process has one either: it is told by the markers, which can be
+        // written where a history can.
+        if !held && let Some(&(id, _)) = untold.iter().find(|(id, _)| !marked(dir, *id)) {
+            return Ok(Lane { id, file: None });
+        }
+        if let Some((id, e)) = untold.pop() {
+            return Err(CmdError::io(format!(
+                "{} を開けません: {e}",
+                lock_path(dir, id).display()
+            )));
         }
         Err(CmdError::conflict(format!(
             "ほかに {} のプロセスがこの曲を開いているため、開けません",
@@ -99,10 +109,24 @@ impl Lane {
         )))
     }
 
+    /// Whether no other process can have the lane.
+    pub(crate) fn is_locked(&self) -> bool {
+        self.file.is_some()
+    }
+
     /// Lets the lane go without removing its marker, as a process that went down would.
     pub(crate) fn drop_lock(&mut self) {
         self.file = None;
     }
+}
+
+/// Does the marker of `lane` name a process that runs? It is asked only where a lock cannot be:
+/// another process may have got the number of one that went down.
+fn marked(dir: &Path, lane: LaneId) -> bool {
+    fs::read_to_string(marker(dir, lane))
+        .ok()
+        .and_then(|text| text.trim().parse().ok())
+        .is_some_and(crate::recovery::pid_alive)
 }
 
 /// Does a process other than the one holding `own` have the song in `dir` open? Only the lock
@@ -171,10 +195,14 @@ pub fn others_open_among(dir: &Path, own: Option<LaneId>, lanes: &[LaneId]) -> b
     lanes.iter().filter(|&&l| Some(l) != own).any(|&l| {
         LOCKS_TRIED.with(|n| n.set(n.get() + 1));
         let path = lock_path(dir, l);
-        let Ok(f) = fs::OpenOptions::new().read(true).write(true).open(&path) else {
-            return false;
-        };
-        matches!(f.try_lock(), Err(TryLockError::WouldBlock))
+        match fs::OpenOptions::new().read(true).write(true).open(&path) {
+            Ok(f) => match f.try_lock() {
+                Ok(()) => false,
+                Err(TryLockError::WouldBlock) => true,
+                Err(TryLockError::Error(_)) => marked(dir, l),
+            },
+            Err(e) => e.kind() != std::io::ErrorKind::NotFound && marked(dir, l),
+        }
     })
 }
 
@@ -191,6 +219,42 @@ pub fn locks_tried() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A folder where a lock file should be: nobody can open it.
+    #[test]
+    fn a_lane_whose_lock_cannot_be_asked_for_is_told_by_its_marker() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let at = |k| LaneId {
+            place: Place::Song,
+            k,
+        };
+        let block = |k: u32| fs::create_dir_all(dir.join(LANES).join(format!("{k}.lock"))).unwrap();
+        let mark = |k| {
+            let path = marker(dir, at(k));
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, std::process::id().to_string()).unwrap();
+        };
+        let take = |first_only| {
+            let lane = Lane::take(dir, Place::Song, first_only);
+            lane.map(|l| (l.id.k, l.is_locked()))
+                .map_err(|e| e.to_string())
+        };
+        block(0);
+        // Somebody may have the first: the next can be had for sure.
+        assert_eq!(take(false), Ok((1, true)));
+        assert!(!others_open(dir, None));
+        fs::remove_file(lock_path(dir, at(1))).unwrap();
+        block(1);
+        assert_eq!(take(false), Ok((0, false)), "no locks here, and no marker");
+        mark(0);
+        assert!(others_open(dir, None));
+        assert!(!others_open(dir, Some(at(0))));
+        assert_eq!(take(false), Ok((1, false)));
+        assert!(take(true).is_err());
+        mark(1);
+        assert!(take(false).is_err(), "both are somebody's");
+    }
 
     #[test]
     fn another_process_is_looked_for_in_the_lock_files_there_are_only() {

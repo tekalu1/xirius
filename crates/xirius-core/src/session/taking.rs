@@ -677,7 +677,8 @@ impl Session {
         self.writer.flush();
         if let (Some(old), Some(lane)) = (self.store.take(), self.lane.take()) {
             // One with an end still not read stays, for the next to open the song to keep.
-            if replaced && self.hist.unread.is_empty() {
+            // Nor does one that another process may be writing in.
+            if replaced && self.hist.unread.is_empty() && lane.is_locked() {
                 old.remove_history();
             }
             let_go(&old, lane, handed, shared);
