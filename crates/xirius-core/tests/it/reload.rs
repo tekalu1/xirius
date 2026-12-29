@@ -6,6 +6,7 @@ use serde_json::json;
 use xirius_core::Project;
 use xirius_core::command::Author;
 use xirius_core::session::{RunOptions, Session};
+use xirius_core::store::VersionKind;
 
 fn add(s: &mut Session, name: &str) {
     s.run_value(
@@ -175,4 +176,58 @@ fn a_file_with_the_song_as_it_is_adds_no_step_but_counts_as_saved() {
     assert_eq!(screen.history().len(), steps);
     assert!(!screen.is_dirty());
     assert_eq!(screen.disk_changed().unwrap(), None);
+}
+
+/// #279: a process beside the screen closes with edits from before the screen's save. The next
+/// one starts from that save, and saves over none of it; the edits are kept as a draft.
+#[test]
+fn the_next_process_does_not_go_on_from_edits_older_than_the_screens_save() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("song");
+    let mut screen = Session::create(&dir, Project::new("Reload")).unwrap();
+    add(&mut screen, "A");
+    screen.save().unwrap();
+    let mut mcp = Session::open(&dir).unwrap();
+    add(&mut screen, "B");
+    screen.save().unwrap();
+    add(&mut mcp, "C");
+    drop(mcp);
+
+    let mut next = Session::open(&dir).unwrap();
+    assert_eq!(names(&next), ["A", "B"]);
+    add(&mut next, "D");
+    next.save().unwrap();
+    let saved = next.store().unwrap().read_project().unwrap();
+    assert!(["A", "B", "D"].iter().all(|n| {
+        let mut tracks = saved.tracks.values();
+        tracks.any(|t| t.name == *n)
+    }));
+    let store = next.store().unwrap().clone();
+    let kept = next.versions().unwrap().into_iter().find(|v| {
+        let p = store.read_listed_version(v).unwrap();
+        v.kind == VersionKind::Auto && p.tracks.values().any(|t| t.name == "C")
+    });
+    let kept = kept.expect("the edits are in the list of versions");
+    assert!(next.notices.iter().any(|n| n.contains(&kept.id)));
+    drop(next);
+    assert!(screen.reload_from_disk(&Author::Human).unwrap().is_some());
+    assert_eq!(names(&screen), ["A", "B", "D"]);
+}
+
+/// While the screen has only saved what the other process went on from, or has not saved since,
+/// the next process goes on from the other's edits as before.
+#[test]
+fn the_next_process_goes_on_from_edits_made_after_the_screens_save() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("song");
+    let mut screen = Session::create(&dir, Project::new("Reload")).unwrap();
+    add(&mut screen, "A");
+    let mut mcp = Session::open(&dir).unwrap();
+    add(&mut mcp, "B");
+    drop(mcp);
+    screen.save().unwrap();
+    add(&mut screen, "not saved");
+    let next = Session::open(&dir).unwrap();
+    assert_eq!(names(&next), ["A", "B"]);
+    assert!(next.notices.is_empty(), "{:?}", next.notices);
 }

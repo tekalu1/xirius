@@ -459,10 +459,11 @@ fn passed(
 /// Is this PC's history, which ends at `end`, older than `saved`? It is when another PC, or
 /// another process of this one, saved the song since: it does not hold what is saved.
 ///
-/// It is not when it was edited after this PC saved that (times of one clock), nor when it began
-/// at a state of the first lane's that came after what is saved. One whose saved step has fallen
-/// off it cannot tell. One whose saved step cannot be read counts as older: what it holds is then
-/// kept as a draft.
+/// The first lane's is not when it was edited after this PC saved that (times of one clock).
+/// Another lane's is edited beside the first, which may save meanwhile, so the time tells nothing
+/// there: it is not older when it began at a state of the first lane's that came after what is
+/// saved. One whose saved step has fallen off it cannot tell. One whose saved step cannot be read
+/// counts as older: what it holds is then kept as a draft.
 pub(super) fn behind(
     store: &Store,
     index: &HistoryIndex,
@@ -484,14 +485,15 @@ pub(super) fn behind(
     if position(&read, store, index, step, saved)?.is_some() {
         return Ok(false);
     }
-    let versions = read.versions(store)?;
-    if let Some(v) = saves(&versions).next()
-        && made_at(index, index.cursor, 0) > v.created_ms
-        && read.version(store, v)?.is_some_and(|p| alike(&p, saved))
-    {
-        return Ok(false);
-    }
-    if store.lane_id().k != 0 {
+    if store.lane_id().k == 0 {
+        let versions = read.versions(store)?;
+        if let Some(v) = saves(&versions).next()
+            && made_at(index, index.cursor, 0) > v.created_ms
+            && read.version(store, v)?.is_some_and(|p| alike(&p, saved))
+        {
+            return Ok(false);
+        }
+    } else {
         let place = store.lane_id().place;
         let first = Store::at(&store.dir, LaneId { place, k: 0 });
         if let Some(began) = read.state(store, step)?
