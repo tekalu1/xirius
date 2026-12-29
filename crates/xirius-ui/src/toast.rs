@@ -70,6 +70,8 @@ pub struct Toast {
     pub info: bool,
     /// Goes after [`SHOWN`] even with a button, and has no × (UI-289).
     pub brief: bool,
+    /// The song it says was closed here (PRJ-036): it goes once that one is open again.
+    pub closed: Option<std::path::PathBuf>,
     pub since: Instant,
 }
 
@@ -85,6 +87,7 @@ impl Toast {
             busy: false,
             info: false,
             brief: false,
+            closed: None,
             since: Instant::now(),
         }
     }

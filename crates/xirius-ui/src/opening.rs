@@ -738,6 +738,7 @@ impl Studio {
             after(self);
         }
         if result.is_ok() && open.replace {
+            self.drop_closed_notice();
             self.tell_arrival();
         }
         if let Some(job) = open.mcp.take() {
