@@ -37,6 +37,9 @@ const HOLDS: usize = 64;
 /// The name of the draft that keeps the AI's work copy.
 const AI_DRAFT_NAME: &str = "AI の下書き";
 
+/// A song as it was saved, and when.
+type SavedAt = (Arc<Project>, u64);
+
 /// Who opens a song, and which opening of another PC's a person agreed to end.
 #[derive(Clone)]
 pub(super) struct Who {
@@ -697,7 +700,7 @@ impl Session {
     /// and when it was saved; with the hash of the file that is saved. With nothing unsaved here
     /// it is taken in instead. One recovered after a crash may have been beside what is saved from
     /// the start.
-    fn saved_since(&mut self) -> CmdResult<(Option<(Arc<Project>, u64)>, Option<String>)> {
+    fn saved_since(&mut self) -> CmdResult<(Option<SavedAt>, Option<String>)> {
         if self.disk_changed()?.is_none() && self.recovery.is_none() {
             return Ok((None, self.disk_hash.clone()));
         }
