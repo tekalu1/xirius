@@ -608,6 +608,40 @@ fn closing_a_song_whose_folder_is_gone_makes_no_folder() {
     }
 }
 
+/// Nor is it made again for the mark, the lock, the history or the list of versions while the song
+/// stays open. Saving says that it is not there, and the song can be saved as another.
+#[test]
+fn a_song_open_whose_folder_is_gone_makes_no_folder_until_it_is_saved_as_another() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("song");
+    let mut s = Session::new("Night Walk").on_pc(pc(B));
+    s.save_as(&dir).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    let gone = |after: &str| assert!(!dir.exists(), "{after}: {:?}", files(&dir));
+    let (looks, _) = s.looks().unwrap();
+    let until = Instant::now() + Duration::from_secs(20);
+    while s.looks().unwrap().0 < looks + 3 {
+        assert!(Instant::now() < until);
+        s.step_aside().unwrap();
+    }
+    gone("looks");
+    add(&mut s, "one");
+    s.flush_writes();
+    gone("an edit");
+    assert!(s.autosave_if_due(u64::MAX / 2).is_err());
+    gone("a draft");
+    let e = s.save().unwrap_err();
+    assert_eq!(e.io_kind, Some(std::io::ErrorKind::NotFound), "{e:?}");
+    gone("a save");
+    assert!(s.unsaved());
+    let other = tmp.path().join("other");
+    s.save_as(&other).unwrap();
+    gone("saved as another");
+    drop(s);
+    gone("closed");
+    assert_eq!(names(&open(&other, B, None).unwrap()), ["one"]);
+}
+
 #[test]
 fn a_song_of_one_pc_gains_a_mark_and_nothing_else() {
     let tmp = tempfile::tempdir().unwrap();

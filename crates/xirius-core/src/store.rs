@@ -92,10 +92,45 @@ pub fn now_ms() -> u64 {
 
 /// Writes `bytes` to `path` so that `path` is never left half-written.
 pub fn atomic_write(path: &Path, bytes: &[u8]) -> CmdResult<()> {
+    write_whole(path, bytes, |folder| fs::create_dir_all(folder))
+}
+
+/// [`atomic_write`] of a file of the song in `dir` ([`make_inside`]).
+pub(crate) fn write_inside(dir: &Path, path: &Path, bytes: &[u8]) -> CmdResult<()> {
+    write_whole(path, bytes, |folder| make_inside(dir, folder))
+}
+
+/// Makes `folder` in the song's folder `dir`, with those between the two. `dir` itself only a new
+/// save makes: thrown away or moved while the song is open, it would come back with no song in it.
+pub(crate) fn make_inside(dir: &Path, folder: &Path) -> std::io::Result<()> {
+    if folder == dir {
+        return Ok(());
+    }
+    let make = || match fs::create_dir(folder) {
+        Err(_) if folder.is_dir() => Ok(()),
+        done => done,
+    };
+    match make() {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => match folder.parent() {
+            Some(up) if up != dir && up.starts_with(dir) => {
+                make_inside(dir, up)?;
+                make()
+            }
+            _ => Err(e),
+        },
+        done => done,
+    }
+}
+
+fn write_whole(
+    path: &Path,
+    bytes: &[u8],
+    make: impl FnOnce(&Path) -> std::io::Result<()>,
+) -> CmdResult<()> {
     crate::session::opening::before("write", path)?;
     crate::session::saving::check()?;
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
+        make(parent)?;
     }
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(format!(".tmp{}", std::process::id()));
@@ -475,9 +510,21 @@ fn lane_rel(lane: u32) -> String {
 /// Opens (making it when missing) a file used only for its OS lock. Lock files are never
 /// removed: removing one another process has open would let a third lock a new file.
 pub fn open_lock(path: &Path) -> std::io::Result<File> {
+    lock_file(path, |folder| fs::create_dir_all(folder))
+}
+
+/// [`open_lock`] of a lock of the song in `dir` ([`make_inside`]).
+pub(crate) fn open_lock_inside(dir: &Path, path: &Path) -> std::io::Result<File> {
+    lock_file(path, |folder| make_inside(dir, folder))
+}
+
+fn lock_file(
+    path: &Path,
+    make: impl FnOnce(&Path) -> std::io::Result<()>,
+) -> std::io::Result<File> {
     crate::session::opening::before("lock", path)?;
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
+        make(parent)?;
     }
     crate::session::opening::before("lock_open", path)?;
     fs::OpenOptions::new()
@@ -524,12 +571,6 @@ impl Store {
             .map_err(|e| Self::corrupt("view.json", e))
     }
 
-    /// Whether the song's folder was thrown away or moved. Nothing more is written then: that
-    /// would make a folder with no song in it.
-    pub(crate) fn is_gone(&self) -> bool {
-        matches!(fs::there(&self.dir), Ok(false))
-    }
-
     /// Whether the file `rel` of the song's folder is there; an error when that cannot be told.
     fn there(&self, rel: &str) -> CmdResult<bool> {
         fs::there(&self.p(rel))
@@ -539,7 +580,7 @@ impl Store {
     pub fn write_view(&self, view: &crate::session::View) -> CmdResult<()> {
         self.check_held()?;
         let bytes = serde_json::to_vec_pretty(view).map_err(|e| CmdError::io(e.to_string()))?;
-        atomic_write(&self.p("view.json"), &bytes)
+        self.write("view.json", &bytes)
     }
     pub fn new(dir: impl Into<PathBuf>) -> Store {
         Store::in_lane(dir, 0)
@@ -631,6 +672,10 @@ impl Store {
         self.dir.join(rel)
     }
 
+    fn write(&self, rel: &str, bytes: &[u8]) -> CmdResult<()> {
+        write_inside(&self.dir, &self.p(rel), bytes)
+    }
+
     fn read_bytes(&self, rel: &str) -> CmdResult<Vec<u8>> {
         count_read();
         fs::read(self.p(rel))
@@ -664,7 +709,7 @@ impl Store {
 
     pub fn write_manifest(&self, m: &Manifest) -> CmdResult<()> {
         let text = toml::to_string_pretty(m).map_err(|e| CmdError::io(e.to_string()))?;
-        atomic_write(&self.p("manifest.toml"), text.as_bytes())
+        self.write("manifest.toml", text.as_bytes())
     }
 
     /// Writes `m` over a manifest another process may also write (PRJ-023): the version
@@ -761,7 +806,7 @@ impl Store {
     }
 
     fn write_project_file(&self, rel: &str, p: &Project, pretty: bool) -> CmdResult<()> {
-        atomic_write(&self.p(rel), &project_bytes(p, pretty)?)
+        self.write(rel, &project_bytes(p, pretty)?)
     }
 
     /// The size and modification time of `project.json` (none when there is no such file):
@@ -806,7 +851,9 @@ impl Store {
     /// new file back must give what was written, or the copy goes back in its place.
     pub fn overwrite_project(&self, p: &Project, expected: &str) -> CmdResult<Overwrite> {
         self.check_held()?;
-        self.overwrite_project_with(p, expected, &mut |path, bytes| atomic_write(path, bytes))
+        self.overwrite_project_with(p, expected, &mut |path, bytes| {
+            write_inside(&self.dir, path, bytes)
+        })
     }
 
     fn overwrite_project_with(
@@ -921,7 +968,7 @@ impl Store {
             // by hand is written again (a full check would read every blob on every edit).
             let blob_path = self.p(&self.blob_rel(&hash));
             if !fs::metadata(&blob_path).is_ok_and(|m| m.len() == text.len() as u64) {
-                atomic_write(&blob_path, text.as_bytes())?;
+                write_inside(&self.dir, &blob_path, text.as_bytes())?;
             }
         }
         let f = RawProjectFile {
@@ -930,7 +977,7 @@ impl Store {
             project: v,
         };
         let bytes = serde_json::to_vec(&f).map_err(|e| CmdError::io(e.to_string()))?;
-        atomic_write(&self.p(&self.state_rel(abs)), &bytes)
+        self.write(&self.state_rel(abs), &bytes)
     }
 
     pub fn read_state(&self, abs: u64) -> CmdResult<Project> {
@@ -1131,7 +1178,7 @@ impl Store {
     /// others that take it shared. It is let go when the returned file is dropped.
     fn lock(&self, name: &str, alone: bool) -> CmdResult<File> {
         let path = self.p(&self.place.rel(&format!("{LANES}/{name}")));
-        let f = open_lock(&path)?;
+        let f = open_lock_inside(&self.dir, &path)?;
         crate::session::opening::before("lock_acquire", &path)?;
         if alone { f.lock() } else { f.lock_shared() }.map_err(CmdError::from)?;
         Ok(f)
@@ -1161,10 +1208,7 @@ impl Store {
         }
         let bytes = serde_json::to_vec(&LaneFile { saved_step })
             .map_err(|e| CmdError::io(e.to_string()))?;
-        atomic_write(
-            &self.p(&format!("{}/lane.json", self.history_rel())),
-            &bytes,
-        )
+        self.write(&format!("{}/lane.json", self.history_rel()), &bytes)
     }
 
     /// Removes the folder of history lane `lane` (not 0), which no process holds any more.
@@ -1229,7 +1273,7 @@ impl Store {
 
     pub fn write_index(&self, idx: &HistoryIndex) -> CmdResult<()> {
         let bytes = serde_json::to_vec(idx).map_err(|e| CmdError::io(e.to_string()))?;
-        atomic_write(&self.p(&self.index_rel()), &bytes)
+        self.write(&self.index_rel(), &bytes)
     }
 
     /// Lets the history of this lane go: the next session in it starts one from the song. No state
@@ -1311,7 +1355,7 @@ impl Store {
 
     fn write_versions(&self, v: &[VersionInfo]) -> CmdResult<()> {
         let bytes = serde_json::to_vec_pretty(v).map_err(|e| CmdError::io(e.to_string()))?;
-        atomic_write(&self.p(&self.place.rel("versions/index.json")), &bytes)
+        self.write(&self.place.rel("versions/index.json"), &bytes)
     }
 
     /// Writes the song as a new version and adds it to the list. Its number is `number` (from
@@ -1392,7 +1436,7 @@ impl Store {
     /// processes do not write over each other's change.
     pub(crate) fn lock_versions(&self) -> CmdResult<File> {
         let path = self.p(&self.place.rel("versions/index.lock"));
-        let f = open_lock(&path)?;
+        let f = open_lock_inside(&self.dir, &path)?;
         crate::session::opening::before("lock_acquire", &path)?;
         f.lock()?;
         Ok(f)
@@ -1472,7 +1516,7 @@ impl Store {
             if !own && !fs::there(&from)? {
                 continue;
             }
-            fs::create_dir_all(other.p(&other.place.rel("versions")))?;
+            make_inside(&other.dir, &other.p(&other.place.rel("versions")))?;
             crate::session::saving::copy_file_atomic(&from, &other.p(&other.version_rel(&to.id)?))?;
             copied.push(to);
         }

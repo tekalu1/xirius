@@ -363,16 +363,13 @@ pub(super) fn own_mark(dir: &Path, pc: PcId) -> CmdResult<Option<Mark>> {
 }
 
 /// Writes `mark`. A service may have the old one open for a moment as it takes it up, which
-/// refuses the rename: it is tried a few times. The song's folder is not made for it.
+/// refuses the rename: it is tried a few times.
 pub(super) fn write_mark(dir: &Path, mark: &Mark) -> CmdResult<()> {
-    if !fs::there(dir)? {
-        return Err(CmdError::not_found("曲のフォルダーが見つかりません"));
-    }
     let bytes = serde_json::to_vec_pretty(mark).map_err(|e| CmdError::io(e.to_string()))?;
     let path = mark_path(dir, mark.pc);
     let mut tries = 0;
     loop {
-        match crate::store::atomic_write(&path, &bytes) {
+        match crate::store::write_inside(dir, &path, &bytes) {
             Err(e) if tries < 4 && e.io_kind == Some(std::io::ErrorKind::PermissionDenied) => {
                 tries += 1;
                 std::thread::sleep(Duration::from_millis(20 << tries));

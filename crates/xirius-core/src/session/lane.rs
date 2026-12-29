@@ -23,7 +23,7 @@ use std::path::{Path, PathBuf};
 
 use crate::error::{CmdError, CmdResult};
 use crate::session::LOCK;
-use crate::store::{LANES, LaneId, Place, Store, list_dir, open_lock};
+use crate::store::{LANES, LaneId, Place, Store, list_dir, open_lock_inside};
 
 /// Processes that may have one song open at the same time.
 pub const MAX_LANES: u32 = 16;
@@ -57,7 +57,7 @@ pub(crate) fn marker(dir: &Path, lane: LaneId) -> PathBuf {
 /// The lock of `lane`, when no process holds it.
 pub(crate) fn try_hold(dir: &Path, lane: LaneId) -> std::io::Result<Option<File>> {
     let path = lock_path(dir, lane);
-    let f = open_lock(&path)?;
+    let f = open_lock_inside(dir, &path)?;
     super::opening::before("try_lock", &path)?;
     match f.try_lock() {
         Ok(()) => Ok(Some(f)),
@@ -260,6 +260,7 @@ mod tests {
     fn another_process_is_looked_for_in_the_lock_files_there_are_only() {
         let dir = std::env::temp_dir().join(format!("xirius-lane-locks-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
+        fs::create_dir(&dir).unwrap();
         assert!(lock_files(&dir).unwrap().is_empty());
         let at = |k| LaneId {
             place: Place::Song,

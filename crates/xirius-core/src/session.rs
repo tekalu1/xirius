@@ -583,7 +583,6 @@ impl Drop for Session {
         // A song from another PC that could not be made this one's yet: once more.
         if let Some(store) = self.store.clone()
             && store.held().is_some_and(|h| !h.claimed())
-            && !store.is_gone()
         {
             let _ = self.settle_history(&store);
         }
@@ -1044,7 +1043,7 @@ impl Session {
         opening::check()?;
         let mark = lane::marker(dir, id);
         if let Some(parent) = mark.parent() {
-            let _ = fs::create_dir_all(parent);
+            let _ = crate::store::make_inside(dir, parent);
         }
         let _ = fs::write(mark, std::process::id().to_string());
         s.lane = lane.take();

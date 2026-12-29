@@ -21,7 +21,7 @@ use super::{DRAFT_NAME, Left, SAVE_NAME};
 use crate::error::{CmdError, CmdResult};
 use crate::model::Project;
 use crate::store::{
-    FORMAT_VERSION, HistoryIndex, LaneId, Place, Store, VersionInfo, VersionKind, atomic_write,
+    FORMAT_VERSION, HistoryIndex, LaneId, Place, Store, VersionInfo, VersionKind, write_inside,
 };
 
 /// How long one file is waited for, and all of them together.
@@ -571,7 +571,7 @@ pub fn keep_received(dir: &Path, pc: PcId, opening: &str, left: &Left) -> CmdRes
         "project": left.song,
     }))
     .map_err(|e| CmdError::io(e.to_string()))?;
-    atomic_write(&received_path(dir, pc), &bytes)
+    write_inside(dir, &received_path(dir, pc), &bytes)
 }
 
 /// A song handed over that waits to be opened.

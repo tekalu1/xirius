@@ -180,9 +180,6 @@ pub(super) fn let_go(store: &Store, lane: Lane, handed: Option<Last>, moves: boo
     }
     let _ = fs::remove_file(marker(&store.dir, lane.id));
     let Some(held) = store.held() else { return };
-    if store.is_gone() {
-        return;
-    }
     // Opening takes its lane before it reads the mark under this lock ([`Held::take`]), so one
     // of the two sees the other.
     let Ok(_locked) = store.lock_versions() else {
