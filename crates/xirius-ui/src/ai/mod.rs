@@ -541,6 +541,13 @@ impl Studio {
         true
     }
 
+    /// What the question on the screen asks, as an AI that waits for the answer is told.
+    fn asked(&self) -> Option<String> {
+        self.unsaved.as_ref()?;
+        let elsewhere = self.elsewhere_question().map(|ask| ask.told());
+        Some(elsewhere.unwrap_or_else(|| ASKING_SAVE.into()))
+    }
+
     /// Runs one of the AI's commands on the song and answers it (AI-023):
     /// the session checks the permission and says why it refuses; the
     /// screen keeps what came of it and starts the motion.
@@ -550,11 +557,11 @@ impl Studio {
         // cancel or change what they hold.
         let beside = self.human_interaction_active();
         if beside && !looks_only(&job.command) {
-            job.answer(Err(CmdError::conflict(if self.unsaved.is_some() {
-                ASKING_SAVE
+            job.answer(Err(CmdError::conflict(if let Some(asked) = self.asked() {
+                asked
             } else {
                 // design-lint: allow(guidance) MCP busy response explains retry because an active human gesture must not be cancelled.
-                "操作中です。操作が終わってから再試行してください"
+                "操作中です。操作が終わってから再試行してください".into()
             })));
             return;
         }
@@ -580,16 +587,14 @@ impl Studio {
         }
         if self.input_blocked() || self.macro_run.is_some() {
             job.answer(Err(CmdError::conflict(if self.opening.is_some() {
-                crate::opening::BUSY
+                crate::opening::BUSY.into()
             } else if self.remote_opening_holds() {
                 // The host's song is on its way here (UI-391).
-                crate::opening::TITLE
+                crate::opening::TITLE.into()
             } else if self.sound_preparing() {
-                crate::prepare_card::TITLE
-            } else if self.unsaved.is_some() {
-                ASKING_SAVE
+                crate::prepare_card::TITLE.into()
             } else {
-                "保存中です"
+                self.asked().unwrap_or_else(|| "保存中です".into())
             })));
             return;
         }

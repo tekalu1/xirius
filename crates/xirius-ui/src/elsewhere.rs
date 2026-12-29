@@ -35,6 +35,8 @@ pub const CLOSE_AND_OPEN: &str = "閉じてから開く";
 pub const THIS_PC: &str = "この PC";
 const STILL_OPEN: &str = " で開いたままです";
 const BODY: &str = " で曲を閉じ、編集の続きから開きます";
+/// Why an AI waits while that is asked.
+const ASKING: &str = "閉じてから開くかを聞いています";
 const REACHING: &str = " につないでいます";
 const CLOSING: &str = " で曲を閉じています";
 const MAY_BE_OLDER: &str = "最新とは限りません";
@@ -123,6 +125,13 @@ impl ElsewhereAsk {
             Ahead::Agreed(mark) => mark.device.as_deref(),
             _ => None,
         }
+    }
+
+    /// What an AI is told while it is asked: the question as the screen words it.
+    pub(crate) fn told(&self) -> String {
+        let (name, pc) = (&self.name, &self.pc);
+        let why = self.refused.as_deref().unwrap_or(ASKING);
+        format!("「{name}」は{pc}{STILL_OPEN}。{why}")
     }
 
     /// The two lines of the title, a long name cut on its own side.

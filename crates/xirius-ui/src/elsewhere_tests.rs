@@ -232,6 +232,33 @@ fn the_notice_of_a_song_that_was_closed_goes_once_that_song_is_open_again() {
     assert!(studio.toast.is_none(), "{:?}", studio.toast);
 }
 
+/// An AI that asks meanwhile is told what the screen asks, and why the PC does not close it.
+#[test]
+fn an_ai_is_told_that_the_song_is_open_on_another_pc_while_that_is_asked() {
+    let (_tmp, _studio, mut laptop, dir) = two("ai");
+    ask(&mut laptop, &dir);
+    let told = |s: &mut Studio| {
+        ["track.list", "track.add.audio"].map(|name| {
+            let (job, answer) = xirius_mcp::Job::new(
+                name,
+                serde_json::Map::new(),
+                xirius_core::session::RunOptions::human(),
+            );
+            s.ai_job(job);
+            answer.try_recv().unwrap().expect_err(name).message
+        })
+    };
+    let open = format!("「夜の散歩」は{STUDIO} で開いたままです。");
+    let asked = format!("{open}閉じてから開くかを聞いています");
+    assert_eq!(told(&mut laptop), [asked.clone(), asked]);
+    let Some(Pending::Elsewhere(question)) = laptop.unsaved.as_mut().map(|q| &mut q.pending) else {
+        unreachable!("asked above");
+    };
+    question.refused = Some(RECORDING.into());
+    let refused = format!("{open}{RECORDING}");
+    assert_eq!(told(&mut laptop), [refused.clone(), refused]);
+}
+
 #[test]
 fn a_song_taken_while_it_records_or_is_exported_is_closed_once_that_ends() {
     let (_tmp, mut studio, mut laptop, dir) = two("busy");
