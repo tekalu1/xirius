@@ -31,8 +31,8 @@ pub const MARK: &str = "open.json";
 const FORMAT: u32 = 1;
 /// How often an open song's marks are looked at.
 pub const LOOK_EVERY: Duration = Duration::from_secs(2);
-/// How long a write to the song's shared files waits for a look at the marks. Past it, what
-/// was read last decides.
+/// How long a write to the song's shared files waits for a look at the marks, in the time this
+/// PC was awake. Past it, what was read last decides.
 pub const LOOK_LIMIT: Duration = Duration::from_secs(1);
 /// How long opening a song waits for the marks, once it knows which there are.
 const READ_LIMIT: Duration = Duration::from_millis(if cfg!(test) { 1500 } else { 5000 });
@@ -540,6 +540,37 @@ impl<T: Send + 'static> Apart<T> {
 
 // ---- the watch ------------------------------------------------------------------
 
+/// How long a wait for the marks sleeps at a time.
+const STEP: Duration = Duration::from_millis(20);
+/// The most that counts between two looks at an [`Awake`]: a busy PC wakes a sleep of [`STEP`]
+/// within it, and one that slept, or a process that was stopped, does not.
+const MOST: Duration = Duration::from_millis(100);
+
+/// The time gone by while this process ran, as far as somebody waited in steps of [`STEP`]. What
+/// goes by asleep does not count: the marks that came meanwhile have not been looked at yet.
+struct Awake {
+    at: Instant,
+    ran: Duration,
+}
+
+impl Default for Awake {
+    fn default() -> Awake {
+        Awake {
+            at: Instant::now(),
+            ran: Duration::ZERO,
+        }
+    }
+}
+
+impl Awake {
+    fn now(&mut self) -> Duration {
+        let now = Instant::now();
+        self.ran += now.saturating_duration_since(self.at).min(MOST);
+        self.at = now;
+        self.ran
+    }
+}
+
 /// A mark as it was last read.
 #[derive(Default)]
 struct Seen {
@@ -557,8 +588,9 @@ struct Watch {
     /// Looks asked for, and the last of them a look that began after it has answered.
     asked: u64,
     answered: u64,
-    /// When the look under way began.
-    since: Option<Instant>,
+    awake: Awake,
+    /// When the look under way began, by `awake`: how long it has been waited for.
+    since: Option<Duration>,
     stopped: bool,
     /// The mark that beats this opening's.
     taken: Option<Mark>,
@@ -684,22 +716,23 @@ impl Held {
     }
 
     /// [`Held::taken`] after a look that begins now, waited for no longer than `limit`: past
-    /// it, what was seen last answers. A look that is already that late is not waited for.
+    /// it, what was seen last answers. A look that was waited for that long is not waited for
+    /// again.
     pub fn look(&self, limit: Duration) -> Option<Mark> {
         let mut w = self.0.lock();
         w.asked += 1;
         let ticket = w.asked;
         self.0.wake.notify_all();
-        let until = Instant::now() + limit;
+        let until = w.awake.now() + limit;
         while w.answered < ticket && !w.stopped {
-            let left = until.saturating_duration_since(Instant::now());
-            if left.is_zero() || w.since.is_some_and(|t| t.elapsed() > limit) {
+            let now = w.awake.now();
+            if now >= until || w.since.is_some_and(|t| now - t > limit) {
                 break;
             }
             w = self
                 .0
                 .wake
-                .wait_timeout(w, left)
+                .wait_timeout(w, STEP)
                 .unwrap_or_else(PoisonError::into_inner)
                 .0;
         }
@@ -772,7 +805,7 @@ fn watch(h: &Inner) {
             if w.stopped {
                 return;
             }
-            w.since = Some(Instant::now());
+            w.since = Some(w.awake.now());
             w.looks += 1;
             w.asked
         };
