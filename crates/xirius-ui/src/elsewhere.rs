@@ -20,6 +20,7 @@ use xirius_core::session::opening::OpenRequest;
 use xirius_core::session::{Leaving, Left, Source, keep_received};
 use xirius_design::{FontSize, Weight};
 use xirius_remote::CloseLink;
+use xirius_remote::proto::Arrived;
 
 use crate::draw::around;
 use crate::opening::Opening;
@@ -39,6 +40,7 @@ const MAY_BE_OLDER: &str = "最新とは限りません";
 
 pub const RECORDING: &str = "録音中のため、いまは閉じられません";
 pub const EXPORTING: &str = "書き出し中のため、いまは閉じられません";
+pub const OPENING: &str = "別の曲を開く途中のため、いまは閉じられません";
 pub const UNWRITTEN: &str = "下書きを保存できないため、いまは閉じられません";
 
 /// The width the notice of a song let go of is cut to: the start screen's list and buttons.
@@ -137,11 +139,17 @@ impl ElsewhereAsk {
     }
 }
 
-/// What a song that may not be the last of the other PC's says once it is open.
-pub(crate) fn opened_text(now_ms: u64, at_ms: u64, saved: bool) -> String {
-    let at = crate::local_time::clock(now_ms, at_ms);
-    let from = if saved { "保存" } else { "下書き" };
-    format!("{at} の{from}から開きました。{MAY_BE_OLDER}")
+/// What the person cannot tell from the song that opened.
+pub(crate) fn arrived_text(now_ms: u64, told: &Arrived) -> String {
+    let older = told.older.map(|(at_ms, saved)| {
+        let at = crate::local_time::clock(now_ms, at_ms);
+        let from = if saved { "保存" } else { "下書き" };
+        format!("{at} の{from}から開きました。{MAY_BE_OLDER}")
+    });
+    let aside = told.aside.as_ref();
+    let aside = aside.map(|id| format!("未保存だった編集は、バージョン {id} に残っています"));
+    let said: Vec<String> = older.into_iter().chain(aside).collect();
+    said.join("。")
 }
 
 /// What the person is told of a song let go of, its name cut to leave the rest whole.
@@ -279,28 +287,19 @@ impl Studio {
         }
     }
 
-    /// Of a song just opened: when what it goes on from was made, and whether that was a save,
-    /// if it may not be the last of the PC that had it.
-    pub(crate) fn opened_older(&self) -> Option<(u64, bool)> {
+    /// What is to be told of a song just opened, when there is something.
+    pub(crate) fn arrived(&self) -> Option<Arrived> {
         let a = self.song.session().arrival()?;
-        (!a.whole).then_some((a.at_ms, a.source == Source::Saved))
+        let told = Arrived {
+            older: (!a.whole).then_some((a.at_ms, a.source == Source::Saved)),
+            aside: a.aside.clone(),
+        };
+        (told != Arrived::default()).then_some(told)
     }
 
-    /// Says what the person cannot tell from the song that opened.
     pub(crate) fn tell_arrival(&mut self) {
-        let now = xirius_core::store::now_ms();
-        let older = self
-            .opened_older()
-            .map(|(at, saved)| opened_text(now, at, saved));
-        let aside = self
-            .song
-            .session()
-            .arrival()
-            .and_then(|a| a.aside.as_ref())
-            .map(|id| format!("未保存だった編集は、バージョン {id} に残っています"));
-        let said: Vec<String> = older.into_iter().chain(aside).collect();
-        if !said.is_empty() {
-            self.warn(said.join("。"), None);
+        if let Some(told) = self.arrived() {
+            self.warn(arrived_text(xirius_core::store::now_ms(), &told), None);
         }
     }
 }
@@ -321,6 +320,8 @@ pub(crate) struct Handing {
 #[derive(Clone, Debug)]
 pub(crate) struct Going {
     how: Leaving,
+    /// The opening of it that ends.
+    opening: Option<String>,
     /// The PC it goes to.
     pc: String,
     /// What was left, once the session has let it go.
@@ -345,6 +346,8 @@ impl Studio {
             Some(RECORDING)
         } else if self.export.running() || self.dawproject.is_some() {
             Some(EXPORTING)
+        } else if self.opening.is_some() {
+            Some(OPENING)
         } else {
             None
         }
@@ -359,8 +362,12 @@ impl Studio {
             self.handing.asked.drain(..).for_each(CloseLink::not_here);
             return false;
         }
-        // The session is away, or another is on its way in: whoever asks waits.
-        if self.saving.is_some() || self.opening.is_some() || self.transport.finishing_take {
+        // The session is away, or another is on its way in: whoever asks waits. While this PC
+        // itself waits for one to close a song, they are refused: two that wait for each other
+        // would never end.
+        let comes = |o: &Opening| o.ahead.waits().is_none();
+        let away = self.saving.is_some() || self.opening.as_ref().is_some_and(comes);
+        if away || self.transport.finishing_take {
             self.keep_waiting();
             return false;
         }
@@ -404,6 +411,7 @@ impl Studio {
         self.take_back_to_close();
         let going = Going {
             how,
+            opening: mine,
             pc,
             left: Arc::default(),
         };
@@ -422,7 +430,12 @@ impl Studio {
     /// The session let the song go, or could not: the PCs that asked get it, and the start
     /// screen comes back.
     pub(crate) fn song_let_go(&mut self, going: Going, done: CmdResult<()>) {
+        // One that came meanwhile may ask for another song, and is answered next.
         let asked = std::mem::take(&mut self.handing.asked);
+        let (asked, others): (Vec<_>, Vec<_>) = asked
+            .into_iter()
+            .partition(|a| going.opening.as_deref() == Some(a.opening()));
+        self.handing.asked = others;
         // design-lint: allow(ui-blocking-io) PRJ-036: the worker is done with it, and never held it over I/O.
         let left = std::mem::take(&mut *going.left.lock().unwrap_or_else(PoisonError::into_inner));
         match (done, left) {

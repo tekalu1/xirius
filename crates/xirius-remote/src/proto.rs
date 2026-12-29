@@ -286,9 +286,18 @@ pub enum Elsewhere {
     },
     /// That PC is being reached, then closing the song (`closing`).
     Waits { pc: String, closing: bool },
-    /// The song is open, from a draft (or a save: `saved`) of `at_ms` that may not be the last
-    /// of that PC's.
-    Opened { at_ms: u64, saved: bool },
+    /// The song is open, and something of it is to be told.
+    Opened(Arrived),
+}
+
+/// What a song that came from another PC does not show by itself.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Arrived {
+    /// It goes on from a draft of this time (milliseconds), or a save (`true`), that may not be
+    /// the last of that PC's.
+    pub older: Option<(u64, bool)>,
+    /// The version that keeps what was not saved there, which the song does not go on from.
+    pub aside: Option<String>,
 }
 
 /// One message on a bulk stream.
@@ -439,10 +448,11 @@ mod tests {
                 pc: "スタジオの PC".into(),
                 closing: true,
             }),
-            ToNear::Elsewhere(Elsewhere::Opened {
-                at_ms: 3,
-                saved: false,
-            }),
+            ToNear::Elsewhere(Elsewhere::Opened(Arrived {
+                older: Some((3, false)),
+                aside: Some("v4-b83e55".into()),
+            })),
+            ToNear::Elsewhere(Elsewhere::Opened(Arrived::default())),
         ] {
             assert_eq!(decode::<ToNear>(&encode(&told)), Ok(told));
         }

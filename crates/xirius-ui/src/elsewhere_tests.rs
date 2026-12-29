@@ -12,6 +12,7 @@ use super::*;
 use crate::keep::Keep;
 use crate::opening::Request;
 use crate::remote::Opening as FarOpening;
+use crate::remote::net::Ended;
 use crate::remote::tests::{loopback_with, net_at, register, until_net};
 use crate::song::Song;
 use crate::studio::FileRequest;
@@ -361,6 +362,71 @@ fn a_pc_that_records_says_so_and_only_the_way_back_is_offered() {
     assert_eq!(mark_of(&studio, &dir).state, Opened::Open);
 }
 
+/// Two asks at once: the song let go of is the one the first asks for, and the second names
+/// another opening.
+#[test]
+fn an_ask_for_another_song_that_comes_as_one_is_let_go_of_does_not_get_that_one() {
+    let (tmp, mut studio, mut laptop, dir) = linked("other");
+    let pc = laptop.song.session().pc().id;
+    let mark = mark_of(&studio, &dir);
+    let first = laptop.remote.ask_to_close(&dir, &mark, pc).unwrap();
+    both(&mut studio, &mut laptop, "let go of", |s, _| {
+        s.saving.is_some()
+    });
+    let old = Mark {
+        opening: "0123456789abcdef0123456789abcdef".into(),
+        ..mark
+    };
+    let other = tmp.path().join("other");
+    let second = laptop.remote.ask_to_close(&other, &old, pc).unwrap();
+    // The window's thread does not go on with the first till the second has come.
+    until_net(&mut studio, &mut laptop, |s, _| s.handing.asked.len() == 2);
+    let mut ended = Vec::new();
+    both(&mut studio, &mut laptop, "both ended", |_, _| {
+        ended.extend(
+            first
+                .end
+                .try_recv()
+                .into_iter()
+                .chain(second.end.try_recv()),
+        );
+        ended.len() == 2
+    });
+    assert_eq!(ended, [Ended::Done, Ended::Done]);
+    assert!(dir.join("pc-000002000002/received.json").exists());
+    assert!(!other.join("pc-000002000002/received.json").exists());
+}
+
+/// Each PC asks the other for the song it has: one of them says no, and nobody waits for ever.
+#[test]
+fn two_pcs_that_ask_each_other_do_not_wait_for_each_other() {
+    let (tmp, mut studio, mut laptop, dir) = linked("each");
+    register(&mut laptop, &mut studio);
+    laptop.home = None;
+    set_device(Some(device_mark(&laptop.remote.device().unwrap().id())));
+    let own = tmp.path().join("own");
+    has(&mut laptop, &own);
+    laptop.song.session_mut().save().unwrap();
+    studio.song.session_mut().save().unwrap();
+    for (s, dir) in [(&mut studio, &own), (&mut laptop, &dir)] {
+        ask(s, dir);
+        s.answer_unsaved(true);
+    }
+    let waits = |s: &Studio| s.opening.is_some() || s.saving.is_some();
+    both(&mut studio, &mut laptop, "ended", |s, l| {
+        !waits(s) && !waits(l) && s.handing.asked.is_empty() && l.handing.asked.is_empty()
+    });
+    // The one that was told so first gives its song up all the same when it is still asked for.
+    let told = |s: &Studio| {
+        s.elsewhere_question()
+            .and_then(|q| q.refused.as_deref())
+            .is_some_and(|why| why == OPENING)
+    };
+    let home = |s: &Studio| s.home_shown() && s.song.dir().is_none();
+    assert!(told(&studio) || told(&laptop) || home(&studio) || home(&laptop));
+    assert!(studio.song.dir() != laptop.song.dir());
+}
+
 #[test]
 fn an_open_called_off_after_the_song_was_handed_over_goes_on_from_it_the_next_time() {
     let (_tmp, mut studio, mut laptop, dir) = linked("called-off");
@@ -506,7 +572,7 @@ fn a_song_opened_on_a_pc_operated_from_here_is_asked_about_here() {
     // It can be asked for again. That PC is not reached: what is in the folder is what opens.
     f.ask();
     assert!(f.laptop.unsaved_key("enter"));
-    f.shown();
+    f.until("shown", |f| f.laptop.song.shadow().is_some());
     f.until("told", |f| f.laptop.toast.is_some());
     let said = warned(&f.laptop);
     assert!(
@@ -556,6 +622,34 @@ fn the_card_here_says_which_pc_the_one_operated_waits_for() {
     assert!(f.laptop.toast.is_none(), "all of it came: nothing to tell");
     f.until("closed there", |f| f.studio.home_shown());
     assert_eq!(mark_of(&f.studio, &f.dir).state, Opened::Handed);
+}
+
+/// Another process of the studio's PC saved the song beside its window: the song goes on from
+/// that, and the laptop says where the window's edits are.
+#[test]
+fn what_is_kept_beside_the_song_is_told_on_the_pc_that_operates() {
+    let mut f = Far::new("far-aside", true, of_the_studio);
+    let pc = f.studio.song.session().pc();
+    let registry = Arc::new(xirius_core::Registry::standard());
+    let mut other = Session::open_as(&f.dir, registry, pc, None).unwrap();
+    other.discard_unsaved().unwrap();
+    let args = json!({ "name": "ほかで" });
+    let human = xirius_core::session::RunOptions::human();
+    other.run_value("track.add.audio", args, &human).unwrap();
+    other.save().unwrap();
+    drop(other);
+    f.ask();
+    assert!(f.laptop.unsaved_key("enter"));
+    f.until("shown", |f| f.laptop.song.shadow().is_some());
+    f.until("told", |f| f.laptop.toast.is_some());
+    let id = f.host.song.session().arrival().unwrap().aside.clone();
+    assert_eq!(
+        warned(&f.laptop),
+        format!(
+            "未保存だった編集は、バージョン {} に残っています",
+            id.unwrap()
+        )
+    );
 }
 
 #[test]

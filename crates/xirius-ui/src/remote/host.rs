@@ -920,13 +920,10 @@ impl Studio {
         }
         let extras = self.send_whole(op, true);
         if op.fresh
-            && let Some((at_ms, saved)) = self.opened_older()
+            && let Some(told) = self.arrived()
         {
             op.out
-                .push(Outgoing::Op(ToNear::Elsewhere(Elsewhere::Opened {
-                    at_ms,
-                    saved,
-                })));
+                .push(Outgoing::Op(ToNear::Elsewhere(Elsewhere::Opened(told))));
         }
         op.out.push(Outgoing::Op(ToNear::Opening {
             stage: if extras > 0 {

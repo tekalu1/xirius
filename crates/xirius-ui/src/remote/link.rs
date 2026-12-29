@@ -566,9 +566,9 @@ impl Studio {
                     });
                 }
                 Elsewhere::Waits { pc, closing } => link.waits = Some((pc, closing)),
-                Elsewhere::Opened { at_ms, saved } => {
+                Elsewhere::Opened(told) => {
                     let now = xirius_core::store::now_ms();
-                    self.warn(crate::elsewhere::opened_text(now, at_ms, saved), None);
+                    self.warn(crate::elsewhere::arrived_text(now, &told), None);
                 }
             },
             ToNear::Refused { reason } => self.error = Some(reason),
