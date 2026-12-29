@@ -502,6 +502,9 @@ impl Studio {
     }
 
     fn home_after_leaving(&mut self, text: String) {
+        // A file asked for just before was for that song. A window for one that is open already
+        // answers for it alone ([`Studio::accept_picker`]).
+        self.file_request = None;
         if !self.request_open(crate::opening::Request::New) {
             self.warn(text, None);
             return;

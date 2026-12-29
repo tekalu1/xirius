@@ -451,6 +451,61 @@ fn an_open_called_off_after_the_song_was_handed_over_goes_on_from_it_the_next_ti
     assert!(!received.exists());
 }
 
+/// The system's window for a file is open as the song goes: the answer is about a song that is
+/// here no more, whenever it comes.
+#[test]
+fn a_file_chosen_for_a_song_that_was_let_go_of_is_not_written() {
+    for request in [FileRequest::SaveAs, FileRequest::ExportDawproject] {
+        for when in ["going", "gone", "another"] {
+            let what = format!("{request:?} {when}");
+            let (tmp, mut studio, mut laptop, dir) = two("chosen");
+            let to = tmp.path().join("chosen.dawproject");
+            let intent = studio.begin_picker();
+            ask(&mut laptop, &dir);
+            laptop.answer_unsaved(true);
+            opened(&mut laptop);
+            match when {
+                "going" => until(&mut studio, "going", |s| s.opening.is_some()),
+                _ => let_go(&mut studio),
+            }
+            if when == "another" {
+                add(&mut studio, "別の曲");
+            }
+            // As the window's answer comes (`Screen::files`).
+            if studio.accept_picker(intent) {
+                studio.start_file_request(request.clone(), &to);
+            }
+            if when == "going" {
+                let_go(&mut studio);
+            }
+            for _ in 0..20 {
+                studio.idle();
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert!(!to.exists(), "{what}");
+            assert!(studio.song.dir().is_none(), "{what}");
+            assert!(studio.save_as_after.is_none(), "{what}");
+            assert_eq!(
+                warned(&studio),
+                format!("「夜の散歩」は{LAPTOP} で開いたため、閉じました"),
+                "{what}"
+            );
+        }
+    }
+}
+
+/// The song goes between the button and the system's window: none opens for the empty one.
+#[test]
+fn a_place_asked_for_as_the_song_goes_is_not_asked_for_the_next() {
+    let (_tmp, mut studio, mut laptop, dir) = two("asks");
+    ask(&mut laptop, &dir);
+    laptop.answer_unsaved(true);
+    opened(&mut laptop);
+    studio.file_request = Some(FileRequest::SaveAs);
+    let_go(&mut studio);
+    assert_eq!(studio.file_request, None);
+}
+
 // ---- a song of the PC operated from here ----------------------------------------
 
 /// The laptop operates the PC in the living room (`host`), which has the song among its recent
