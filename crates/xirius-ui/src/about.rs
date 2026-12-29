@@ -1395,6 +1395,20 @@ impl Studio {
         }
     }
 
+    /// The settings the last window left (SET-001), and whether a newer version is out, once a
+    /// day (UI-262). A window reads its settings in the background: [`Studio::poll_update`] asks
+    /// once they are in, as they say whether to ask and for which channel.
+    pub(crate) fn settings_at_launch(
+        &mut self,
+        prefs: &std::path::Path,
+        check: update::UpdateCheck,
+    ) {
+        self.song.load_settings(prefs);
+        self.update.root = Some(check.root().to_path_buf());
+        self.update.launch = Some(check);
+        self.update.recheck = true;
+    }
+
     /// Asks GitHub whether a newer version is out, off the window's thread, unless the setting
     /// is off (UI-262). [`Studio::poll_update`] takes the answer. A checked installer kept from
     /// the last run is taken up now, so it can be put in without asking again (UI-282).
@@ -1538,6 +1552,13 @@ impl Studio {
         (self.host_has_newer_beta() && !self.update_beta()).then_some(at)
     }
 
+    fn settings_read(&self) -> bool {
+        let shared = self.song.settings().clone();
+        // design-lint: allow(ui-blocking-io) PRJ-030/031: memory-only snapshot/queue; producers release this mutex before I/O.
+        let s = shared.lock().unwrap_or_else(|e| e.into_inner());
+        s.first_read_in()
+    }
+
     fn update_on(&self) -> bool {
         let shared = self.song.settings().clone();
         // design-lint: allow(ui-blocking-io) PRJ-030/031: memory-only snapshot/queue; producers release this mutex before I/O.
@@ -1612,8 +1633,8 @@ impl Studio {
                         });
                     }
                 }
-                // Asked for the channel set before the settings were read: the installer's
-                // note is kept (it is read once), the rest is asked again for this channel.
+                // The channel was changed meanwhile: the installer's note is kept (it is read
+                // once), the rest is asked again for this channel.
                 Ok(got) => {
                     if got.note.is_some() {
                         self.update.notice = got.note;
@@ -1772,6 +1793,7 @@ impl Studio {
             self.manual_update_check();
         }
         if self.update.recheck
+            && self.settings_read()
             && self.update.startup.is_none()
             && !self.update.asking()
             && !self.update.downloading()
@@ -4534,8 +4556,60 @@ used {} {}
         assert_eq!(s.update.check, CheckState::Idle);
     }
 
-    /// The window reads the settings after the launch asked: a beta channel set there is asked
-    /// for then, and the waiting beta is offered (UI-282).
+    /// A window that opens with `prefs` in its settings file, polled till it has asked, or has
+    /// had the time to: what it asked for (#288).
+    fn asked_at_launch(prefs: &str) -> (Studio, Vec<String>) {
+        let tmp = scratch("launch-settings");
+        std::fs::write(tmp.path().join("prefs.toml"), prefs).unwrap();
+        let urls = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = urls.clone();
+        let fetch: update::Fetch = std::sync::Arc::new(move |url| {
+            seen.lock().unwrap().push(url.to_string());
+            let beta = serde_json::json!({"tag_name":"v99.0.0-beta.1","html_url":"https://github.com/tekalu1/xirius/releases/tag/v99.0.0-beta.1","prerelease":true,"body":"beta"});
+            Ok(if url == update::RELEASES {
+                serde_json::json!([beta]).to_string()
+            } else {
+                serde_json::json!({"tag_name":"v0.0.1","html_url":"https://github.com/tekalu1/xirius/releases/tag/v0.0.1","body":"old"}).to_string()
+            })
+        });
+        let mut s = Studio::new(crate::song::Song::empty());
+        s.bind_window_io();
+        s.settings_at_launch(tmp.path(), update::UpdateCheck::in_dir(tmp.path(), fetch));
+        let read = |s: &Studio| s.song.settings().lock().unwrap().first_read_in();
+        assert!(!read(&s), "the window does not read on its thread");
+        let start = std::time::Instant::now();
+        let mut done = None;
+        while done.is_none_or(|t: std::time::Instant| t.elapsed().as_millis() < 300) {
+            assert!(start.elapsed().as_secs() < 30);
+            s.song.settings().lock().unwrap().reload_if_changed();
+            s.poll_update();
+            let idle = s.update.startup.is_none() && !s.update.asking() && !s.update.recheck;
+            if done.is_none() && read(&s) && idle {
+                done = Some(std::time::Instant::now());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let urls = urls.lock().unwrap().clone();
+        (s, urls)
+    }
+
+    #[test]
+    fn ui_262_the_launch_asks_nothing_while_the_setting_is_off() {
+        let (_, asked) = asked_at_launch("[app]\nupdate.check = false\n");
+        assert_eq!(asked, [""; 0]);
+        let (_, asked) = asked_at_launch("");
+        assert_eq!(asked, [update::LATEST]);
+    }
+
+    #[test]
+    fn ui_282_the_launch_asks_for_the_betas_when_the_setting_is_on() {
+        let (s, asked) = asked_at_launch("[app]\nupdate.beta = true\n");
+        assert_eq!(asked, [update::RELEASES]);
+        assert!(s.newer_release().is_some_and(|r| r.prerelease));
+    }
+
+    /// The channel changes after the launch asked: the other one is asked for then, and the
+    /// waiting beta is offered (UI-282).
     #[test]
     fn ui_282_the_launch_asks_again_for_the_channel_the_settings_bring() {
         let tmp = scratch("launch-channel");

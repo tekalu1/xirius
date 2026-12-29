@@ -2538,17 +2538,6 @@ pub fn run(opts: Options) {
                 // from then on, the MIDI ports plugged in and out (ENG-001).
                 s.read_input_channels();
                 s.watch_midi_ports();
-                // Whether a newer version is out, once a day (UI-262).
-                let now_ms = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map_or(0, |d| d.as_millis() as u64);
-                s.check_for_update(
-                    xirius_session::update::UpdateCheck::in_dir(
-                        &xirius_session::recent::root(),
-                        xirius_session::update::curl(),
-                    ),
-                    now_ms,
-                );
             }
             let driver = opts.shots.as_ref().map(|dir| {
                 // design-lint: allow(ui-blocking-io) PRJ-031: offline/startup or explicit screenshot/benchmark harness, outside live Studio callbacks.
@@ -2584,12 +2573,14 @@ pub fn run(opts: Options) {
             // What the last window moved when it closed: said once (REC-016).
             if !scripted {
                 studio.borrow_mut().take_left(&crate::notice::left_path());
-                // The settings the last window left (SET-001); a script keeps
-                // the defaults in memory.
-                studio
-                    .borrow_mut()
-                    .song
-                    .load_settings(&xirius_prefs::config_path());
+                // A script keeps the default settings in memory.
+                studio.borrow_mut().settings_at_launch(
+                    &xirius_prefs::config_path(),
+                    xirius_session::update::UpdateCheck::in_dir(
+                        &xirius_session::recent::root(),
+                        xirius_session::update::curl(),
+                    ),
+                );
                 // The song is kept as it is edited (PRJ-001), and the start screen shows
                 // (UI-350).
                 studio
