@@ -145,17 +145,18 @@ fn a_save_running_on_the_host_s_worker_as_the_link_is_cut_finishes_once() {
             .unwrap();
         p.until(|p| p.host.saving.is_some());
         cut(&mut p, &way);
-        // The window goes on with its worker, the link down or back.
+        // The window goes on with its worker, the link down or back. What is asked over the new
+        // link waits for the save, and the edits sent again run on the worker too.
         if done_while_down {
             p.host.wait_for_save();
-            resume(&mut p);
+            relink(&mut p);
         } else {
             relink(&mut p);
-            p.until(|p| p.host.remote.operated());
+            p.until_heard(|p| p.host.remote.operated());
             p.host.wait_for_save();
-            p.until(|p| resumed(p));
-            p.settle();
         }
+        p.until_heard(|p| resumed(p));
+        p.settle_heard();
         assert_eq!(kept(&p.host), versions + 1, "{done_while_down}");
         assert_eq!(named(&p.host, "After the save"), 1, "{done_while_down}");
         assert_eq!(p.near.error, None, "{done_while_down}");

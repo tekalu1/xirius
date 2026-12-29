@@ -69,7 +69,9 @@ impl Pair {
         self.near.remote_step(self.now, false);
     }
 
-    /// Steps until `done`, for at most a minute on the test's clock.
+    /// Steps until `done`, for at most a minute on the test's clock: for what the steps alone
+    /// bring about.
+    #[track_caller]
     fn until(&mut self, mut done: impl FnMut(&mut Pair) -> bool) {
         for _ in 0..6_000 {
             if done(self) {
@@ -81,8 +83,9 @@ impl Pair {
     }
 
     /// Steps until `done` where the host's player decides (it starts, plays and stops in real
-    /// time, and the host takes no edit while it starts): each step waits a millisecond, for
-    /// at most a minute.
+    /// time, and the host takes no edit while it starts), or a worker of its window (a save, a
+    /// command run there): each step waits a millisecond, for at most a minute.
+    #[track_caller]
     fn until_heard(&mut self, mut done: impl FnMut(&mut Pair) -> bool) {
         let end = Instant::now() + Duration::from_secs(60);
         while Instant::now() < end {
@@ -103,11 +106,13 @@ impl Pair {
     }
 
     /// Steps until [`Pair::settled`].
+    #[track_caller]
     fn settle(&mut self) {
         self.until(Pair::settled);
     }
 
-    /// [`Pair::settle`] where the host's player or a plug-in's process decides.
+    /// [`Pair::settle`] where the host's player, a plug-in's process or a worker decides.
+    #[track_caller]
     fn settle_heard(&mut self) {
         self.until_heard(Pair::settled);
     }
@@ -1189,7 +1194,7 @@ fn the_ais_looks_are_answered_on_a_host_another_pc_operates() {
         .song
         .run("track.add.audio", json!({"name": "After"}))
         .unwrap();
-    p.settle();
+    p.settle_heard();
     assert!(track_named(&p.host, "After").is_some());
 }
 
