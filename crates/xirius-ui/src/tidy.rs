@@ -160,7 +160,7 @@ fn left_open(dir: &Path) -> String {
 
 /// Whether `a` and `b` are one folder, however they are written, without the disk (it may be
 /// slow): when that cannot tell (a path not absolute), they are taken for one.
-fn same_folder(a: &Path, b: &Path) -> bool {
+pub(crate) fn same_folder(a: &Path, b: &Path) -> bool {
     if !a.is_absolute() || !b.is_absolute() {
         return true;
     }

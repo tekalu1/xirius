@@ -31,8 +31,8 @@ pub const MARK: &str = "open.json";
 const FORMAT: u32 = 1;
 /// How often an open song's marks are looked at.
 pub const LOOK_EVERY: Duration = Duration::from_secs(2);
-/// How long a write to the song's shared files waits for a look at the marks. Past it, what
-/// was read last decides.
+/// How long a write to the song's shared files waits for a look at the marks, in the time this
+/// PC was awake. Past it, what was read last decides.
 pub const LOOK_LIMIT: Duration = Duration::from_secs(1);
 /// How long opening a song waits for the marks, once it knows which there are.
 const READ_LIMIT: Duration = Duration::from_millis(if cfg!(test) { 1500 } else { 5000 });
@@ -540,6 +540,37 @@ impl<T: Send + 'static> Apart<T> {
 
 // ---- the watch ------------------------------------------------------------------
 
+/// How long a wait for the marks sleeps at a time.
+const STEP: Duration = Duration::from_millis(20);
+/// The most that counts between two looks at an [`Awake`]: a busy PC wakes a sleep of [`STEP`]
+/// within it, and one that slept, or a process that was stopped, does not.
+const MOST: Duration = Duration::from_millis(100);
+
+/// The time gone by while this process ran, as far as somebody waited in steps of [`STEP`]. What
+/// goes by asleep does not count: the marks that came meanwhile have not been looked at yet.
+struct Awake {
+    at: Instant,
+    ran: Duration,
+}
+
+impl Default for Awake {
+    fn default() -> Awake {
+        Awake {
+            at: Instant::now(),
+            ran: Duration::ZERO,
+        }
+    }
+}
+
+impl Awake {
+    fn now(&mut self) -> Duration {
+        let now = Instant::now();
+        self.ran += now.saturating_duration_since(self.at).min(MOST);
+        self.at = now;
+        self.ran
+    }
+}
+
 /// A mark as it was last read.
 #[derive(Default)]
 struct Seen {
@@ -557,8 +588,9 @@ struct Watch {
     /// Looks asked for, and the last of them a look that began after it has answered.
     asked: u64,
     answered: u64,
-    /// When the look under way began.
-    since: Option<Instant>,
+    awake: Awake,
+    /// When the look under way began, by `awake`: how long it has been waited for.
+    since: Option<Duration>,
     stopped: bool,
     /// The mark that beats this opening's.
     taken: Option<Mark>,
@@ -684,22 +716,23 @@ impl Held {
     }
 
     /// [`Held::taken`] after a look that begins now, waited for no longer than `limit`: past
-    /// it, what was seen last answers. A look that is already that late is not waited for.
+    /// it, what was seen last answers. A look that was waited for that long is not waited for
+    /// again.
     pub fn look(&self, limit: Duration) -> Option<Mark> {
         let mut w = self.0.lock();
         w.asked += 1;
         let ticket = w.asked;
         self.0.wake.notify_all();
-        let until = Instant::now() + limit;
+        let until = w.awake.now() + limit;
         while w.answered < ticket && !w.stopped {
-            let left = until.saturating_duration_since(Instant::now());
-            if left.is_zero() || w.since.is_some_and(|t| t.elapsed() > limit) {
+            let now = w.awake.now();
+            if now >= until || w.since.is_some_and(|t| now - t > limit) {
                 break;
             }
             w = self
                 .0
                 .wake
-                .wait_timeout(w, left)
+                .wait_timeout(w, STEP)
                 .unwrap_or_else(PoisonError::into_inner)
                 .0;
         }
@@ -772,7 +805,7 @@ fn watch(h: &Inner) {
             if w.stopped {
                 return;
             }
-            w.since = Some(Instant::now());
+            w.since = Some(w.awake.now());
             w.looks += 1;
             w.asked
         };
@@ -802,40 +835,47 @@ fn watch(h: &Inner) {
 }
 
 /// One look at the marks in `dir`; how many were read. A PC whose mark was seen keeps it when
-/// the file goes or cannot be read: a song taken stays taken.
+/// the file goes or cannot be read: a song taken stays taken. The marks this look begins to read
+/// have [`LOOK_LIMIT`] to come, together: a write that waits for the look gives them no less.
 fn look(dir: &Path, seen: &mut BTreeMap<PcId, Seen>) -> u64 {
     for pc in pcs(dir).unwrap_or_default() {
         seen.entry(pc).or_default();
     }
-    let mut reads = 0;
-    for (&pc, s) in seen.iter_mut() {
-        // Only the look that began the read waits for it.
-        let mut wait = Duration::ZERO;
-        if s.reading.is_none() {
-            let stamp = fs::metadata(mark_path(dir, pc)).ok().map(|m| Stamp {
-                len: m.len(),
-                modified: m.modified().ok(),
-            });
-            let settle = match s.unsettled {
-                Some(at) => at.elapsed() >= super::STAMP_SETTLES,
-                None => false,
-            };
-            if stamp.is_none() || (stamp == s.stamp && !settle) {
-                continue;
-            }
-            reads += 1;
-            let at = dir.to_path_buf();
-            // On a thread of its own: one mark that does not come hides no other.
-            let Some(rx) = Apart::start(move || read_mark(&at, pc)).0 else {
-                continue;
-            };
-            s.reading = Some((stamp, rx));
-            wait = Duration::from_millis(500);
+    let mut begun = Vec::new();
+    for (&pc, s) in seen.iter_mut().filter(|(_, s)| s.reading.is_none()) {
+        let stamp = fs::metadata(mark_path(dir, pc)).ok().map(|m| Stamp {
+            len: m.len(),
+            modified: m.modified().ok(),
+        });
+        let settle = match s.unsettled {
+            Some(at) => at.elapsed() >= super::STAMP_SETTLES,
+            None => false,
+        };
+        if stamp.is_none() || (stamp == s.stamp && !settle) {
+            continue;
         }
+        begun.push(pc);
+        let at = dir.to_path_buf();
+        // On a thread of its own: one mark that does not come hides no other.
+        if let Some(rx) = Apart::start(move || read_mark(&at, pc)).0 {
+            s.reading = Some((stamp, rx));
+        }
+    }
+    let mut awake = Awake::default();
+    for (pc, s) in seen.iter_mut() {
         let Some((stamp, rx)) = &s.reading else {
             continue;
         };
-        match rx.recv_timeout(wait) {
+        // Only the look that began the read waits for it.
+        let got = loop {
+            let mine = begun.contains(pc);
+            let got = rx.recv_timeout(if mine { STEP } else { Duration::ZERO });
+            let waits = mine && matches!(got, Err(RecvTimeoutError::Timeout));
+            if !waits || awake.now() >= LOOK_LIMIT {
+                break got;
+            }
+        };
+        match got {
             Err(RecvTimeoutError::Timeout) => {}
             got => {
                 let mark = got.ok().flatten();
@@ -850,7 +890,7 @@ fn look(dir: &Path, seen: &mut BTreeMap<PcId, Seen>) -> u64 {
             }
         }
     }
-    reads
+    begun.len() as u64
 }
 
 #[cfg(test)]

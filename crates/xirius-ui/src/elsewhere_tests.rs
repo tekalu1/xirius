@@ -208,6 +208,58 @@ fn a_pc_that_is_not_reached_is_taken_over_from_and_closes_the_song_when_it_sees_
 }
 
 #[test]
+fn the_notice_of_a_song_that_was_closed_goes_once_that_song_is_open_again() {
+    let (tmp, mut studio, mut laptop, dir) = two("notice");
+    ask(&mut laptop, &dir);
+    laptop.answer_unsaved(true);
+    opened(&mut laptop);
+    let_go(&mut studio);
+    let closed = format!("「夜の散歩」は{LAPTOP} で開いたため、閉じました");
+    assert_eq!(warned(&studio), closed);
+
+    let other = tmp.path().join("朝の散歩");
+    Session::new("朝の散歩").save_as(&other).unwrap();
+    assert!(studio.request_open(Request::File(FileRequest::Open, other.clone())));
+    opened(&mut studio);
+    assert_eq!(studio.song.dir(), Some(other));
+    assert_eq!(warned(&studio), closed, "it is not about the other song");
+
+    laptop.song.session_mut().save().unwrap();
+    drop(laptop);
+    assert!(studio.request_open(Request::File(FileRequest::Open, dir.clone())));
+    opened(&mut studio);
+    assert_eq!(studio.song.dir(), Some(dir));
+    assert!(studio.toast.is_none(), "{:?}", studio.toast);
+}
+
+/// An AI that asks meanwhile is told what the screen asks, and why the PC does not close it.
+#[test]
+fn an_ai_is_told_that_the_song_is_open_on_another_pc_while_that_is_asked() {
+    let (_tmp, _studio, mut laptop, dir) = two("ai");
+    ask(&mut laptop, &dir);
+    let told = |s: &mut Studio| {
+        ["track.list", "track.add.audio"].map(|name| {
+            let (job, answer) = xirius_mcp::Job::new(
+                name,
+                serde_json::Map::new(),
+                xirius_core::session::RunOptions::human(),
+            );
+            s.ai_job(job);
+            answer.try_recv().unwrap().expect_err(name).message
+        })
+    };
+    let open = format!("「夜の散歩」は{STUDIO} で開いたままです。");
+    let asked = format!("{open}閉じてから開くかを聞いています");
+    assert_eq!(told(&mut laptop), [asked.clone(), asked]);
+    let Some(Pending::Elsewhere(question)) = laptop.unsaved.as_mut().map(|q| &mut q.pending) else {
+        unreachable!("asked above");
+    };
+    question.refused = Some(RECORDING.into());
+    let refused = format!("{open}{RECORDING}");
+    assert_eq!(told(&mut laptop), [refused.clone(), refused]);
+}
+
+#[test]
 fn a_song_taken_while_it_records_or_is_exported_is_closed_once_that_ends() {
     let (_tmp, mut studio, mut laptop, dir) = two("busy");
     studio.transport.recording = true;

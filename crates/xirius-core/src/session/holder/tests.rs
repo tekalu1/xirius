@@ -454,3 +454,136 @@ fn a_mark_written_again_late_does_not_say_a_song_let_go_of_is_open() {
         assert_eq!(state(), left);
     }
 }
+
+/// A drive that takes most of the time a save waits to bring a mark: the save has it.
+#[test]
+fn a_mark_that_comes_slowly_is_waited_for_before_a_write() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("song");
+    let s = song(&dir);
+    let store = s.store().unwrap().clone();
+    let folder = pc(2).id.folder();
+    let stuck = Stuck::on("read", &dir, move |f| f.starts_with(&folder));
+    std::fs::create_dir_all(dir.join(pc(2).id.folder())).unwrap();
+    std::fs::write(
+        mark_path(&dir, pc(2).id),
+        serde_json::to_vec(&mark_of(&pc(2), 9)).unwrap(),
+    )
+    .unwrap();
+    stuck.wait();
+    let go = stuck.go.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(LOOK_LIMIT * 7 / 10);
+        go.store(true, Ordering::SeqCst);
+    });
+    assert!(store.write_project(&Project::new("written over")).is_err());
+}
+
+const STOPPED: &str = "XIRIUS_TEST_STOPPED";
+
+/// Runs only in the process the test below stops: a look at the marks hangs from before the stop
+/// till a while after it, and a save asks for the marks before the stop or after it. Ignored so it
+/// is not counted as a test of its own.
+#[test]
+#[ignore = "the child process's body; the test below starts it with --ignored"]
+fn child_that_is_stopped_with_a_look_under_way() {
+    let Ok(at) = std::env::var(STOPPED) else {
+        return;
+    };
+    let (dir, asked) = (Path::new(&at).join("song"), at.ends_with("-asked"));
+    let s = song(&dir);
+    let folder = pc(2).id.folder();
+    std::fs::create_dir_all(dir.join(&folder)).unwrap();
+    let stuck = Stuck::on("metadata", &dir, move |f| f.starts_with(&folder));
+    stuck.wait();
+    let store = s.store().unwrap().clone();
+    let go = stuck.go.clone();
+    let resumed = Path::new(&at).join("resumed");
+    let after = resumed.clone();
+    std::thread::spawn(move || {
+        until(|| after.exists());
+        std::thread::sleep(Duration::from_millis(300));
+        go.store(true, Ordering::SeqCst);
+    });
+    println!("READY");
+    if !asked {
+        until(|| resumed.exists());
+    }
+    let saved = store.write_project(&Project::new("written over"));
+    println!("{}", if saved.is_err() { "REFUSED" } else { "WRITTEN" });
+    until(|| s.taken().is_some());
+    s.simulate_crash();
+}
+
+/// Stops the process, or lets it go on: what sleep does to it.
+#[cfg(windows)]
+fn stop(child: &std::process::Child, stop: bool) {
+    use std::os::windows::io::AsRawHandle;
+    #[link(name = "ntdll")]
+    unsafe extern "system" {
+        fn NtSuspendProcess(process: *mut std::ffi::c_void) -> i32;
+        fn NtResumeProcess(process: *mut std::ffi::c_void) -> i32;
+    }
+    let h = child.as_raw_handle();
+    // SAFETY: the handle is the child's own, open with every right for as long as `child`.
+    let status = unsafe {
+        if stop {
+            NtSuspendProcess(h)
+        } else {
+            NtResumeProcess(h)
+        }
+    };
+    assert_eq!(status, 0);
+}
+
+#[cfg(unix)]
+fn stop(child: &std::process::Child, stop: bool) {
+    let signal = if stop { libc::SIGSTOP } else { libc::SIGCONT };
+    // SAFETY: a signal to this process's own child, which has not been waited for.
+    assert_eq!(unsafe { libc::kill(child.id() as i32, signal) }, 0);
+}
+
+#[test]
+fn a_pc_that_slept_looks_at_the_marks_before_it_writes() {
+    use std::io::{BufRead, BufReader};
+    use std::process::{Command, Stdio};
+    // The save waits for the look as the PC goes to sleep, or begins after it woke up.
+    for name in ["sleeps-asked", "sleeps"] {
+        let tmp = tempfile::tempdir().unwrap();
+        let at = tmp.path().join(name);
+        let dir = at.join("song");
+        std::fs::create_dir_all(&at).unwrap();
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args(["--ignored", "--exact", "--nocapture"])
+            .arg("session::holder::tests::child_that_is_stopped_with_a_look_under_way")
+            .env(STOPPED, &at)
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+        let mut said = |what: &[&str]| {
+            let line = lines
+                .by_ref()
+                .map(Result::unwrap)
+                .find(|l| what.iter().any(|w| l.ends_with(w)));
+            line.unwrap_or_else(|| panic!("{name}: the child ended before {what:?}"))
+        };
+        said(&["READY"]);
+        // Long enough for the save to wait, and far from what a save waits for.
+        std::thread::sleep(Duration::from_millis(200));
+        stop(&child, true);
+        let before = std::fs::read(dir.join("project.json")).unwrap();
+        std::fs::write(
+            mark_path(&dir, pc(2).id),
+            serde_json::to_vec(&mark_of(&pc(2), 9)).unwrap(),
+        )
+        .unwrap();
+        std::thread::sleep(LOOK_LIMIT * 2);
+        std::fs::write(at.join("resumed"), "").unwrap();
+        stop(&child, false);
+        let end = said(&["REFUSED", "WRITTEN"]);
+        assert!(child.wait().unwrap().success());
+        assert!(end.ends_with("REFUSED"), "{name}: {end}");
+        assert_eq!(std::fs::read(dir.join("project.json")).unwrap(), before);
+    }
+}

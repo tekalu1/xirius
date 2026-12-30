@@ -888,7 +888,9 @@ impl Session {
                 (hist, base)
             }
         };
-        let behind = others
+        // So may the process that has the first lane, beside one in another. The first lane itself
+        // is the window's: where only this PC has the song, it goes on where it was.
+        let behind = (others || k != 0)
             && !arriving
             && !reopened
             && !base_unwritten

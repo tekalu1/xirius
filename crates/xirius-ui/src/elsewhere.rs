@@ -26,6 +26,7 @@ use crate::draw::around;
 use crate::opening::Opening;
 use crate::remote::net::{Asking, Ended};
 use crate::studio::Studio;
+use crate::toast::Toast;
 use crate::unsaved::Pending;
 
 pub const CLOSE_AND_OPEN: &str = "閉じてから開く";
@@ -34,6 +35,8 @@ pub const CLOSE_AND_OPEN: &str = "閉じてから開く";
 pub const THIS_PC: &str = "この PC";
 const STILL_OPEN: &str = " で開いたままです";
 const BODY: &str = " で曲を閉じ、編集の続きから開きます";
+/// Why an AI waits while that is asked.
+const ASKING: &str = "閉じてから開くかを聞いています";
 const REACHING: &str = " につないでいます";
 const CLOSING: &str = " で曲を閉じています";
 const MAY_BE_OLDER: &str = "最新とは限りません";
@@ -122,6 +125,13 @@ impl ElsewhereAsk {
             Ahead::Agreed(mark) => mark.device.as_deref(),
             _ => None,
         }
+    }
+
+    /// What an AI is told while it is asked: the question as the screen words it.
+    pub(crate) fn told(&self) -> String {
+        let (name, pc) = (&self.name, &self.pc);
+        let why = self.refused.as_deref().unwrap_or(ASKING);
+        format!("「{name}」は{pc}{STILL_OPEN}。{why}")
     }
 
     /// The two lines of the title, a long name cut on its own side.
@@ -303,6 +313,17 @@ impl Studio {
         (told != Arrived::default()).then_some(told)
     }
 
+    /// The song that just opened may be the one the notice says was closed here.
+    pub(crate) fn drop_closed_notice(&mut self) {
+        let closed = self.toast.as_ref().and_then(|t| t.closed.as_deref());
+        let open = self.song.dir();
+        if let (Some(closed), Some(open)) = (closed, open)
+            && crate::tidy::same_folder(closed, &open)
+        {
+            self.toast = None;
+        }
+    }
+
     pub(crate) fn tell_arrival(&mut self) {
         if let Some(told) = self.arrived() {
             self.warn(arrived_text(xirius_core::store::now_ms(), &told), None);
@@ -332,6 +353,7 @@ pub(crate) struct Going {
     opening: Option<String>,
     /// The PC it goes to.
     pc: String,
+    dir: Option<PathBuf>,
     /// What was left, once the session has let it go.
     left: Arc<Mutex<Option<Left>>>,
 }
@@ -431,6 +453,7 @@ impl Studio {
             how,
             opening: mine,
             pc,
+            dir: self.song.dir(),
             left: Arc::default(),
         };
         self.launch_handing(going);
@@ -460,7 +483,11 @@ impl Studio {
                         link.hand(left.clone());
                     }
                 }
-                self.home_after_leaving(text);
+                self.home_after_leaving(Toast {
+                    alert: true,
+                    closed: going.dir,
+                    ..Toast::plain(text)
+                });
             }
             (done, _) => {
                 self.song_stays(&going, UNWRITTEN);
@@ -501,12 +528,12 @@ impl Studio {
         }
     }
 
-    fn home_after_leaving(&mut self, text: String) {
+    fn home_after_leaving(&mut self, notice: Toast) {
         // A file asked for just before was for that song. A window for one that is open already
         // answers for it alone ([`Studio::accept_picker`]).
         self.file_request = None;
         if !self.request_open(crate::opening::Request::New) {
-            self.warn(text, None);
+            self.toast = Some(notice);
             return;
         }
         if let Some(open) = &mut self.opening {
@@ -516,7 +543,7 @@ impl Studio {
         self.after_open(|s| {
             s.home = Some(crate::home::Home::default());
             s.poll_io();
-            s.warn(text, None);
+            s.toast = Some(notice);
         });
     }
 }
