@@ -1552,26 +1552,25 @@ impl Studio {
         (self.host_has_newer_beta() && !self.update_beta()).then_some(at)
     }
 
-    fn settings_read(&self) -> bool {
+    /// What the settings in memory say.
+    fn in_settings(&self, read: impl FnOnce(&xirius_prefs::Settings) -> bool) -> bool {
         let shared = self.song.settings().clone();
         // design-lint: allow(ui-blocking-io) PRJ-030/031: memory-only snapshot/queue; producers release this mutex before I/O.
         let s = shared.lock().unwrap_or_else(|e| e.into_inner());
-        s.first_read_in()
+        read(&s)
+    }
+
+    fn settings_read(&self) -> bool {
+        self.in_settings(|s| s.first_read_in())
     }
 
     fn update_on(&self) -> bool {
-        let shared = self.song.settings().clone();
-        // design-lint: allow(ui-blocking-io) PRJ-030/031: memory-only snapshot/queue; producers release this mutex before I/O.
-        let s = shared.lock().unwrap_or_else(|e| e.into_inner());
-        s.prefs.bool(UPDATE_PREF)
+        self.in_settings(|s| s.prefs.bool(UPDATE_PREF))
     }
 
     /// Does this window take the beta channel (UI-282)?
     fn update_beta(&self) -> bool {
-        let shared = self.song.settings().clone();
-        // design-lint: allow(ui-blocking-io) PRJ-030/031: memory-only snapshot/queue; producers release this mutex before I/O.
-        let s = shared.lock().unwrap_or_else(|e| e.into_inner());
-        s.prefs.bool(update::BETA_PREF)
+        self.in_settings(|s| s.prefs.bool(update::BETA_PREF))
     }
 
     /// Once a frame. True while the asking or the download runs and on the frame it ends.
