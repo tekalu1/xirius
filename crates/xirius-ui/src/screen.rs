@@ -1108,6 +1108,60 @@ impl Screen {
 
 #[cfg(test)]
 #[test]
+fn main_idle_releases_a_queued_drag_without_drawing_or_mouse_up() {
+    use crate::device_window::tests::headless::{HeadlessPlatform, open_test};
+    use crate::side_shots::{at, button, mid, moved};
+    use gpui::{Application, Bounds, point, size};
+    let platform = HeadlessPlatform::new();
+    let app = Application::with_platform(platform.clone()).run_embedded(|_| {});
+    let studio = Rc::new(RefCell::new(Studio::new(crate::song::Song::empty())));
+    let screen = studio.clone();
+    let main = app.update(|cx| {
+        open_test(
+            cx,
+            Bounds::new(point(px(0.), px(0.)), size(px(1280.), px(800.))),
+            move |window, cx| Screen::for_test(screen, window, cx),
+        )
+        .unwrap()
+    });
+    let win = platform.windows.borrow()[0].clone();
+    win.draw();
+    let (x, y, calls) = {
+        let mut s = studio.borrow_mut();
+        let g = s.geometry(
+            1280.,
+            800. - xirius_design::Layout::TOP_BAR_H - xirius_design::Layout::BOTTOM_BAR_H,
+        );
+        let (x, y) = mid(s.side_edge(&g, crate::side_edge::Side::Head).unwrap());
+        (x, y, crate::review_io_tests::queue_many(&mut s, 2))
+    };
+    win.dispatch(button(true, at(x, y), 1));
+    win.dispatch(moved(at(x + 30., y), true));
+    studio.borrow_mut().wait_for_save();
+    assert!(studio.borrow().input_pending());
+    app.update(|cx| {
+        main.update(cx, |screen, window, cx| screen.poll_idle(window, cx, false))
+            .unwrap()
+    });
+    assert!(studio.borrow().side_size.drag.is_some());
+    app.update(|cx| {
+        main.update(cx, |screen, window, cx| {
+            screen.focus_lost();
+            assert!(!screen.studio.borrow().gesture_active());
+            screen.poll_idle(window, cx, false);
+        })
+        .unwrap()
+    });
+    let mut s = studio.borrow_mut();
+    assert!(s.song.waiting_ai.is_empty());
+    s.wait_for_save();
+    for call in calls {
+        call.join().unwrap().unwrap();
+    }
+}
+
+#[cfg(test)]
+#[test]
 fn a_warm_top_seam_editor_retires_its_loading_window_without_a_main_frame() {
     use crate::device_window::tests::headless::{HeadlessPlatform, open_test};
     use crate::mixer::editors::{OpenEditor, Where};
@@ -1207,6 +1261,13 @@ fn watch(window: &Window, cx: &mut Context<Screen>, attention: bool) {
 }
 
 impl Screen {
+    fn focus_lost(&mut self) {
+        let _ = self.context_touch.release();
+        let mut s = self.studio.borrow_mut();
+        self.pending_save_input.focus_lost(&mut s);
+        s.end_window_pointer();
+    }
+
     fn poll_idle(&mut self, window: &mut Window, cx: &mut Context<Self>, attention: bool) {
         let Ok(mut studio) = self.studio.try_borrow_mut() else {
             return;
@@ -1232,7 +1293,14 @@ impl Screen {
         } else {
             None
         };
+        let replay = studio.input_pending() && studio.input_hold().is_none();
         drop(studio);
+        // Minimized and locked windows receive no animation frames.
+        if replay {
+            self.pending_save_input
+                .replay(&self.studio, window, cx, Self::input);
+            self.device_windows.replay_inputs(cx);
+        }
         if remote.started {
             drive_remote(window, cx);
         }
@@ -2756,12 +2824,8 @@ pub fn run(opts: Options) {
                             Some(cx.observe_window_activation(window, |this, window, cx| {
                                 if !window.is_window_active() {
                                     this.last_caps = None;
-                                    this.pending_save_input
-                                        .focus_lost(&mut this.studio.borrow_mut());
-                                    // The release will not come here (M-ui-3).
-                                    if this.studio.borrow_mut().main_focus_lost() {
-                                        cx.notify();
-                                    }
+                                    this.focus_lost();
+                                    cx.notify();
                                 }
                             }));
                         let _visibility =

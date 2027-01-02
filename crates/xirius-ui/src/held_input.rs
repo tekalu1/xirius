@@ -19,6 +19,7 @@ pub(crate) enum Held {
     Mark(Option<Range<usize>>, String),
     Unmark,
     ReleaseKeys,
+    ReleasePointer,
     Files {
         paths: Vec<std::path::PathBuf>,
         at: (f32, f32),
@@ -33,6 +34,7 @@ impl Held {
             Self::Text(range, text) => s.ime_replace(range, &text, false),
             Self::Mark(range, text) => s.ime_replace(range, &text, true),
             Self::Unmark => s.ime_unmark(),
+            Self::ReleasePointer => s.end_window_pointer(),
             Self::ReleaseKeys => s.release_window_keys(),
             Self::Files {
                 paths,
@@ -58,6 +60,57 @@ pub(crate) struct HeldInput {
 }
 
 impl Studio {
+    // There may be no mouse-up after deactivation. Finish continuous controls,
+    // but never commit a drop at an unknown destination.
+    pub(crate) fn end_window_pointer(&mut self) {
+        if self.instruments.detached_target.is_some() {
+            self.device_focus_lost();
+        } else if self.instruments.detached_macros {
+            self.level_up();
+            self.macro_up();
+            if let Some(w) = self.macro_pad.as_mut() {
+                w.focused = false;
+            }
+        } else if self.instruments.detached_channel {
+            self.level_up();
+            self.channel_note_off();
+            if let Some(w) = self.channel.as_mut() {
+                w.grab = None;
+                w.keyboard_drag = None;
+            }
+        } else {
+            self.main_focus_lost();
+            self.pointer_held = false;
+            self.text_drag = false;
+            self.coarse_up();
+            self.knobs_up();
+            self.bar_up();
+            self.edge_up();
+            self.side_up();
+            self.pan_end();
+            self.input_map.middle_origin = None;
+            self.input_map.zoom_box = None;
+            self.ruler_drag_up();
+            self.level_up();
+            self.drag_end();
+            self.mixer.seam.pressed = false;
+            self.mixer.insert_drag = None;
+            self.mixer.name_drag = None;
+            self.mixer.fx_drag = None;
+            if self.browser.file_drag.is_some() {
+                self.clip_drop_end();
+            }
+            self.let_go_drags();
+            if self.arrange.drag.take().is_some() {
+                self.arrange.touched();
+            }
+            if self.roll.drag.is_some() || self.roll.listen.is_some() {
+                self.roll.cancel();
+                self.sound_roll_audition();
+            }
+        }
+    }
+
     fn release_window_keys(&mut self) {
         if !self.pc_keys.down.is_empty() {
             self.pc_keys_release();
@@ -74,6 +127,14 @@ impl HeldInput {
     /// Focus can move before a queued key press runs. The release may then
     /// go to a different app, so end the note after the press in this queue.
     pub(crate) fn focus_lost(&mut self, s: &mut Studio) {
+        self.discard_old_song(s);
+        if self
+            .inputs
+            .iter()
+            .any(|h| matches!(h, Held::Event(PlatformInput::MouseDown(_), _)))
+        {
+            self.inputs.push(Held::ReleasePointer);
+        }
         let pressed = self
             .inputs
             .iter()

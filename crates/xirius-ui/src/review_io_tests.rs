@@ -1429,12 +1429,16 @@ fn reads_that_change_selection_or_playback_wait_for_release() {
 pub(crate) type EditCall = std::thread::JoinHandle<Result<RunResult, CmdError>>;
 
 pub(crate) fn queue_edits(s: &mut Studio) -> Vec<EditCall> {
+    queue_many(s, 50)
+}
+
+pub(crate) fn queue_many(s: &mut Studio, count: usize) -> Vec<EditCall> {
     s.bind_window_io();
     s.save_test_delay = crate::wait::OVERLAY_AFTER + Duration::from_millis(50);
-    let calls = (0..50)
+    let calls = (0..count)
         .map(|_| request(s, "track.add.audio", json!({}), RunOptions::human()))
         .collect();
-    assert_eq!(s.song.waiting_ai.len(), 49);
+    assert_eq!(s.song.waiting_ai.len(), count - 1);
     calls
 }
 

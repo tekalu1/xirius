@@ -1567,3 +1567,35 @@ fn right_click_in_a_device_during_an_ai_read_opens_its_menu() {
         });
     });
 }
+
+#[test]
+fn device_idle_releases_a_queued_drag_without_drawing_or_mouse_up() {
+    use crate::side_shots::{button, moved};
+    with_delay_window(|studio, win, app, handle, id, _, position| {
+        let mut windows = Windows::default();
+        windows.open.insert(id, handle);
+        let calls = crate::review_io_tests::queue_many(&mut studio.borrow_mut(), 2);
+        win.dispatch(moved(position, false));
+        assert!(!studio.borrow().input_pending());
+        let steps = studio.borrow().song.steps();
+        win.dispatch(button(true, position, 1));
+        win.dispatch(moved(point(position.x, position.y - px(20.)), true));
+        app.update(|cx| {
+            handle
+                .update(cx, |device, window, _| device.focus_lost(window))
+                .unwrap();
+        });
+        studio.borrow_mut().wait_for_save();
+        assert!(studio.borrow().input_pending());
+        app.update(|cx| windows.replay_inputs(cx));
+        let mut s = studio.borrow_mut();
+        assert!(!s.gesture_active());
+        s.idle();
+        assert!(s.song.waiting_ai.is_empty());
+        s.wait_for_save();
+        for call in calls {
+            call.join().unwrap().unwrap();
+        }
+        assert_eq!(s.song.steps(), steps + 3, "two edits and the knob");
+    });
+}

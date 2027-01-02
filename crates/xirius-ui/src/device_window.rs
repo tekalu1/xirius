@@ -56,6 +56,26 @@ pub(crate) struct Windows {
 }
 
 impl Windows {
+    pub(crate) fn replay_inputs(&self, cx: &mut App) {
+        for handle in self
+            .open
+            .values()
+            .chain(&self.channel)
+            .chain(&self.macros)
+            .chain(&self.save)
+        {
+            let _ = handle.update(cx, |view, window, cx| {
+                if view.live() {
+                    view.pending_save_input
+                        .replay(&view.studio, window, cx, DeviceWindow::input);
+                } else {
+                    // A retired surface may never render again.
+                    view.pending_save_input = HeldInput::default();
+                }
+            });
+        }
+    }
+
     pub(crate) fn close(&mut self, cx: &mut App) {
         if let Some(handle) = self.save.take() {
             let _ = handle.update(cx, |_, window, _| window.remove_window());
@@ -1053,24 +1073,8 @@ impl DeviceWindow {
                 return;
             }
             if !window.is_window_active() {
-                view.pending_save_input
-                    .focus_lost(&mut view.studio.borrow_mut());
-                let changed = view.with(window, |s, _| {
-                    if s.instruments.detached_macros {
-                        // the keys went to another window: the pad lets them go
-                        if let Some(w) = s.macro_pad.as_mut() {
-                            w.focused = false;
-                        }
-                        false
-                    } else if s.instruments.detached_channel {
-                        s.channel_note_off()
-                    } else {
-                        s.device_focus_lost()
-                    }
-                });
-                if changed {
-                    cx.refresh_windows();
-                }
+                view.focus_lost(window);
+                cx.refresh_windows();
             }
         });
         let bounds = cx.observe_window_bounds(window, move |view, window, cx| {
@@ -1139,6 +1143,26 @@ impl DeviceWindow {
             _bounds: bounds,
         }
     }
+    fn focus_lost(&mut self, window: &Window) {
+        self.pending_save_input
+            .focus_lost(&mut self.studio.borrow_mut());
+        self.with(window, |s, _| s.end_window_pointer());
+    }
+
+    fn live(&self) -> bool {
+        if self.preset_save {
+            self.popup.is_some()
+        } else if self.macros {
+            self.studio.borrow().macro_pad.is_some()
+        } else {
+            let s = self.studio.borrow();
+            self.id.map_or_else(
+                || s.channel.is_some(),
+                |id| s.instruments.detached.contains(&id) && s.instruments.is_open(id),
+            )
+        }
+    }
+
     fn queue_save_input(&mut self, event: gpui::PlatformInput, cx: &mut Context<Self>) -> bool {
         let queued = self
             .pending_save_input
@@ -1277,17 +1301,7 @@ impl Render for DeviceWindow {
             self.files_dragged = false;
             self.studio.borrow_mut().drop_hover(false);
         }
-        let live = if self.preset_save {
-            self.popup.is_some()
-        } else if self.macros {
-            self.studio.borrow().macro_pad.is_some()
-        } else {
-            let s = self.studio.borrow();
-            self.id.map_or_else(
-                || s.channel.is_some(),
-                |id| s.instruments.detached.contains(&id) && s.instruments.is_open(id),
-            )
-        };
+        let live = self.live();
         if !live {
             window.defer(cx, |window, _| window.remove_window());
         } else {
@@ -1573,7 +1587,9 @@ impl Render for DeviceWindow {
                 }),
             )
             .on_mouse_move(cx.listener(|this, e: &gpui::MouseMoveEvent, window, cx| {
-                if this.queue_save_input(gpui::PlatformInput::MouseMove(e.clone()), cx) {
+                if e.pressed_button.is_some()
+                    && this.queue_save_input(gpui::PlatformInput::MouseMove(e.clone()), cx)
+                {
                     return;
                 }
                 this.with(window, |s, g| {

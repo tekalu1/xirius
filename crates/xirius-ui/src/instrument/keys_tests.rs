@@ -462,3 +462,44 @@ fn ui_287_only_the_pressed_note_sounds_at_its_current_pitch_while_moving_and_des
     assert_eq!(s.pc_keys.roll, None);
     assert_eq!(s.roll.selected.len(), 2);
 }
+
+#[test]
+fn focus_release_stops_a_queued_note_without_a_frame() {
+    use crate::held_input::{Held, HeldInput};
+    let (mut s, t) = played(OutputMode::Silent { paced: true });
+    let mut held = HeldInput::default();
+    let calls = crate::review_io_tests::queue_many(&mut s, 1);
+    let key = gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+        keystroke: gpui::Keystroke::parse("a").unwrap(),
+        is_held: false,
+        prefer_character_input: false,
+    });
+    assert!(held.queue(&s, Held::Event(key, None)).is_none());
+    held.focus_lost(&mut s);
+    s.wait_for_save();
+    for call in calls {
+        call.join().unwrap().unwrap();
+    }
+    // Window binding makes the silent player's startup asynchronous.
+    s.prepare_song();
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while s.preparing.is_some() {
+        s.poll_preparing();
+        assert!(Instant::now() < deadline);
+        std::thread::yield_now();
+    }
+    let g = s.geometry(1280., 800.);
+    let mut inputs = held.release(&s).into_iter();
+    let Some(Held::Event(gpui::PlatformInput::KeyDown(key), _)) = inputs.next() else {
+        panic!("missing note")
+    };
+    assert!(s.pc_key_down(&key.keystroke.key, false));
+    assert_eq!(s.error, None);
+    assert_eq!(s.pc_keys.down.len(), 1);
+    wait_level(&mut s, t, |peak| peak > 0.01);
+    let release = inputs.next().unwrap();
+    assert!(matches!(release, Held::ReleaseKeys));
+    release.apply(&mut s, &g);
+    assert!(s.pc_keys.down.is_empty());
+    wait_level(&mut s, t, |peak| peak < 1e-3);
+}
