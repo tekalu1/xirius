@@ -107,7 +107,7 @@ fn a_clip_moved_without_changing_length_does_not_scroll_the_roll() {
         .unwrap();
     s.after_edit();
     assert_eq!(s.roll.scroll.0, scroll0);
-    assert_eq!(s.roll.clip_start, Some(to));
+    assert_eq!(s.roll.head.map(|h| h.1), Some(to));
 }
 
 #[test]

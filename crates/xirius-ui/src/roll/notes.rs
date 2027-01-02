@@ -68,7 +68,7 @@ impl Roll {
     /// forgets notes that are gone.
     pub fn sync(&mut self, ctx: &Ctx) {
         if self.clip == Some(ctx.clip.id) {
-            self.follow_clip_start(ctx.ppq(), ctx.clip.start, ctx.clip.length);
+            self.follow_head(ctx.ppq(), &ctx.clip);
         }
         if self.clip == Some(ctx.clip.id) && self.drum_seen != ctx.drum {
             self.drum_seen = ctx.drum.clone();
@@ -101,8 +101,7 @@ impl Roll {
                 scale,
                 next_vel,
                 clip: Some(ctx.clip.id),
-                clip_start: Some(ctx.clip.start),
-                clip_len: Some(ctx.clip.length),
+                head: Some((ctx.clip.id, ctx.clip.start, ctx.clip.length)),
                 drum_seen: ctx.drum.clone(),
                 keys_w: keys_width(ctx),
                 ..Roll::default()

@@ -2230,18 +2230,21 @@ impl Studio {
             }
         }
         let project = self.auto_heard(&raw);
-        if let Some(clip) = self
-            .roll
-            .clip
-            .and_then(|id| project.clip(id).ok().map(|(_, clip)| clip))
-        {
-            self.roll
-                .follow_clip_start(Tick::from(project.ppq), clip.start, clip.length);
-        }
+        self.follow_roll_head();
         self.transport.sync(&project, self.song.dir());
         self.mixer_follow();
         self.keep_edit(xirius_core::store::now_ms());
         self.refresh_popup();
+    }
+
+    /// Keeps the piano roll on the same song position when the head of the clip it shows was
+    /// resized. Called before an edit too, so the clip is known although nobody has touched the
+    /// roll since it was chosen (REC-027).
+    pub(crate) fn follow_roll_head(&mut self) {
+        if let Some(shown) = self.roll_target() {
+            let ppq = Tick::from(self.project().ppq);
+            self.roll.follow_head(ppq, &shown.clip);
+        }
     }
 
     /// Lays the rows out again, the song unchanged (a bounce's new tracks came or went).

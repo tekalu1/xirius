@@ -8518,6 +8518,7 @@ tests = [
     "xirius-ui transport::tests::a_short_closed_note_outside_the_view_does_not_hide_a_long_one",
     "xirius-ui transport::tests::live_notes_outside_the_punch_range_are_not_shown_and_a_crossing_note_is_cut",
     "xirius-ui roll::tests::a_clip_head_extended_left_keeps_the_same_song_position_on_screen",
+    "xirius-ui transport::tests::a_take_from_before_the_clip_leaves_the_roll_where_it_was",
 ]
 
 [[item]]
