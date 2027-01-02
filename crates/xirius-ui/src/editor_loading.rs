@@ -103,7 +103,7 @@ impl Windows {
                         .find_map(|t| t.inserts.iter().find(|p| p.id == id).map(|p| (t, p)))?;
                     Some(Pending {
                         id,
-                        title: format!("Xirius · {} · {id}", plugin.name),
+                        title: xirius_vst3::editor_title(&plugin.name, track.shown_name()),
                         track: track.shown_name().to_string(),
                         device: plugin.name.clone(),
                         preset: plugin.preset.clone().unwrap_or_else(|| "—".into()),
@@ -124,10 +124,6 @@ impl Windows {
         let mut retired = Vec::new();
         self.open.retain(|id, handle| {
             if wanted.iter().any(|p| p.id == *id) {
-                let handle = *handle;
-                cx.defer(move |cx| {
-                    let _ = handle.update(cx, |_, _, cx| cx.notify());
-                });
                 return true;
             }
             let hwnd = handle
@@ -168,7 +164,17 @@ impl Windows {
             });
         }
         for pending in wanted {
-            if self.open.contains_key(&pending.id) {
+            if let Some(handle) = self.open.get(&pending.id) {
+                let handle = *handle;
+                cx.defer(move |cx| {
+                    let _ = handle.update(cx, |view, window, cx| {
+                        if view.pending.title != pending.title {
+                            window.set_window_title(&pending.title);
+                            view.pending = pending;
+                        }
+                        cx.notify();
+                    });
+                });
                 continue;
             }
             let id = pending.id;
@@ -205,6 +211,8 @@ impl Windows {
             let shared = studio.clone();
             let spec = Spec {
                 kind: Kind::Device(id),
+                #[cfg(windows)]
+                loading: true,
                 title: pending.title.clone(),
                 initial,
                 display,

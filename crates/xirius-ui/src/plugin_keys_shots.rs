@@ -6,9 +6,8 @@ use serde_json::json;
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM},
     UI::WindowsAndMessaging::{
-        EnumChildWindows, FindWindowExW, GetClassNameW, GetForegroundWindow,
-        GetWindowThreadProcessId, SendMessageW, WM_CHAR, WM_CLOSE, WM_GETTEXT, WM_KEYDOWN,
-        WM_KEYUP,
+        EnumChildWindows, GetClassNameW, GetForegroundWindow, SendMessageW, WM_CHAR, WM_CLOSE,
+        WM_GETTEXT, WM_KEYDOWN, WM_KEYUP,
     },
 };
 
@@ -51,10 +50,6 @@ pub const SHOTS: &[Shot] = &[
 const fn staged(n: u8) -> Act {
     Act::Stage(Play::Studio(stage), n)
 }
-fn wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain([0]).collect()
-}
-
 /// The text box of the fixture's editor, wherever it sits below the frame.
 fn edit_of(frame: HWND) -> HWND {
     unsafe extern "system" fn visit(hwnd: HWND, found: LPARAM) -> i32 {
@@ -77,55 +72,7 @@ fn edit_of(frame: HWND) -> HWND {
 
 pub(crate) fn frame(s: &Studio) -> HWND {
     let id = crate::plugin_reload_shots::id(s);
-    let Some(pid) = s
-        .transport
-        .host()
-        .and_then(|h| h.plugins().server_of(id))
-        .and_then(|h| h.pid())
-        .or_else(|| {
-            s.project()
-                .tracks
-                .values()
-                .flat_map(|t| &t.inserts)
-                .find(|p| p.id == id && p.isolation == xirius_core::model::PluginIsolation::Shared)
-                .map(|_| std::process::id())
-        })
-    else {
-        return std::ptr::null_mut();
-    };
-    let Some(title) = (if pid == std::process::id() {
-        s.project()
-            .tracks
-            .values()
-            .flat_map(|t| &t.inserts)
-            .find(|p| p.id == id)
-            .map(|p| wide(&p.name))
-    } else {
-        s.mixer
-            .editors
-            .iter()
-            .find(|e| e.id == id)
-            .map(|e| wide(&e.title))
-    }) else {
-        return std::ptr::null_mut();
-    };
-    // SAFETY: only this fixture's editor title/class in its app or host PID.
-    unsafe {
-        let class = wide("XiriusPluginEditor");
-        let mut after = std::ptr::null_mut();
-        loop {
-            let hwnd = FindWindowExW(std::ptr::null_mut(), after, class.as_ptr(), title.as_ptr());
-            if hwnd.is_null() {
-                return hwnd;
-            }
-            let mut actual = 0;
-            GetWindowThreadProcessId(hwnd, &mut actual);
-            if actual == pid {
-                return hwnd;
-            }
-            after = hwnd;
-        }
-    }
+    s.mixer.editor_hwnd(id).unwrap_or_default() as HWND
 }
 
 fn text(s: &mut Studio) {

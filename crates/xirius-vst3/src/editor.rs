@@ -916,7 +916,15 @@ pub struct Editor {
     /// runs them).
     pumps: bool,
     _shared: Arc<Shared>,
+    title: std::cell::RefCell<String>,
     _apartment: crate::owner::Apartment,
+}
+
+impl crate::EditorBar {
+    fn window_title(&self) -> Option<String> {
+        (!self.ara && !self.device.is_empty() && !self.track.is_empty())
+            .then(|| crate::editor_title(&self.device, &self.track))
+    }
 }
 
 impl Plugin {
@@ -1019,13 +1027,17 @@ impl Plugin {
             (size.right - size.left).max((crate::editor_chrome::MIN_WIDTH * scale).round() as i32),
             size.bottom - size.top + crate::editor_chrome::height(scale),
         );
-        let external = self
-            .shared()
-            .editor_bar
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .stack
-            .clone();
+        // The bar has the current display names, even when an earlier open request
+        // is replayed after a change of host.
+        let (external, current_title) = {
+            let bar = self
+                .shared()
+                .editor_bar
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            (bar.stack.clone(), bar.window_title())
+        };
+        let title = current_title.as_deref().unwrap_or(title);
         let (x, y) = {
             let mut position = self
                 .shared()
@@ -1175,6 +1187,7 @@ impl Plugin {
             caption: Cell::new(caption),
             pumps: pump,
             _shared: self.shared().clone(),
+            title: std::cell::RefCell::new(title.to_owned()),
             _apartment: apartment,
         };
         if attached != kResultOk {
@@ -1276,6 +1289,20 @@ impl Editor {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone();
+        if let Some(title) = bar.window_title()
+            && *self.title.borrow() != title
+        {
+            let wide_title = wide(&title);
+            self.title.replace(title);
+            // SAFETY: the frame belongs to this thread. WM_SETTEXT can repaint
+            // synchronously, so neither the bar lock nor a borrow is held here.
+            unsafe {
+                windows_sys::Win32::UI::WindowsAndMessaging::SetWindowTextW(
+                    self.hwnd,
+                    wide_title.as_ptr(),
+                );
+            }
+        }
         let scale = self.state.chrome_scale.get();
         let mut bounds = RECT::default();
         // SAFETY: this frame and its controls belong to the host GUI thread.

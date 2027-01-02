@@ -2478,7 +2478,7 @@ impl PluginLoader {
     }
 
     fn editor_title(remote: &Remote) -> String {
-        format!("{} · {}", remote.applied.name, remote.owner)
+        xirius_vst3::editor_title(&remote.applied.name, &remote.owner)
     }
 
     /// The title of the playing instance's window in its plugin host.

@@ -451,33 +451,29 @@ pub(crate) fn right_click(studio: &Rc<RefCell<Studio>>, id: PluginId, part: Part
 /// The picture of the independent window of the device `id` as `name` in the shots' folder.
 pub(crate) fn capture_device(studio: &Rc<RefCell<Studio>>, id: PluginId, name: &str, cx: &mut App) {
     let h = handle(studio, id, cx);
-    h.update(cx, |_, w, _| w.set_window_title("Xirius device capture"))
-        .unwrap();
     #[cfg(target_os = "windows")]
     {
         // `PrintWindow` reads the window's own picture; no input is sent and nothing is raised.
-        let hwnd = crate::park::own_handle("Xirius device capture").unwrap();
+        let hwnd = h.update(cx, |_, w, _| super::hwnd_of(w)).unwrap();
         let args: Vec<_> = std::env::args().collect();
         let root = args.windows(2).find(|a| a[0] == "--shot").unwrap();
         xirius_vst3::capture_window(hwnd, &std::path::Path::new(&root[1]).join(name)).unwrap();
     }
     #[cfg(not(target_os = "windows"))]
-    let _ = name;
+    let _ = (h, name);
 }
 
 fn capture_keyboard(h: gpui::AnyWindowHandle, name: &str, cx: &mut App) {
-    h.update(cx, |_, w, _| w.set_window_title("Xirius keyboard capture"))
-        .unwrap();
     #[cfg(target_os = "windows")]
     {
-        let hwnd = crate::park::own_handle("Xirius keyboard capture").unwrap();
+        let hwnd = h.update(cx, |_, w, _| super::hwnd_of(w)).unwrap();
         assert!(!crate::park::is_foreground(hwnd));
         let args: Vec<_> = std::env::args().collect();
         let root = args.windows(2).find(|a| a[0] == "--shot").unwrap();
         xirius_vst3::capture_window(hwnd, &std::path::Path::new(&root[1]).join(name)).unwrap();
     }
     #[cfg(not(target_os = "windows"))]
-    let _ = name;
+    let _ = (h, name, cx);
 }
 
 pub const SHOTS: &[Shot] = &[
@@ -605,14 +601,13 @@ fn stage(n: u8, studio: &Rc<RefCell<Studio>>, _: &mut Window, cx: &mut App) {
         if n == 6 || n == 8 {
             handle
                 .update(cx, |_, window, _| {
-                    window.set_window_title("Xirius builtin capture");
                     window.resize(size(px(if n == 6 { 360.0 } else { 1280.0 }), px(400.0)));
                 })
                 .unwrap();
         } else {
             #[cfg(target_os = "windows")]
             {
-                let hwnd = crate::park::own_handle("Xirius builtin capture").unwrap();
+                let hwnd = handle.update(cx, |_, w, _| super::hwnd_of(w)).unwrap();
                 assert!(!crate::park::is_foreground(hwnd));
                 let args: Vec<_> = std::env::args().collect();
                 let root = args.windows(2).find(|a| a[0] == "--shot").unwrap();

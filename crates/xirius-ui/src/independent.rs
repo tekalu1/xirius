@@ -111,6 +111,8 @@ pub(crate) type Positions = Rc<RefCell<HashMap<Key, Bounds<Pixels>>>>;
 pub(crate) struct Spec {
     pub kind: Kind,
     pub title: String,
+    #[cfg(windows)]
+    pub loading: bool,
     /// Where it opens the first time (a remembered place of its `kind` wins), in the logical
     /// pixels of its display.
     pub initial: Bounds<Pixels>,
@@ -198,7 +200,8 @@ pub(crate) fn open<V: Render + 'static>(
             .find(|s| s.id == d.id())
             .map(|s| s.scale)
     });
-    let title = spec.title.clone();
+    #[cfg(windows)]
+    let owner = crate::device_window::hwnd_of(main);
     let spec_key = spec.kind.key();
     let positions = spec.positions.clone();
     cx.open_window(
@@ -221,13 +224,17 @@ pub(crate) fn open<V: Render + 'static>(
         },
         move |window, cx| {
             let view = build(window, cx);
+            #[cfg(windows)]
+            let hwnd = crate::device_window::hwnd_of(window);
+            #[cfg(not(windows))]
+            let hwnd = 0;
             {
                 // A window created hidden keeps the system's default place and size until
                 // GPUI applies its initial placement, which only an activation does, and
                 // these windows are shown without one (a parked window is never activated
                 // either). Place and size it now, so it opens as asked.
                 if let Some(placed) = place(
-                    &title,
+                    hwnd,
                     initial,
                     scale.unwrap_or_else(|| window.scale_factor()),
                     matches!(spec.kind, Kind::Device(_)),
@@ -243,8 +250,11 @@ pub(crate) fn open<V: Render + 'static>(
                     positions.borrow_mut().insert(key, initial);
                 }
             }
-            set_owner(&title);
-            show(&title);
+            #[cfg(windows)]
+            if hwnd != 0 {
+                set_owner(hwnd, owner, spec.kind, spec.loading);
+                show(hwnd);
+            }
             if cfg!(windows) {
                 // The native move and resize can finish before GPUI registers the window.
                 // Read the resulting client size before the first layout and hit test.
@@ -258,7 +268,7 @@ pub(crate) fn open<V: Render + 'static>(
 /// Applies the size and origin before showing the window. Device windows use their
 /// frame origin so it agrees with the origin used by the external editor host.
 fn place(
-    title: &str,
+    hwnd: isize,
     bounds: Bounds<Pixels>,
     scale: f32,
     frame_origin: bool,
@@ -266,14 +276,14 @@ fn place(
 ) -> Option<Bounds<Pixels>> {
     #[cfg(not(windows))]
     let _ = (
-        title,
+        hwnd,
         bounds,
         scale,
         frame_origin,
         native.map(|p| (&p.work, &p.occupied, p.prefer_origin)),
     );
     #[cfg(windows)]
-    if let Some(hwnd) = crate::park::own_handle(title) {
+    if hwnd != 0 {
         use windows_sys::Win32::Foundation::{POINT, RECT};
         use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
         use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -348,53 +358,87 @@ fn place(
     None
 }
 
-/// Makes the main window the owner: the window is always in front of it, and goes with it
-/// when it is minimised. Windows only; macOS (`addChildWindow:`) needs a direct objc
-/// dependency this crate does not have, and Linux has no such request in GPUI.
-fn set_owner(title: &str) {
-    #[cfg(not(windows))]
-    let _ = title;
-    #[cfg(windows)]
-    if let (Some(hwnd), Some(main)) = (
-        crate::park::own_handle(title),
-        crate::park::own_handle(crate::screen::WINDOW_TITLE),
-    ) && hwnd != main
-    {
-        use windows_sys::Win32::UI::WindowsAndMessaging::{GWLP_HWNDPARENT, SetWindowLongPtrW};
-        // SAFETY: two windows of this process on the GUI thread; for a top-level window this
-        // sets its owner (it does not make it a child).
+#[cfg(windows)]
+impl Kind {
+    pub(crate) fn property(self) -> String {
+        match self {
+            Self::Device(id) => format!("Xirius.Device.{id}"),
+            Self::Channel => "Xirius.Channel".into(),
+            Self::Macros => "Xirius.Macros".into(),
+        }
+    }
+
+    pub(crate) fn hwnd(self) -> Option<isize> {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            FindWindowExW, GetPropW, GetWindowThreadProcessId,
+        };
+        let key: Vec<_> = self.property().encode_utf16().chain([0]).collect();
+        let mut hwnd = std::ptr::null_mut();
+        // SAFETY: query only, with a terminated key and writable process id.
         unsafe {
-            SetWindowLongPtrW(hwnd as _, GWLP_HWNDPARENT, main);
+            loop {
+                hwnd = FindWindowExW(
+                    std::ptr::null_mut(),
+                    hwnd,
+                    std::ptr::null(),
+                    std::ptr::null(),
+                );
+                if hwnd.is_null() {
+                    return None;
+                }
+                let mut pid = 0;
+                GetWindowThreadProcessId(hwnd, &mut pid);
+                if pid == std::process::id() && !GetPropW(hwnd, key.as_ptr()).is_null() {
+                    return Some(hwnd as isize);
+                }
+            }
         }
     }
 }
 
-fn show(title: &str) {
-    #[cfg(not(windows))]
-    let _ = title;
-    #[cfg(windows)]
-    if let Some(hwnd) = crate::park::own_handle(title) {
-        if offscreen() {
-            use windows_sys::Win32::UI::WindowsAndMessaging::{
-                GWL_EXSTYLE, GetWindowLongW, SetWindowLongW, WS_EX_NOACTIVATE,
-            };
-            // SAFETY: only this test's parked window, before it is shown.
-            unsafe {
-                SetWindowLongW(
-                    hwnd as _,
-                    GWL_EXSTYLE,
-                    GetWindowLongW(hwnd as _, GWL_EXSTYLE) | WS_EX_NOACTIVATE as i32,
-                );
-            }
-            crate::park::park(title, crate::park::PARK_AT, crate::park::PARK_AT);
+#[cfg(windows)]
+fn set_owner(hwnd: isize, main: isize, kind: Kind, loading: bool) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GWLP_HWNDPARENT, SetPropW, SetWindowLongPtrW,
+    };
+    // SAFETY: both handles come from live GPUI windows on this thread. The properties
+    // hold only the frame's own handle, never a pointer to application data.
+    unsafe {
+        if main != 0 && hwnd != main {
+            SetWindowLongPtrW(hwnd as _, GWLP_HWNDPARENT, main);
         }
-        // SAFETY: the title lookup accepts only this process's window; never activates it.
+        if loading {
+            SetPropW(hwnd as _, windows_sys::w!("Xirius.Loading"), hwnd as _);
+        } else {
+            let key: Vec<_> = kind.property().encode_utf16().chain([0]).collect();
+            SetPropW(hwnd as _, key.as_ptr(), hwnd as _);
+            SetPropW(hwnd as _, xirius_vst3::STUDIO_EDITOR, hwnd as _);
+        }
+    }
+}
+
+#[cfg(windows)]
+fn show(hwnd: isize) {
+    if offscreen() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            GWL_EXSTYLE, GetWindowLongW, SetWindowLongW, WS_EX_NOACTIVATE,
+        };
+        // SAFETY: only this test's parked window, before it is shown.
         unsafe {
-            windows_sys::Win32::UI::WindowsAndMessaging::ShowWindow(
+            SetWindowLongW(
                 hwnd as _,
-                windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNOACTIVATE,
+                GWL_EXSTYLE,
+                GetWindowLongW(hwnd as _, GWL_EXSTYLE) | WS_EX_NOACTIVATE as i32,
             );
         }
+        crate::park::move_parked(hwnd as _, crate::park::PARK_AT, crate::park::PARK_AT);
+    }
+    // SAFETY: GPUI owns this window; never activates it.
+    unsafe {
+        windows_sys::Win32::UI::WindowsAndMessaging::ShowWindow(
+            hwnd as _,
+            windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNOACTIVATE,
+        );
     }
 }
 
@@ -604,12 +648,10 @@ mod window_tests {
         }
     }
 
-    #[test]
-    fn the_full_native_frame_fits_in_the_gap_at_fractional_scale() {
-        let title = "Xirius physical placement regression";
+    fn hidden_frame(title: &str) -> (HiddenFrame, i32) {
         let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<_>>();
         // SAFETY: built-in window class, no parent, and created hidden off the desktop.
-        let (frame, left) = unsafe {
+        unsafe {
             let left = GetSystemMetrics(SM_XVIRTUALSCREEN) - 2500;
             let frame = CreateWindowExW(
                 0,
@@ -627,7 +669,29 @@ mod window_tests {
             );
             assert!(!frame.is_null());
             (HiddenFrame(frame), left)
-        };
+        }
+    }
+
+    #[test]
+    fn same_title_frames_are_distinct_and_loading_is_not_a_device() {
+        let title = xirius_vst3::editor_title("Drum Kit", "Drums");
+        let (a, _) = hidden_frame(&title);
+        let (b, _) = hidden_frame(&title);
+        let (loading, _) = hidden_frame(&title);
+        let first = Kind::Device(PluginId(1));
+        let second = Kind::Device(PluginId(2));
+        set_owner(a.0 as isize, 0, first, false);
+        set_owner(b.0 as isize, 0, second, false);
+        set_owner(loading.0 as isize, 0, first, true);
+        assert_eq!(first.hwnd(), Some(a.0 as isize));
+        assert_eq!(second.hwnd(), Some(b.0 as isize));
+        drop(a);
+        assert_eq!(first.hwnd(), None);
+    }
+
+    #[test]
+    fn the_full_native_frame_fits_in_the_gap_at_fractional_scale() {
+        let (frame, left) = hidden_frame("Xirius physical placement regression");
         let mut before = RECT::default();
         let mut client = RECT::default();
         // SAFETY: the hidden fixture is alive, and the two outputs are writable.
@@ -654,12 +718,12 @@ mod window_tests {
         );
         let mut placed = RECT::default();
         // With only the client width in the placement check, this origin looked clear.
-        assert!(place(title, desired, scale, true, None).is_some());
+        assert!(place(frame.0 as isize, desired, scale, true, None).is_some());
         // SAFETY: the hidden fixture is alive, and the output is writable.
         assert_ne!(unsafe { GetWindowRect(frame.0, &mut placed) }, 0);
         assert!(placed.right > native.occupied[0].bounds[0]);
 
-        assert!(place(title, desired, scale, true, Some(&native)).is_some());
+        assert!(place(frame.0 as isize, desired, scale, true, Some(&native)).is_some());
         // SAFETY: the same hidden fixture is still alive.
         assert_ne!(unsafe { GetWindowRect(frame.0, &mut placed) }, 0);
         assert_eq!(

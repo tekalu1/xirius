@@ -90,6 +90,7 @@ def run_case(args):
         "IsWindow": (w.BOOL, [w.HWND]),
         "IsWindowVisible": (w.BOOL, [w.HWND]),
         "GetWindowThreadProcessId": (w.DWORD, [w.HWND, c.POINTER(w.DWORD)]),
+        "GetPropW": (w.HANDLE, [w.HWND, w.LPCWSTR]),
         "FindWindowExW": (w.HWND, [w.HWND, w.HWND, w.LPCWSTR, w.LPCWSTR]),
         "SetWindowPos": (w.BOOL, [w.HWND, w.HWND, c.c_int, c.c_int, c.c_int, c.c_int, w.UINT]),
         "ShowWindowAsync": (w.BOOL, [w.HWND, c.c_int]),
@@ -244,10 +245,10 @@ def run_case(args):
             if h not in known and u.IsWindowVisible(h):
                 return h
 
-    def loading_frame(pid, name):
+    def studio_frame(pid, key):
         hwnd = u.GetTopWindow(0)
         while hwnd:
-            if u.IsWindowVisible(hwnd) and window_title(hwnd).startswith(f"Xirius · {name} · "):
+            if u.IsWindowVisible(hwnd) and u.GetPropW(hwnd, key):
                 process = w.DWORD()
                 u.GetWindowThreadProcessId(hwnd, c.byref(process))
                 if process.value == pid:
@@ -394,7 +395,7 @@ def run_case(args):
                 return json.loads(reply.read_text(encoding="utf-8"))
 
             def check_device_placement(info):
-                channel = wait(lambda: u.FindWindowExW(0, 0, None, info["channel_title"]),
+                channel = wait(lambda: studio_frame(app.pid, info["channel_property"]),
                                "channel editor")
                 dpi = u.GetDpiForWindow(channel)
                 print(f"Device placement at {dpi} DPI", flush=True)
@@ -415,14 +416,14 @@ def run_case(args):
                 def points():
                     return state().get("channel") or {}
 
-                def visible(title):
-                    hwnd = u.FindWindowExW(0, 0, None, title)
+                def visible(key):
+                    hwnd = studio_frame(app.pid, key)
                     return hwnd if hwnd and u.IsWindowVisible(hwnd) else None
 
                 def foreground(name):
                     def opened():
                         device = points().get("devices", {}).get(name)
-                        hwnd = device and visible(device["title"])
+                        hwnd = device and visible(device["property"])
                         return hwnd if hwnd and u.GetForegroundWindow() == hwnd else None
                     return wait(opened, f"{name} opened and activated")
 
@@ -534,11 +535,11 @@ def run_case(args):
                 assert not failures, "\n".join(failures)
 
             def check_device_overlap(info):
-                def visible(title):
-                    hwnd = u.FindWindowExW(0, 0, None, title)
+                def visible(key):
+                    hwnd = studio_frame(app.pid, key)
                     return hwnd if hwnd and u.IsWindowVisible(hwnd) else None
 
-                channel = wait(lambda: visible(info["channel_title"]), "channel editor")
+                channel = wait(lambda: visible(info["channel_property"]), "channel editor")
                 dpi = u.GetDpiForWindow(channel)
                 assert dpi == 168, f"overlap requires 175% display scaling, found {dpi} DPI"
                 scale = dpi / 96
@@ -572,7 +573,7 @@ def run_case(args):
                 def built(name):
                     def opened():
                         device = points().get("devices", {}).get(name)
-                        return device and visible(device["title"])
+                        return device and visible(device["property"])
                     return wait(opened, f"{name} opened")
 
                 def frame(hwnd, x, y, width, height):
@@ -780,7 +781,7 @@ def run_case(args):
                     click_window(main, *expose_row(name))
 
                 def builtin(name):
-                    frame = u.FindWindowExW(0, 0, None, info[name + "_title"])
+                    frame = studio_frame(app.pid, info[name + "_property"])
                     if frame and shown(frame):
                         frames.add(frame)
                         return frame
@@ -802,7 +803,7 @@ def run_case(args):
                     open_row("first")
                 first = wait(lambda: builtin("first"), "first instrument")
                 open_row("fx", select=True)
-                wait(lambda: loading_frame(app.pid, info["fixture"]), "FX loading window")
+                wait(lambda: studio_frame(app.pid, "Xirius.Loading"), "FX loading window")
                 assert shown(first), "loading FX closed the instrument"
                 fx = wait(lambda: new_frame(set()), "external FX")
                 frames.add(fx)
@@ -858,7 +859,7 @@ def run_case(args):
                 passed("device-kinds-unpin")
 
                 button(fx, 6)
-                channel = wait(lambda: u.FindWindowExW(0, 0, None, info["channel_title"]),
+                channel = wait(lambda: studio_frame(app.pid, info["channel_property"]),
                                "channel editor")
                 move_frame(channel, work.left, work.top)
                 move_frame(fx, work.right - (rect(fx).right - rect(fx).left),
@@ -979,7 +980,7 @@ def run_case(args):
                         drag(main_hwnd, info["drag_from"], info[seam])
                         minimize = warm_idle and seam == "top"
                         if minimize:
-                            loading = wait(lambda: loading_frame(app.pid, name),
+                            loading = wait(lambda: studio_frame(app.pid, "Xirius.Loading"),
                                            "warm top drop did not show a loading window", seconds=3)
                             assert u.ShowWindowAsync(main_hwnd, 6)  # SW_MINIMIZE
                             wait(lambda: u.IsIconic(main_hwnd), "main window did not minimize")
@@ -999,9 +1000,9 @@ def run_case(args):
                         else:
                             wait(lambda: fixture_label_control(editor) and u.GetForegroundWindow() == editor
                                  and order([editor, main_hwnd]) == [editor, main_hwnd]
-                                 and not loading_frame(app.pid, name),
+                                 and not studio_frame(app.pid, "Xirius.Loading"),
                                  f"{seam} view did not replace its loading window in the foreground",
-                                 detail=lambda: (u.GetForegroundWindow(), editor, loading_frame(app.pid, name)))
+                                 detail=lambda: (u.GetForegroundWindow(), editor, studio_frame(app.pid, "Xirius.Loading")))
                         print(f"{seam} ready in {time.monotonic() - started:.2f}s", flush=True)
                         current = state()
                         root = current["root"]
@@ -1056,7 +1057,7 @@ def run_case(args):
                     started = time.monotonic()
                     drag(main_hwnd, info["drag_from"], info["drag_to"])
                     if args.case == "cold-idle":
-                        wait(lambda: loading_frame(app.pid, entries[0]["name"]),
+                        wait(lambda: studio_frame(app.pid, "Xirius.Loading"),
                              "cold drop did not show a loading window", seconds=3)
                         # Stop main-window frames while the first plugin instance is still
                         # opening. There is no further input to restart the editor request.
@@ -1082,7 +1083,7 @@ def run_case(args):
                              and order([editor, main_hwnd]) == [editor, main_hwnd],
                              "cold editor with content did not come to the foreground",
                              detail=lambda: (u.GetForegroundWindow(), order([editor, main_hwnd])))
-                    wait(lambda: not loading_frame(app.pid, entries[0]["name"]),
+                    wait(lambda: not studio_frame(app.pid, "Xirius.Loading"),
                          "cold editor's loading window stayed visible")
                     elapsed = round(time.monotonic() - started, 2)
                     assert not opened_blank, ("native editor became visible before its view attached; "
@@ -1103,7 +1104,7 @@ def run_case(args):
                     # The fixture reports the editor HWNDs before the UI thread
                     # finishes opening and retiring their owned loading windows.
                     state()
-                    wait(lambda: not loading_frame(app.pid, entries[0]["name"]),
+                    wait(lambda: not studio_frame(app.pid, "Xirius.Loading"),
                          "fixture did not dismiss the loading windows")
                     if u.GetForegroundWindow() != main_hwnd:
                         click_main(main_hwnd)
@@ -1127,9 +1128,9 @@ def run_case(args):
                     actual = inserted["root"]
                     assert len(actual) == len(original) + 1, actual
                     assert actual[:index] + actual[index + 1:] == original, actual
-                    title = inserted["editor"]
-                    assert title, "the inserted track was not selected"
-                    editor = wait(lambda: u.FindWindowExW(0, 0, None, title),
+                    key = inserted["editor"]
+                    assert key, "the inserted track was not selected"
+                    editor = wait(lambda: studio_frame(app.pid, key),
                                   "inserted track's built-in editor did not open")
                     wait(lambda: u.GetForegroundWindow() == editor
                          and order([editor, first, second, main_hwnd])[0] == editor,
@@ -1151,7 +1152,7 @@ def run_case(args):
                     button(first, 6)
 
                     def shown_channel():
-                        hwnd = u.FindWindowExW(0, 0, None, "Xirius · Channel Editor")
+                        hwnd = studio_frame(app.pid, "Xirius.Channel")
                         return hwnd if hwnd and u.IsWindowVisible(hwnd) else None
 
                     channel = wait(shown_channel, "channel editor did not open")
@@ -1257,14 +1258,14 @@ def run_case(args):
                 passed("06-two-editors")
                 click_window(main_hwnd, *info["builtin"])
                 key(0x7A, 0x10)  # Shift+F11 opens the selected track's instrument.
-                builtin = wait(lambda: u.FindWindowExW(0, 0, None, info["builtin_title"]), "built-in editor did not open")
+                builtin = wait(lambda: studio_frame(app.pid, info["builtin_property"]), "built-in editor did not open")
                 wait(lambda: u.GetForegroundWindow() == builtin and order([builtin, first, second])[0] == builtin,
                      "built-in editor did not open in front of the pinned editors")
                 assert u.IsWindowVisible(first) and u.IsWindowVisible(second)
                 passed("07-builtin-pinned")
                 move_frame(builtin, 35, u.GetSystemMetrics(1) - 185)
                 button(first, 6)
-                channel = wait(lambda: u.FindWindowExW(0, 0, None, "Xirius · Channel Editor"), "channel editor did not open")
+                channel = wait(lambda: studio_frame(app.pid, "Xirius.Channel"), "channel editor did not open")
                 assert u.IsWindowVisible(first) and u.IsWindowVisible(second)
                 passed("08-channel-pinned")
                 # Leave the studio windows open and place their bars clear of the host controls.

@@ -126,12 +126,13 @@ fn check_window(run: &Run, shot: &str) {
 }
 
 fn check_closed(run: &Run, shot: &str) {
-    let title = run.value(shot, "title");
+    let hwnd: isize = run.value(shot, "hwnd").parse().unwrap();
     let t = Instant::now();
-    while xirius_ui::park::any_window(&title).is_some() {
+    // SAFETY: query only the frame reported by this test's process.
+    while unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsWindow(hwnd as _) } != 0 {
         assert!(
             t.elapsed() < Duration::from_secs(10),
-            "{title} stayed open after the app closed"
+            "{shot} stayed open after the app closed"
         );
         std::thread::sleep(Duration::from_millis(100));
     }
