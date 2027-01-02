@@ -14,7 +14,7 @@ use std::rc::Rc;
 
 /// One piece of input held back: an event, or text typed into a field.
 pub(crate) enum Held {
-    Event(PlatformInput),
+    Event(PlatformInput, Option<Box<crate::native_key::Native>>),
     Text(Option<Range<usize>>, String),
     Mark(Option<Range<usize>>, String),
     Unmark,
@@ -45,7 +45,7 @@ impl Held {
                 }
                 s.files_landed(g, at.0, at.1, &paths, shift);
             }
-            Self::Event(_) => unreachable!("GPUI dispatches window events"),
+            Self::Event(..) => unreachable!("GPUI dispatches window events"),
         }
     }
 }
@@ -77,7 +77,7 @@ impl HeldInput {
         let pressed = self
             .inputs
             .iter()
-            .any(|h| matches!(h, Held::Event(PlatformInput::KeyDown(_))))
+            .any(|h| matches!(h, Held::Event(PlatformInput::KeyDown(_), _)))
             || !s.pc_keys.down.is_empty()
             || s.roll.audition_by_key;
         if pressed && self.queue(s, Held::ReleaseKeys).is_some() {
@@ -88,7 +88,7 @@ impl HeldInput {
     /// Keep new arrivals behind earlier input until the window can replay it.
     /// Each waiting window keeps one reference, including during deferred dispatch.
     /// Closing the window releases it too, without needing a final frame.
-    pub(crate) fn queue(&mut self, s: &Studio, input: Held) -> Option<Held> {
+    pub(crate) fn queue(&mut self, s: &Studio, mut input: Held) -> Option<Held> {
         self.discard_old_song(s);
         let Some(defers) = s
             .input_hold()
@@ -96,6 +96,9 @@ impl HeldInput {
         else {
             return Some(input);
         };
+        if let Held::Event(PlatformInput::KeyDown(_), native) = &mut input {
+            *native = crate::native_key::take().map(Box::new);
+        }
         if defers || matches!(input, Held::ReleaseKeys) || self.releases_press(&input) {
             self.song.get_or_insert_with(|| s.pending_input.clone());
             self.inputs.push(input);
@@ -108,13 +111,13 @@ impl HeldInput {
         let waits = |f: &dyn Fn(&PlatformInput) -> bool| {
             self.inputs
                 .iter()
-                .any(|h| matches!(h, Held::Event(e) if f(e)))
+                .any(|h| matches!(h, Held::Event(e, _) if f(e)))
         };
         match held {
-            Held::Event(PlatformInput::MouseUp(up)) => {
+            Held::Event(PlatformInput::MouseUp(up), _) => {
                 waits(&|e| matches!(e, PlatformInput::MouseDown(down) if down.button == up.button))
             }
-            Held::Event(PlatformInput::KeyUp(up)) => waits(
+            Held::Event(PlatformInput::KeyUp(up), _) => waits(
                 &|e| matches!(e, PlatformInput::KeyDown(down) if down.keystroke.key == up.keystroke.key),
             ),
             _ => false,
@@ -165,7 +168,12 @@ impl HeldInput {
                     break;
                 }
                 match input {
-                    Held::Event(event) => {
+                    Held::Event(event @ PlatformInput::KeyDown(_), native) => {
+                        crate::native_key::replay(native.map(|n| *n), || {
+                            window.dispatch_event(event, cx);
+                        });
+                    }
+                    Held::Event(event, _) => {
                         window.dispatch_event(event, cx);
                     }
                     other => view.update(cx, |v, cx| apply(v, other, window, cx)),

@@ -1055,10 +1055,13 @@ fn key_down(key: &str) -> gpui::PlatformInput {
 fn type_held(s: &Studio, held: &mut HeldInput, text: &str) {
     for ch in text.chars() {
         let ch = ch.to_string();
-        assert!(held.queue(s, Held::Event(key_down(&ch))).is_none());
+        assert!(held.queue(s, Held::Event(key_down(&ch), None)).is_none());
         assert!(held.queue(s, Held::Text(None, ch)).is_none());
     }
-    assert!(held.queue(s, Held::Event(key_down("enter"))).is_none());
+    assert!(
+        held.queue(s, Held::Event(key_down("enter"), None))
+            .is_none()
+    );
 }
 
 /// What waited comes in, in order, as the screen lets it through again: a key to the keys of
@@ -1066,7 +1069,7 @@ fn type_held(s: &Studio, held: &mut HeldInput, text: &str) {
 fn let_through(s: &mut Studio, g: &Geometry, held: &mut HeldInput) {
     for h in held.release(s) {
         match h {
-            Held::Event(gpui::PlatformInput::KeyDown(k)) => {
+            Held::Event(gpui::PlatformInput::KeyDown(k), _) => {
                 if !s.field_keys(g, &k.keystroke.key, None, Mods::NONE) {
                     s.edit_key(g, &k.keystroke.key, Mods::NONE);
                 }

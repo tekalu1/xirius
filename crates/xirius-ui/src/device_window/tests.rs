@@ -1503,6 +1503,49 @@ fn slow_ai_edit_replays_device_composition_keys_and_wheel_in_order() {
 }
 
 #[test]
+fn held_keys_keep_their_own_keypad_identity_and_release_on_focus_loss() {
+    use crate::native_key::{Native, replay};
+    with_delay_window(|studio, win, app, handle, _, _, _| {
+        let call = start_look(&mut studio.borrow_mut());
+        for digit in ["1", "2"] {
+            let native = Native {
+                key: Some(format!("NumPad{digit}")),
+                code: None,
+                character: Some(digit.to_owned()),
+            };
+            replay(Some(native), || {
+                win.dispatch(gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+                    keystroke: gpui::Keystroke::parse(digit).unwrap(),
+                    is_held: false,
+                    prefer_character_input: false,
+                }));
+            });
+        }
+        app.update(|cx| {
+            handle
+                .update(cx, |device, _, _| {
+                    let mut s = studio.borrow_mut();
+                    device.pending_save_input.focus_lost(&mut s);
+                    s.wait_for_save();
+                    let inputs = device.pending_save_input.release(&s);
+                    let [
+                        Held::Event(_, Some(first)),
+                        Held::Event(_, Some(second)),
+                        Held::ReleaseKeys,
+                    ] = inputs.as_slice()
+                    else {
+                        panic!("expected both key presses followed by the focus release");
+                    };
+                    assert_eq!(first.key.as_deref(), Some("NumPad1"));
+                    assert_eq!(second.key.as_deref(), Some("NumPad2"));
+                })
+                .unwrap()
+        });
+        call.join().unwrap().unwrap();
+    });
+}
+
+#[test]
 fn right_click_in_a_device_during_an_ai_read_opens_its_menu() {
     with_delay_window(|studio, win, app, handle, _, _, position| {
         let call = start_look(&mut studio.borrow_mut());

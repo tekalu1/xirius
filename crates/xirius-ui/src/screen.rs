@@ -147,7 +147,7 @@ impl Screen {
     /// inserts ask their plug-ins too (MIX-045).
     fn queue_save_input(&mut self, input: PlatformInput) -> bool {
         self.pending_save_input
-            .queue(&self.studio.borrow(), Held::Event(input))
+            .queue(&self.studio.borrow(), Held::Event(input, None))
             .is_none()
     }
 

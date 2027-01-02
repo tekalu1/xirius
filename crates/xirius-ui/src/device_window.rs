@@ -1142,7 +1142,7 @@ impl DeviceWindow {
     fn queue_save_input(&mut self, event: gpui::PlatformInput, cx: &mut Context<Self>) -> bool {
         let queued = self
             .pending_save_input
-            .queue(&self.studio.borrow(), Held::Event(event))
+            .queue(&self.studio.borrow(), Held::Event(event, None))
             .is_none();
         if queued {
             cx.notify();

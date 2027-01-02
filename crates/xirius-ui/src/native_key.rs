@@ -132,12 +132,30 @@ mod windows {
 }
 
 #[cfg(windows)]
-pub use windows::{install, take};
+pub use windows::install;
+#[cfg(windows)]
+use windows::take as take_live;
 #[cfg(not(windows))]
 pub fn install() {}
 #[cfg(not(windows))]
-pub fn take() -> Option<Native> {
+fn take_live() -> Option<Native> {
     None
+}
+
+// GPUI redispatches a held key synchronously, without the original Windows
+// message. Use its own physical key even if later presses have arrived.
+thread_local! {
+    static REPLAY: std::cell::Cell<Option<Option<Native>>> = const { std::cell::Cell::new(None) };
+}
+
+pub fn take() -> Option<Native> {
+    REPLAY.take().unwrap_or_else(take_live)
+}
+
+pub fn replay(key: Option<Native>, dispatch: impl FnOnce()) {
+    let previous = REPLAY.replace(Some(key));
+    dispatch();
+    REPLAY.set(previous);
 }
 
 pub fn scan_name(scan: u16) -> Option<&'static str> {
