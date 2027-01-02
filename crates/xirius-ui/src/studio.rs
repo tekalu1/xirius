@@ -1680,7 +1680,7 @@ impl Studio {
                     return Hit::FolderBus(f);
                 }
                 RowKind::Track(t)
-                    if row.h < 56.0
+                    if crate::tree::one_line_rows(row.h)
                         && self.project().tracks.get(&t).is_some_and(|track| {
                             compact_track_marks(row, g.column.w, track)
                                 .iter()

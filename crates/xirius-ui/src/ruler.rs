@@ -579,6 +579,7 @@ mod tests {
         assert_eq!(bar_every(30.0), 2);
         assert_eq!(bar_every(12.0), 4);
         assert_eq!(bar_every(5.0), 8);
-        assert_eq!(bar_every(1.0), 16);
+        assert_eq!(bar_every(1.0), 64);
+        assert_eq!(bar_every(0.5), 128);
     }
 }
