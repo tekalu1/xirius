@@ -7848,8 +7848,30 @@ area = "MCP"
 phase = "v1.1"
 source = "2026-11-24 の持ち主の依頼（プラグインの窓を開いている間、MCP の読み取りまで「操作中です」で断られる）"
 after = ["MCP-008", "UI-288"]
-done_when = "人の操作中（楽器窓・ドラッグ・鍵盤・入力欄・メニューなど）でも、曲も選択も表示も変えない Read の一覧（ai/mod.rs の LOOKS_ONLY、ops.list・ops.schema を含む）には答え、その間に人の操作を取り消さず、窓・メニュー・ロール・鍵盤・入力の状態を変えない。書くコマンドと、選択・表示・再生を変える Read は今までどおり「操作中です」で断る。一覧の名前が登録表にあり risk が Read であることと、楽器窓を開いた間の読みの成功・書きの拒否・状態の保持を試験で確かめる。理由をコードの注釈と docs/ui-io.md・docs/command-protocol.md に書く"
+done_when = "人の操作中（楽器窓・ドラッグ・鍵盤・入力欄・メニューなど）でも、曲も選択も表示も変えない Read の一覧（ai/mod.rs の LOOKS_ONLY、ops.list・ops.schema を含む）には答え、その間に人の操作を取り消さず、窓・メニュー・ロール・鍵盤・入力の状態を変えない。書くコマンドと選択・表示・再生を変える Read は MCP-010 の順で実行する。一覧の名前が登録表にあり risk が Read であることと、楽器窓を開いた間の読み書きの成功・状態の保持を試験で確かめる。理由をコードの注釈と docs/ui-io.md・docs/command-protocol.md に書く"
 status = "done"
+
+[[item]]
+id = "MCP-010"
+title = "窓を開いたまま AI で編集でき、操作中の編集は順に待ち、完了した受領証は古い順に手放す"
+area = "MCP"
+phase = "v1.1"
+source = "2027-01-02 の持ち主の依頼"
+after = ["MCP-009"]
+done_when = "窓・入力欄と選択を保って編集し、対象が消えたら閉じる。新しい曲の下書きも窓を開いたまま作る。ドラッグ・押下・変換・ホイール中は見るだけの読みを通し、編集を受け付け順に待たせ、曲の交替・終了で打ち切る。保存・復元の問い、読込中・保存中・遠隔操作中の制限を保つ。件数・指紋の合計の上限では未完了を残し、完了した古い受領証から除く。待機中に除かれても安全に返す。"
+status = "done"
+tests = [
+    "xirius-ui device_window::tests::mcp_duplicates_a_track_beside_the_same_drum_kit_window",
+    "xirius-ui device_window::tests::a_detached_knob_pressed_during_a_slow_ai_edit_keeps_its_drag_and_undo_step",
+    "xirius-ui review_io_tests::edits_resume_in_order_after_composition_and_only_deleted_targets_close",
+    "xirius-ui review_io_tests::pending_receipts_finish_in_screen_delivery_order_without_retries",
+    "xirius-ui review_io_tests::questions_and_real_saves_still_refuse_edits",
+    "xirius-ui review_io_tests::queued_edits_end_when_the_song_or_window_goes",
+    "xirius-ui keep::tests::a_new_song_gets_its_first_draft_with_a_channel_window_open",
+    "xirius-mcp::it receipts::oldest_completed_receipts_make_room_in_acceptance_order",
+    "xirius-mcp::it receipts::fingerprint_budget_can_retire_several_completed_operations",
+    "xirius-mcp receipts::tests::completion_cannot_be_evicted_under_either_waiter",
+]
 
 [[item]]
 id = "CLI-001"

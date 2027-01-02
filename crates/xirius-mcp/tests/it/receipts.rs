@@ -123,3 +123,48 @@ fn field_order_does_not_change_the_idempotency_key() {
             .1
     );
 }
+
+#[test]
+fn oldest_completed_receipts_make_room_in_acceptance_order() {
+    let r = Receipts::default();
+    for id in ["waiting", "asking", "running", "z", "a"] {
+        r.accept(id, "edit", "x".into()).unwrap();
+    }
+    r.update(
+        "asking",
+        ReceiptState::Accepted,
+        Some(json!({"confirmation_required":true})),
+    );
+    r.update("running", ReceiptState::Running, Some(json!({"job":"job"})));
+    for id in ["a", "z"] {
+        r.update(id, ReceiptState::Completed, Some(json!({"ok":true})));
+    }
+    for i in 0..4092 {
+        r.accept(&i.to_string(), "edit", "x".into()).unwrap();
+    }
+    assert_eq!(
+        r.get("z").unwrap_err().code,
+        xirius_core::ErrorCode::NotFound
+    );
+    assert!(r.get("a").is_ok());
+    assert!(r.accept("z", "another", "new".into()).unwrap());
+    assert!(r.get("a").is_err());
+    for id in ["waiting", "asking", "running"] {
+        assert!(r.get(id).is_ok());
+    }
+}
+
+#[test]
+fn fingerprint_budget_can_retire_several_completed_operations() {
+    let r = Receipts::default();
+    for id in ["z", "a", "b"] {
+        r.accept(id, "edit", "x".repeat(1024)).unwrap();
+        r.update(id, ReceiptState::Completed, Some(json!({"ok":true})));
+    }
+    r.accept("large", "edit", "x".repeat(64 * 1024 * 1024 - 1024))
+        .unwrap();
+    assert!(r.get("z").is_err() && r.get("a").is_err());
+    assert!(r.get("b").is_ok());
+    assert!(r.accept("too-big", "edit", "x".repeat(1025)).is_err());
+    assert!(r.get("large").is_ok() && r.get("b").is_ok());
+}

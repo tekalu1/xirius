@@ -820,6 +820,7 @@ struct DeviceWindow {
     macros: bool,
     /// Files from another app are over this window (their light is cleaned on exit).
     files_dragged: bool,
+    pending_pointer: Vec<gpui::PlatformInput>,
     _activation: gpui::Subscription,
     _bounds: gpui::Subscription,
 }
@@ -1101,10 +1102,29 @@ impl DeviceWindow {
             preset_save: false,
             macros: false,
             files_dragged: false,
+            pending_pointer: Vec::new(),
             _activation: activation,
             _bounds: bounds,
         }
     }
+    // Detached windows do not pass through Screen's input queue. A press,
+    // motion and release must all reach the live session, never its preview.
+    fn hold_pointer(&mut self, event: gpui::PlatformInput, cx: &mut Context<Self>) -> bool {
+        if self
+            .studio
+            .borrow()
+            .saving
+            .as_ref()
+            .is_some_and(|s| s.borrows_session())
+            || !self.pending_pointer.is_empty()
+        {
+            self.pending_pointer.push(event);
+            cx.notify();
+            return true;
+        }
+        false
+    }
+
     /// Input and painting share the very same Win. Only the coordinate system and
     /// popup belong to this surface; no song or audio instance is copied.
     fn with<R>(&mut self, window: &Window, f: impl FnOnce(&mut Studio, &Geometry) -> R) -> R {
@@ -1231,6 +1251,24 @@ impl Render for DeviceWindow {
         };
         if !live {
             window.defer(cx, |window, _| window.remove_window());
+        } else if !self.pending_pointer.is_empty() {
+            if self.studio.borrow().input_blocked() {
+                window.request_animation_frame();
+            } else {
+                let events = std::mem::take(&mut self.pending_pointer);
+                window.defer(cx, move |window, cx| {
+                    for event in events {
+                        window.dispatch_event(event, cx);
+                    }
+                });
+            }
+        }
+        if self
+            .popup
+            .as_ref()
+            .is_some_and(|p| self.studio.borrow().popup_target_gone(p.kind))
+        {
+            self.popup = None;
         }
         if self.macros {
             // The window is exactly its panel: whatever size the system gave it, the surface
@@ -1396,6 +1434,9 @@ impl Render for DeviceWindow {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, e: &gpui::MouseDownEvent, window, cx| {
+                    if this.hold_pointer(gpui::PlatformInput::MouseDown(e.clone()), cx) {
+                        return;
+                    }
                     let (x, y) = (f32::from(e.position.x), f32::from(e.position.y));
                     let drag = this.with(window, |s, g| {
                         // Another PC operates the song, or a card of remote control covers
@@ -1485,6 +1526,9 @@ impl Render for DeviceWindow {
                 }),
             )
             .on_mouse_move(cx.listener(|this, e: &gpui::MouseMoveEvent, window, cx| {
+                if this.hold_pointer(gpui::PlatformInput::MouseMove(e.clone()), cx) {
+                    return;
+                }
                 this.with(window, |s, g| {
                     if s.remote_holds_windows() {
                         return;
@@ -1524,7 +1568,10 @@ impl Render for DeviceWindow {
             }))
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|this, _: &gpui::MouseUpEvent, window, cx| {
+                cx.listener(|this, e: &gpui::MouseUpEvent, window, cx| {
+                    if this.hold_pointer(gpui::PlatformInput::MouseUp(e.clone()), cx) {
+                        return;
+                    }
                     this.with(window, |s, g| {
                         if s.instruments.detached_macros {
                             if !s.level_up() {
@@ -1543,7 +1590,10 @@ impl Render for DeviceWindow {
             )
             .on_mouse_up_out(
                 MouseButton::Left,
-                cx.listener(|this, _: &gpui::MouseUpEvent, window, cx| {
+                cx.listener(|this, e: &gpui::MouseUpEvent, window, cx| {
+                    if this.hold_pointer(gpui::PlatformInput::MouseUp(e.clone()), cx) {
+                        return;
+                    }
                     this.with(window, |s, g| {
                         if s.instruments.detached_macros {
                             if !s.level_up() {

@@ -326,9 +326,13 @@ impl Studio {
         }
     }
 
-    /// The one policy for MCP handoffs, first drafts and automatic external reloads.
-    /// Persistent selection/focus on a track is not an unfinished interaction.
+    /// A whole-song reload resets the windows, selection and fields in
+    /// song_replaced_with. Keep that wider guard even for idle windows.
     pub(crate) fn human_interaction_active(&self) -> bool {
+        self.gesture_active() || self.has_open_surface()
+    }
+
+    fn has_open_surface(&self) -> bool {
         // The start screen's search waits for keys from the start; only what is typed in it
         // is someone's unfinished work (UI-350). Any other field the IME writes in is.
         let idle_search = self.ime_target() == Some(ImeTarget::Pick) && self.home_typing_idle();
@@ -349,6 +353,51 @@ impl Studio {
             || self.channel.is_some()
             || !self.mixer.editors.is_empty()
             || self.mixer.preset_panel.is_some()
+            || self.macro_pad.is_some()
+    }
+
+    /// Work that ends on release or composition commit. A field may stay
+    /// focused indefinitely after the composition has ended.
+    pub(crate) fn gesture_active(&self) -> bool {
+        self.ime_field().is_some_and(|f| !f.marked.is_empty())
+            || self
+                .inspector
+                .field
+                .as_ref()
+                .is_some_and(|f| !f.marked.is_empty())
+            || self.context_open()
+                && self
+                    .ctx
+                    .as_ref()
+                    .and_then(|c| c.field.as_ref())
+                    .is_some_and(|f| !f.marked.is_empty())
+            || self
+                .instruments
+                .entry
+                .as_ref()
+                .is_some_and(|e| !e.field.marked.is_empty())
+            || self
+                .mixer
+                .value_entry
+                .as_ref()
+                .is_some_and(|e| !e.field.marked.is_empty())
+            || self
+                .head_fader
+                .entry
+                .as_ref()
+                .is_some_and(|e| !e.field.marked.is_empty())
+            || self.instruments.grab.is_some()
+            || self.instruments.keyboard_drag.is_some()
+            || self.instruments.note.is_some()
+            || self.channel.as_ref().is_some_and(|c| {
+                c.grab.is_some()
+                    || c.keyboard_drag.is_some()
+                    || c.key_down
+                    || c.mouse_note.is_some()
+            })
+            || self.macro_pad.as_ref().is_some_and(|m| m.grab.is_some())
+            || self.mixer.level_drag.is_some()
+            || self.mixer.key_drag.is_some()
             || self.pointer_held
             || self.drop_over
             || self.arrange.drag.is_some()

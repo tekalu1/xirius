@@ -358,6 +358,7 @@ impl Studio {
             Ahead::Clear
         };
         let looks = matches!(ahead, Ahead::Looking(_));
+        self.song.cancel_waiting_ai();
         self.open_generation += 1;
         let id = OpenId {
             job: self.open_generation,

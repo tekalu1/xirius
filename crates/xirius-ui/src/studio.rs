@@ -3089,6 +3089,7 @@ impl Studio {
         closing: Result<Option<xirius_session::cleanup::Closed>, String>,
         deferred: bool,
     ) {
+        self.song.cancel_waiting_ai();
         // The song that was left had nothing in it: its draft is not kept.
         self.drop_abandoned_draft();
         // A song is open: the start screen is done (UI-350).

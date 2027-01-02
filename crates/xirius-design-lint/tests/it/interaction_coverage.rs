@@ -196,8 +196,6 @@ fn a_new_text_owner_requires_an_interaction_review() {
         ("popup.rs:Popup.ctx_field", "self.popup.is_some()"),
         ("popup.rs:Popup.naming", "self.popup.is_some()"),
         ("popup.rs:Popup.pick", "self.popup.is_some()"),
-        // This is a selection snapshot, not text; the drag still owns it.
-        ("roll/mod.rs:Drag.marked", "self.roll.drag.is_some()"),
         (
             "screen.rs:EntityInputHandler",
             "self.ime_target().is_some()",
@@ -224,7 +222,14 @@ fn a_new_text_owner_requires_an_interaction_review() {
         ("studio.rs:Studio.palette", "self.palette.is_some()"),
         ("track_name.rs:Name.field", "self.input_map.name.is_some()"),
     ];
-    let reviewed = guards.iter().map(|(owner, _)| owner.to_string()).collect();
+    // New owners must be assigned to a surface or a gesture. A selection
+    // snapshot is owned by the drag, not an idle text field.
+    let gestures = [("roll/mod.rs:Drag.marked", "self.roll.drag.is_some()")];
+    let reviewed = guards
+        .iter()
+        .chain(&gestures)
+        .map(|(owner, _)| owner.to_string())
+        .collect();
     assert_eq!(
         found, reviewed,
         "Register the field's active owner in interaction.rs and add its MCP preservation test before updating this inventory"
@@ -232,22 +237,35 @@ fn a_new_text_owner_requires_an_interaction_review() {
     let policy = std::fs::read_to_string(root.join("interaction.rs")).unwrap();
     let file = syn::parse_file(&policy).unwrap();
     let mut policy = String::new();
+    let mut active = String::new();
     for item in file.items {
         if let syn::Item::Impl(item) = item {
             for member in item.items {
                 if let syn::ImplItem::Fn(f) = member
                     && matches!(
                         f.sig.ident.to_string().as_str(),
-                        "human_interaction_active" | "ime_target"
+                        "has_open_surface" | "ime_target" | "gesture_active"
                     )
                 {
                     let body = f.block;
-                    policy.push_str(&quote::quote!(#body).to_string());
+                    let target = if f.sig.ident == "gesture_active" {
+                        &mut active
+                    } else {
+                        &mut policy
+                    };
+                    target.push_str(&quote::quote!(#body).to_string());
                 }
             }
         }
     }
     let policy: String = policy.chars().filter(|c| !c.is_whitespace()).collect();
+    let active: String = active.chars().filter(|c| !c.is_whitespace()).collect();
+    for (owner, guard) in gestures {
+        assert!(
+            active.contains(guard),
+            "{owner} lost its gesture guard: {guard}"
+        );
+    }
     for (owner, guard) in guards {
         assert!(
             policy.contains(guard),

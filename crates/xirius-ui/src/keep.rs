@@ -551,7 +551,7 @@ impl Studio {
             && self.song.record_dir().is_none()
             && self.song.steps() > 0
             // Operated from another PC, a window or a menu left open here is nobody's work.
-            && (self.remote.operated() || !self.human_interaction_active())
+            && (self.remote.operated() || !self.gesture_active() && self.recovery.is_none())
             && let Some(dir) = self.keep.new_draft_dir(now)
         {
             self.start_draft_record(dir);
@@ -1530,6 +1530,23 @@ mod tests {
     fn a_song_with_nothing_done_has_nothing_to_lose() {
         let (_tmp, s, _) = kept("nothing");
         assert_eq!(s.keep.mark(&s.song, 1000), SaveMark::Hidden);
+    }
+
+    #[test]
+    fn a_new_song_gets_its_first_draft_with_a_channel_window_open() {
+        let (_tmp, mut s, _) = kept("draft-window");
+        s.song
+            .run("track.add.audio", json!({"name":"Draft"}))
+            .unwrap();
+        let track = *s.project().tracks.keys().next().unwrap();
+        s.open_channel(track);
+        s.transport.bind_window();
+        s.keep_edit(1000);
+        s.keep_beat(1000);
+        assert!(s.saving.is_some());
+        s.wait_for_save();
+        assert!(s.song.is_draft() && s.song.record_dir().is_some());
+        assert_eq!(s.channel.unwrap().track, track);
     }
 
     #[test]

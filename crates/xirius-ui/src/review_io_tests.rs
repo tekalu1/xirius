@@ -59,7 +59,7 @@ fn a_closed_menu_snapshot_does_not_keep_external_reads_busy() {
 }
 
 #[test]
-fn external_writes_wait_for_each_text_surface_and_pointer_owner_while_looks_answer() {
+fn idle_surfaces_allow_edits_and_held_pointers_wait_while_looks_answer() {
     type Case = (&'static str, fn(&mut Studio));
     let cases: &[Case] = &[
         ("browser search", |s| s.browser.typing = true),
@@ -134,6 +134,16 @@ fn external_writes_wait_for_each_text_surface_and_pointer_owner_while_looks_answ
         s.bind_window_io();
         assert!(s.human_interaction_active(), "{name}");
         assert!(s.other_busy(), "{name}");
+        let active = matches!(
+            *name,
+            "pointer"
+                | "external drag"
+                | "mixer scroll"
+                | "pan origin"
+                | "wheel callback"
+                | "browser file"
+        );
+        assert_eq!(s.gesture_active(), active, "{name}");
         held(&mut s);
         assert!(s.human_interaction_active(), "preserved: {name}");
     }
@@ -237,12 +247,14 @@ fn a_detached_channel_keeps_its_view_until_the_person_closes_it() {
 }
 
 #[test]
-fn an_open_plugin_window_answers_looks_and_refuses_writes() {
+fn an_open_plugin_window_answers_looks_and_accepts_edits() {
     for windowed in [true, false] {
         let (_root, mut s) = setup();
-        assert!(s.run_command("track.add.audio", json!({})));
-        finish(&mut s);
-        let t = *s.project().tracks.keys().next().unwrap();
+        let t: xirius_core::id::TrackId = s.song.run("track.add.audio", json!({})).unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .parse()
+            .unwrap();
         assert!(s.run_command(
             "plugin.add",
             json!({ "track": t.to_string(), "name": "Delay" }),
@@ -260,15 +272,29 @@ fn an_open_plugin_window_answers_looks_and_refuses_writes() {
             look_beside(&mut s, name);
             assert_eq!(s.instruments.open, open, "{name}");
         }
-        for name in ["track.add.audio", "select.all", "transport.play"] {
-            let call = request(&mut s, name, json!({}), RunOptions::human());
-            let refused = call.join().unwrap().unwrap_err();
-            assert_eq!(refused.code, xirius_core::ErrorCode::Conflict, "{name}");
-            assert!(s.saving.is_none(), "{name}");
-        }
-        assert_eq!(s.project().tracks.len(), tracks);
-        assert_eq!(s.instruments.open, open);
         assert!(s.ai.last.is_none(), "a look beside the person is not told");
+        if !windowed {
+            s.bind_window_io();
+        }
+        let call = request(
+            &mut s,
+            "track.duplicate",
+            json!({"ids":[t]}),
+            RunOptions::human(),
+        );
+        finish(&mut s);
+        call.join().unwrap().unwrap();
+        assert_eq!(s.project().tracks.len(), tracks + 1);
+        assert_eq!(s.instruments.open, open);
+        let call = request(
+            &mut s,
+            "track.delete",
+            json!({"ids":[t]}),
+            RunOptions::human(),
+        );
+        finish(&mut s);
+        call.join().unwrap().unwrap();
+        assert!(s.instruments.open.is_empty());
     }
 }
 
@@ -395,37 +421,22 @@ fn external_reads_preserve_note_move_and_resize_until_mouse_up_and_undo() {
         s.apply_roll(&g, out);
         assert!(s.roll.drag.is_some());
         let preview = s.roll.preview.changed[&original.0];
-        for name in [
-            "track.add.audio",
-            "project.save",
-            "project.new",
-            "track.list",
-        ] {
-            if name == "track.list" {
-                // A look is answered in the middle of the drag and leaves it as it was
-                // (MCP-009), on a machine however slow.
-                s.save_test_delay = crate::wait::OVERLAY_AFTER + Duration::from_millis(50);
-                look_beside(&mut s, name);
-                s.save_test_delay = Duration::ZERO;
-                assert!(s.roll.drag.is_some());
-                let current = s.roll.preview.changed[&original.0];
-                assert_eq!(
-                    (current.start, current.length, current.pitch),
-                    (preview.start, preview.length, preview.pitch)
-                );
-                continue;
-            }
-            // Even when the platform flag has not been updated, the actual drag protects it.
-            let call = request(&mut s, name, json!({}), RunOptions::human());
-            assert!(call.join().unwrap().is_err());
-            assert!(s.saving.is_none());
-            assert!(s.roll.drag.is_some());
-            let current = s.roll.preview.changed[&original.0];
-            assert_eq!(
-                (current.start, current.length, current.pitch),
-                (preview.start, preview.length, preview.pitch)
-            );
-        }
+        let queued = request(&mut s, "track.add.audio", json!({}), RunOptions::human());
+        assert!(!queued.is_finished());
+        assert!(s.saving.is_none());
+        s.browser.track_library = None;
+        s.save_test_delay = crate::wait::OVERLAY_AFTER + Duration::from_millis(50);
+        let look = request(&mut s, "track.list", json!({}), RunOptions::human());
+        finish(&mut s);
+        look.join().unwrap().unwrap();
+        assert!(s.browser.track_library.is_none());
+        assert!(s.roll.drag.is_some());
+        let current = s.roll.preview.changed[&original.0];
+        assert_eq!(
+            (current.start, current.length, current.pitch),
+            (preview.start, preview.length, preview.pitch)
+        );
+        s.save_test_delay = Duration::ZERO;
         let ctx = s.roll_ctx(&g).unwrap();
         let out = s.roll.up(&ctx, to.0, to.1, Mods::NONE);
         s.apply_roll(&g, out);
@@ -436,6 +447,21 @@ fn external_reads_preserve_note_move_and_resize_until_mouse_up_and_undo() {
             (preview.start, preview.length, preview.pitch)
         );
         assert_ne!((edited.start, edited.length), (original.1, original.2));
+        s.idle();
+        finish(&mut s);
+        queued.join().unwrap().unwrap();
+        // The queued edit and the person's drag are separate steps.
+        s.run_command("history.undo", json!({}));
+        finish(&mut s);
+        assert!(
+            s.roll_ctx(&g)
+                .unwrap()
+                .notes()
+                .iter()
+                .any(|n| n.id == original.0
+                    && n.start == preview.start
+                    && n.length == preview.length)
+        );
         s.run_command("history.undo", json!({}));
         finish(&mut s);
         let ctx = s.roll_ctx(&g).unwrap();
@@ -790,21 +816,30 @@ fn callbacks(s: &mut Studio) {
     }
 }
 
-/// While the person works, a write from outside is refused and starts nothing, and a look is
-/// answered (MCP-009).
+/// A passive surface accepts edits. A held gesture keeps the job pending
+/// while a look passes it. A remote copy still refuses the edit.
 pub(crate) fn held(s: &mut Studio) {
     let call = request(s, "track.add.audio", json!({}), RunOptions::human());
-    let refused = call.join().unwrap().unwrap_err();
-    assert_eq!(refused.code, xirius_core::ErrorCode::Conflict);
-    assert!(s.saving.is_none());
+    if s.song.shadow().is_some() {
+        assert_eq!(
+            call.join().unwrap().unwrap_err().message,
+            crate::ai::FAR_EDIT
+        );
+    } else if s.gesture_active() {
+        assert!(!call.is_finished());
+        assert_eq!(s.song.waiting_ai.len(), 1);
+        look_beside(s, "track.list");
+        assert!(!call.is_finished());
+        s.song.cancel_waiting_ai();
+        assert!(call.join().unwrap().is_err());
+        return;
+    } else {
+        finish(s);
+        call.join().unwrap().unwrap();
+    }
     look_beside(s, "track.list");
 }
 
-/// A look from outside while the person works (MCP-009): it is answered, and the screen's
-/// state is left as it was. The clock is stopped, so the look is under the veil as a short one
-/// is on a real machine: one that outlasts it lets the keys and the roll go, as the screen's
-/// rescan does. So does what the window reads by itself right after it (the browser's track
-/// library), which the same stop covers.
 fn look_beside(s: &mut Studio, name: &str) -> RunResult {
     assert!(
         s.human_interaction_active(),
@@ -1184,4 +1219,214 @@ fn inline_helpers_and_session_dry_runs_cannot_reintroduce_file_io() {
     }
     assert!(s.song.check("location.list", json!({})).unwrap());
     assert!(s.song.check("file.list", json!({})).unwrap());
+}
+
+#[test]
+fn edits_resume_in_order_after_composition_and_only_deleted_targets_close() {
+    let (_root, mut s) = setup();
+    let track = s
+        .song
+        .run("track.add.audio", json!({"name":"Original"}))
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    s.bind_window_io();
+    s.input_map.name = Some(crate::track_name::Name {
+        track,
+        field: crate::settings::Field::new(crate::settings::FieldId::Search, "unfinished".into()),
+    });
+    s.ime_replace(None, "未確定", true);
+    let add = |s: &mut Studio, name: &str| {
+        request(
+            s,
+            "track.add.audio",
+            json!({"name":name}),
+            RunOptions::human(),
+        )
+    };
+    let first = add(&mut s, "First");
+    look_beside(&mut s, "track.list");
+    assert!(!first.is_finished());
+    s.ime_unmark();
+    let before = s.ime_field().unwrap().clone();
+    let second = add(&mut s, "Second");
+    assert_eq!(s.song.waiting_ai.len(), 2);
+    s.idle();
+    let third = add(&mut s, "Third");
+    drain(&mut s);
+    for call in [first, second, third] {
+        call.join().unwrap().unwrap();
+    }
+    let p = s.project();
+    let names: Vec<_> = p
+        .tracks
+        .values()
+        .filter(|t| matches!(t.name.as_str(), "First" | "Second" | "Third"))
+        .map(|t| t.name.as_str())
+        .collect();
+    assert_eq!(names, ["First", "Second", "Third"]);
+    assert_eq!(s.ime_field().unwrap(), &before);
+    s.open_channel(track);
+    s.open_popup(crate::popup::PopupKind::Color(track), Rect::default());
+    let delete = request(
+        &mut s,
+        "track.delete",
+        json!({"ids":[track]}),
+        RunOptions::human(),
+    );
+    finish(&mut s);
+    delete.join().unwrap().unwrap();
+    assert!(s.channel.is_none() && s.input_map.name.is_none() && s.popup.is_none());
+}
+
+fn drain(s: &mut Studio) {
+    let end = Instant::now() + Duration::from_secs(15);
+    while !s.song.waiting_ai.is_empty() || s.saving.is_some() {
+        s.idle();
+        assert!(Instant::now() < end);
+    }
+}
+
+#[test]
+fn queued_edits_end_when_the_song_or_window_goes() {
+    for close in [true, false] {
+        let (_root, mut s) = setup();
+        s.pointer_held = true;
+        let edit = request(&mut s, "track.add.audio", json!({}), RunOptions::human());
+        assert_eq!(s.song.waiting_ai.len(), 1);
+        if close {
+            s.request_close();
+        } else {
+            s.song = Song::empty();
+        }
+        assert!(edit.join().unwrap().is_err());
+        s.pointer_held = false;
+        drain(&mut s);
+        assert_eq!(s.project().tracks.len(), 1);
+    }
+}
+
+#[test]
+fn questions_and_real_saves_still_refuse_edits() {
+    for state in 0..3 {
+        let (_root, mut s) = setup();
+        s.bind_window_io();
+        let mut save = None;
+        match state {
+            0 => s.ask_save(crate::unsaved::After::Close, false, Default::default()),
+            1 => {
+                s.recovery = Some(crate::recovery_card::Card {
+                    steps: 3,
+                    last: None,
+                    at_ms: 0,
+                    draft: false,
+                    hover: None,
+                })
+            }
+            _ => {
+                save = Some(request(
+                    &mut s,
+                    "project.save",
+                    json!({}),
+                    RunOptions::human(),
+                ));
+                assert!(s.saving.is_some());
+            }
+        }
+        let edit = request(&mut s, "track.add.audio", json!({}), RunOptions::human());
+        assert!(s.song.waiting_ai.is_empty());
+        finish(&mut s);
+        assert!(edit.join().unwrap().is_err());
+        if let Some(save) = save {
+            save.join().unwrap().unwrap();
+        }
+        assert_eq!(s.project().tracks.len(), 1);
+    }
+}
+
+#[test]
+fn pending_receipts_finish_in_screen_delivery_order_without_retries() {
+    let (_root, mut s) = setup();
+    s.bind_window_io();
+    s.pointer_held = true;
+    let (bridge, mut jobs) = xirius_mcp::bridge(xirius_session::commands::shared_registry());
+    let gateway =
+        xirius_mcp::Gateway::hosted(bridge, "test", xirius_mcp::Scope::Edit).with_save(false);
+    for name in ["z", "a", "z"] {
+        let args = json!({"name":name,"request_key":name,"wait_ms":1});
+        let (value, error) = gateway
+            .call("track_add_audio", args.as_object().unwrap())
+            .unwrap();
+        assert!(!error);
+        assert_eq!(value["pending"], true);
+        assert_eq!(value["receipt"]["state"], "accepted");
+    }
+    while let Ok(job) = jobs.try_recv() {
+        s.ai_job(job);
+    }
+    assert_eq!(s.song.waiting_ai.len(), 2);
+    look_beside(&mut s, "track.list");
+    s.pointer_held = false;
+    drain(&mut s);
+    let end = Instant::now() + Duration::from_secs(10);
+    for id in ["z", "a"] {
+        while gateway.receipt(id).unwrap()["receipt"]["state"] != "completed" {
+            assert!(Instant::now() < end);
+            std::thread::yield_now();
+        }
+    }
+    let p = s.project();
+    let names: Vec<_> = p
+        .tracks
+        .values()
+        .filter(|t| matches!(t.name.as_str(), "a" | "z"))
+        .map(|t| t.name.as_str())
+        .collect();
+    assert_eq!(names, ["z", "a"]);
+}
+
+#[test]
+fn a_clip_menu_stays_until_the_clip_is_deleted() {
+    let mut s = Studio::sample();
+    let g = s.geometry(1440., 880.);
+    let (track, clip) = s.selected_clip.unwrap();
+    assert!(s.clip_context(&g, track, clip, 350., 230.));
+    s.bind_window_io();
+    let add = request(&mut s, "track.add.audio", json!({}), RunOptions::human());
+    finish(&mut s);
+    add.join().unwrap().unwrap();
+    assert!(s.context_open());
+    assert_eq!(s.selected_clip, Some((track, clip)));
+    let delete = request(
+        &mut s,
+        "clip.delete",
+        json!({"ids":[clip]}),
+        RunOptions::human(),
+    );
+    finish(&mut s);
+    delete.join().unwrap().unwrap();
+    assert!(!s.context_open());
+    assert!(s.selected_clip.is_none() && !s.arrange.clips.contains(&(track, clip)));
+}
+
+#[test]
+fn reads_that_change_selection_or_playback_wait_for_release() {
+    for name in ["select.all", "transport.play"] {
+        let mut s = Studio::sample();
+        s.bind_window_io();
+        s.pointer_held = true;
+        let call = request(&mut s, name, json!({}), RunOptions::human());
+        assert_eq!(s.song.waiting_ai.len(), 1);
+        s.pointer_held = false;
+        drain(&mut s);
+        let result = call.join().unwrap();
+        if name == "transport.play" {
+            // The test has no audio output. Only the player can return this error.
+            assert!(result.unwrap_err().message.contains("オーディオ出力"));
+        } else {
+            result.unwrap();
+        }
+    }
 }

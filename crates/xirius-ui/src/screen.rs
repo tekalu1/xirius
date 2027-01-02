@@ -201,6 +201,17 @@ impl Screen {
         }
     }
     fn moved(&mut self, ev: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if ev.pressed_button.is_some()
+            && self
+                .studio
+                .borrow()
+                .saving
+                .as_ref()
+                .is_some_and(|s| s.borrows_session())
+            && self.queue_save_input(PlatformInput::MouseMove(ev.clone()))
+        {
+            return;
+        }
         if ev.pressed_button.is_none() {
             let _ = self.context_touch.release();
         }

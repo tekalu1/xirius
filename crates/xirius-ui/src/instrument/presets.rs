@@ -256,6 +256,7 @@ impl Studio {
         if ((self.browser.open && self.browser.is_track_browser())
             || !self.instruments.open.is_empty()
             || !self.mixer.editors.is_empty())
+            && !self.gesture_active()
             && self.browser.track_library.is_none()
             && !self.browser.far
         {
