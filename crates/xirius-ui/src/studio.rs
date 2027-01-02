@@ -2076,7 +2076,7 @@ impl Studio {
             .and_then(|id| project.clip(id).ok().map(|(_, clip)| clip))
         {
             self.roll
-                .follow_clip_start(Tick::from(project.ppq), clip.start);
+                .follow_clip_start(Tick::from(project.ppq), clip.start, clip.length);
         }
         self.transport.sync(&project, self.song.dir());
         self.mixer_follow();

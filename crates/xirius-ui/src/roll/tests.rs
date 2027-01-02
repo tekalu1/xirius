@@ -95,6 +95,22 @@ fn a_clip_head_extended_left_keeps_the_same_song_position_on_screen() {
 }
 
 #[test]
+fn a_clip_moved_without_changing_length_does_not_scroll_the_roll() {
+    let (mut s, g) = setup();
+    let c = context(&s, &g);
+    s.roll.sync(&c);
+    let scroll0 = s.roll.scroll.0;
+    let clip = c.clip.id.to_string();
+    let to = c.clip.start + 3840;
+    s.song
+        .run("clip.move", json!({"ids": [clip], "to": to}))
+        .unwrap();
+    s.after_edit();
+    assert_eq!(s.roll.scroll.0, scroll0);
+    assert_eq!(s.roll.clip_start, Some(to));
+}
+
+#[test]
 fn feel_01_number_keys_and_temporary_tools() {
     let (mut s, g) = setup();
     for t in Tool::ALL {
