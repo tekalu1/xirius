@@ -428,6 +428,9 @@ pub struct Roll {
     /// Distance scrolled right (from the clip's head) and down (from pitch 127).
     pub scroll: (f32, f32),
     pub clip: Option<ClipId>,
+    /// The head `scroll` was measured from, so a head moved by an edit can keep the same song
+    /// position at the same window x.
+    pub clip_start: Option<Tick>,
     /// The drum map the grid was last centered for, to center again when the view switches.
     pub drum_seen: Option<String>,
     /// The width of the column left of the grid: the piano keys, or the drum names.
@@ -496,6 +499,7 @@ impl Default for Roll {
             beat_px: ROLL_BEAT_W,
             scroll: (0.0, 0.0),
             clip: None,
+            clip_start: None,
             drum_seen: None,
             keys_w: xirius_design::Layout::PIANO_KEYS_W,
             selected: BTreeSet::new(),
@@ -554,6 +558,15 @@ pub fn length_text(length: Tick, ppq: Tick) -> String {
 impl Roll {
     pub fn new() -> Roll {
         Roll::default()
+    }
+
+    /// Keeps a song position at the same window x when the open clip's head moves.
+    pub fn follow_clip_start(&mut self, ppq: Tick, start: Tick) {
+        let was = self.clip_start.unwrap_or(start);
+        if was != start {
+            self.scroll.0 += (was - start) as f32 / ppq as f32 * self.beat_px;
+        }
+        self.clip_start = Some(start);
     }
 
     /// The lane the pointer last asked about, if the active index is valid.

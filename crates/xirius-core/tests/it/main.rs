@@ -66,6 +66,7 @@ mod rack_edit;
 mod rack_layers;
 mod range_edit;
 mod range_lane;
+mod record_into;
 mod recovery;
 mod reload;
 mod remote;

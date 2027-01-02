@@ -14,6 +14,7 @@ use gpui::{
 };
 use xirius_core::id::Node;
 use xirius_core::model::{ClipBody, Project, Track};
+use xirius_core::time::Tick;
 use xirius_design::{
     FontSize, Layout, LinePiece, LineState, MuteSwitch, Radius, Space, StructureLine, TrackColor,
     Weight,
@@ -1136,7 +1137,12 @@ fn paint_rows(pen: &mut Pen, studio: &Studio, g: &Geometry, grid: &Grid) {
                         _ => None,
                     };
                     let clip = stretched.as_ref().unwrap_or(clip);
-                    let cr = studio.clip_rect(g, row, clip);
+                    let mut cr = studio.clip_rect(g, row, clip);
+                    if let Some((start, end)) = studio.live_target_span(t, clip) {
+                        let x0 = studio.tick_x(g, start);
+                        let x1 = studio.tick_x(g, end);
+                        cr = Rect::new(x0, cr.y, (x1 - x0).max(1.0), cr.h.max(0.0));
+                    }
                     if cr.right() < g.lanes.x || cr.x > g.lanes.right() {
                         continue;
                     }
@@ -2012,6 +2018,18 @@ pub(crate) fn paint_clip(
         let pad = Space::X1.px();
         let name_h = 16.0;
         let mut name_x = r.x + pad;
+        if studio.live_target_span(track.id, clip).is_some() {
+            let dot = 6.0_f32.min(r.h.max(0.0));
+            if dot > 0.0 {
+                // design-lint: allow(exception-family) 録音中の印（状態）
+                pen.round(
+                    Rect::new(name_x, r.y + (name_h - dot).max(0.0) / 2.0 + 1.0, dot, dot),
+                    pen.c.alert,
+                    Radius::Pill,
+                );
+                name_x += dot + Space::X1.px();
+            }
+        }
         if let Some(badge) = clip_badge(studio, track.id) {
             let at = Rect::new(
                 name_x,
@@ -2069,7 +2087,7 @@ pub(crate) fn paint_clip(
         crate::arrange::clip_loop::paint_passes(pen, studio, clip, r, inner, |pen, r, inner| {
             match &clip.body {
                 ClipBody::Midi { notes, .. } => {
-                    paint_mini_notes(pen, studio, clip.start, notes, r, inner, color)
+                    paint_mini_notes_live(pen, studio, track, clip, notes, r, inner, color)
                 }
                 ClipBody::Audio { file, offset, .. }
                     if crate::wave::paint(
@@ -2158,6 +2176,100 @@ pub(crate) fn paint_clip_body(
     }
 }
 
+fn mini_scale(pitches: impl Iterator<Item = u8>, inner: Rect) -> Option<(u8, f32, f32)> {
+    let mut range: Option<(u8, u8)> = None;
+    for pitch in pitches {
+        range = Some(match range {
+            Some((lo, hi)) => (lo.min(pitch), hi.max(pitch)),
+            None => (pitch, pitch),
+        });
+    }
+    let (lo, hi) = range?;
+    if inner.h <= 0.0 {
+        return None;
+    }
+    let rows = f32::from(hi - lo) + 1.0;
+    let step = (inner.h / rows).min(6.0);
+    let used = step * rows;
+    Some((hi, step, inner.y + (inner.h - used) / 2.0))
+}
+
+fn paint_scaled_mini_notes(
+    pen: &mut Pen,
+    studio: &Studio,
+    notes: impl Iterator<Item = (Tick, Tick, u8)>,
+    clip: Rect,
+    color: Hsla,
+    (hi, step, top): (u8, f32, f32),
+) {
+    for (start, length, pitch) in notes {
+        let x = clip.x + studio.ticks_to_px(start);
+        let w = studio.ticks_to_px(length).max(2.0);
+        if x + w < clip.x || x > clip.right() {
+            continue;
+        }
+        let y = top + f32::from(hi - pitch) * step;
+        pen.round(Rect::new(x, y, w, step.max(2.0) - 1.0), color, Radius::Xs);
+    }
+}
+
+/// The clip's notes and, while it is the recording target, the notes being played into it
+/// (REC-027), in one pitch scale. `base` is the provisional clip head, so notes already in the
+/// clip keep their song positions when the head is extended backwards.
+#[allow(clippy::too_many_arguments)]
+fn paint_mini_notes_live(
+    pen: &mut Pen,
+    studio: &Studio,
+    track: &Track,
+    clip: &xirius_core::model::Clip,
+    notes: &[xirius_core::model::Note],
+    r: Rect,
+    inner: Rect,
+    color: Hsla,
+) {
+    let Some((base, _)) = studio.live_target_span(track.id, clip) else {
+        paint_mini_notes(pen, studio, clip.start, notes, r, inner, color);
+        return;
+    };
+    let width = studio.viewport_size.get().0.max(1.0);
+    let from = base + studio.px_to_ticks((0.0 - r.x).max(0.0)) - 2;
+    let to = base + studio.px_to_ticks((width - r.x).max(1.0)) + 2;
+    let transpose = clip.transpose();
+    let shift = clip.start - base;
+    let live: Vec<(Tick, Tick, u8)> = studio
+        .transport
+        .live_notes
+        .visible(from, to, studio.recording_port(track.id))
+        .into_iter()
+        .map(|n| {
+            (
+                n.start - base,
+                n.length,
+                (i32::from(n.pitch) - i32::from(transpose)).clamp(0, 127) as u8,
+            )
+        })
+        .collect();
+    let scale = mini_scale(
+        notes
+            .iter()
+            .map(|n| n.pitch)
+            .chain(live.iter().map(|n| n.2)),
+        inner,
+    );
+    let Some(scale) = scale else {
+        return;
+    };
+    paint_scaled_mini_notes(
+        pen,
+        studio,
+        notes.iter().map(|n| (shift + n.start, n.length, n.pitch)),
+        r,
+        color,
+        scale,
+    );
+    paint_scaled_mini_notes(pen, studio, live.into_iter(), r, color, scale);
+}
+
 fn paint_mini_notes(
     pen: &mut Pen,
     studio: &Studio,
@@ -2167,24 +2279,18 @@ fn paint_mini_notes(
     inner: Rect,
     color: Hsla,
 ) {
-    if notes.is_empty() || inner.h <= 0.0 {
+    if notes.is_empty() {
         return;
     }
-    let (lo, hi) = notes.iter().fold((127u8, 0u8), |(lo, hi), n| {
-        (lo.min(n.pitch), hi.max(n.pitch))
-    });
-    let rows = f32::from(hi - lo) + 1.0;
-    let step = (inner.h / rows).min(6.0);
-    let used = step * rows;
-    let top = inner.y + (inner.h - used) / 2.0;
-    for n in notes {
-        let x = clip.x + studio.ticks_to_px(n.start);
-        let w = studio.ticks_to_px(n.length).max(2.0);
-        if x + w < clip.x || x > clip.right() {
-            continue;
-        }
-        let y = top + f32::from(hi - n.pitch) * step;
-        pen.round(Rect::new(x, y, w, step.max(2.0) - 1.0), color, Radius::Xs);
+    if let Some(scale) = mini_scale(notes.iter().map(|n| n.pitch), inner) {
+        paint_scaled_mini_notes(
+            pen,
+            studio,
+            notes.iter().map(|n| (n.start, n.length, n.pitch)),
+            clip,
+            color,
+            scale,
+        );
     }
 }
 
@@ -2275,6 +2381,14 @@ fn paint_takes(pen: &mut Pen, studio: &Studio, g: &Geometry) {
             let Some(track) = project.tracks.get(t) else {
                 continue;
             };
+            if take.targets.get(t).is_some_and(|target| {
+                project
+                    .clip(target.clip)
+                    .ok()
+                    .is_some_and(|(_, clip)| studio.live_target_span(*t, clip).is_some())
+            }) {
+                continue;
+            }
             let inset = Space::X1.px();
             let x0 = studio.tick_x(g, take.from);
             let r = Rect::new(
@@ -2340,16 +2454,20 @@ fn paint_take(
             );
         } else {
             // The notes played so far, where the clip's notes will be.
+            let width = studio.viewport_size.get().0.max(1.0);
+            let visible_from = from + studio.px_to_ticks((0.0 - r.x).max(0.0)) - 2;
+            let visible_to = from + studio.px_to_ticks((width - r.x).max(1.0)) + 2;
             let notes: Vec<xirius_core::model::Note> = studio
                 .transport
                 .live_notes
-                .iter()
+                .visible(visible_from, visible_to, studio.recording_port(id))
+                .into_iter()
                 .map(|n| xirius_core::model::Note {
                     id: xirius_core::id::NoteId(0),
                     start: (n.start - from).max(0),
                     length: n.length,
                     pitch: n.pitch,
-                    velocity: 100,
+                    velocity: n.velocity,
                     muted: false,
                     ai: false,
                 })

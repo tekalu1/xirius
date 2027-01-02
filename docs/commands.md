@@ -6608,7 +6608,7 @@ Key
 
 テイクを配置
 
-録音したテイクをクリップとして配置します（1 回で取り消せます。既存のクリップは変更しません。同じトラックのテイクは最後のものだけが再生されます）
+録音したテイクをクリップに配置します（1 回で取り消せます。target のある MIDI テイクは、範囲の重なる既存のクリップにノートを足します。同じトラックのテイクは最後のものだけが再生されます）
 
 事前条件: AI の権限が編集以上（読み取りではプレビューのみ）。指定した ID が存在し、引数が次の型・範囲に一致すること。
 
@@ -6618,7 +6618,7 @@ Key
 |---|---|---|---|
 | `dry_run` | — | `{"type":"boolean"}` | 曲は変更せず、変更内容だけを返します |
 | `request_key` | — | `{"type":"string"}` | 再送時にも同じ操作キーを使います |
-| `takes` | 必須 | `{"items":{"type":"object"},"type":"array"}` | [{track, start, length, file?, offset?, notes?: [{start, length, pitch, velocity?}], name?, muted?}] の配列。start・length は tick、file は曲のフォルダーからの相対パス（オーディオトラック）、offset はファイルの中で使い始める位置（tick）、notes の start はクリップの先頭から（インストゥルメントトラック） |
+| `takes` | 必須 | `{"items":{"type":"object"},"type":"array"}` | [{track, start, length, file?, offset?, notes?: [{start, length, pitch, velocity?}], name?, muted?, target?, track_name?}] の配列。start・length は tick、file は曲のフォルダーからの相対パス（オーディオトラック）、offset はファイルの中で使い始める位置（tick）、notes の start はクリップの先頭から（インストゥルメントトラック）、target はノートを足す MIDI クリップ、track_name はトラックが録音中に消えたときの名前 |
 | `wait_ms` | — | `{"maximum":30000,"minimum":0,"type":"integer"}` | 結果を待つ時間。0 は受付後すぐに返します |
 
 ## `roll.drum.hide`

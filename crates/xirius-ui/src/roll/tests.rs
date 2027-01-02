@@ -73,6 +73,28 @@ fn drag(s: &mut Studio, g: &Geometry, p: (f32, f32), d: (f32, f32), m: Mods) {
 }
 
 #[test]
+fn a_clip_head_extended_left_keeps_the_same_song_position_on_screen() {
+    let (mut s, g) = setup();
+    let c = context(&s, &g);
+    s.roll.sync(&c);
+    let tick = c.clip.start + 1920;
+    let x0 = s.roll.ruler_scale(&c).x(tick);
+    let clip = c.clip.id.to_string();
+    s.song
+        .run("clip.trim", json!({"ids": [clip], "by": -960}))
+        .unwrap();
+    s.after_edit();
+    let c = context(&s, &g);
+    let x1 = s.roll.ruler_scale(&c).x(tick);
+    assert!((x1 - x0).abs() < 0.01, "{x0} -> {x1}");
+    assert!(s.song.undo());
+    s.after_edit();
+    let c = context(&s, &g);
+    let x2 = s.roll.ruler_scale(&c).x(tick);
+    assert!((x2 - x0).abs() < 0.01, "undo: {x0} -> {x2}");
+}
+
+#[test]
 fn feel_01_number_keys_and_temporary_tools() {
     let (mut s, g) = setup();
     for t in Tool::ALL {

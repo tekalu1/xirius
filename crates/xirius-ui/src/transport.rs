@@ -21,19 +21,19 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde_json::json;
-use xirius_core::id::{PluginId, TrackId};
-use xirius_core::model::Project;
+use xirius_core::id::{ClipId, PluginId, TrackId};
+use xirius_core::model::{Clip, Project};
 use xirius_core::time::Tick;
 use xirius_engine::click::Click;
 use xirius_engine::mixer::MeterReading;
-use xirius_engine::record::MAX_INPUT_CHANNELS;
+use xirius_engine::record::{MAX_INPUT_CHANNELS, note_of};
 use xirius_engine::{Command, NoteKind};
 use xirius_plugins::Catalog;
 use xirius_session::host::{HostConfig, SessionHost, Strip};
 use xirius_session::output::{
     Drivers, Output, OutputMode, input_unavailable, is_input_unavailable, unavailable,
 };
-use xirius_session::record::{Input, LiveNote, PreCount, RecordOptions};
+use xirius_session::record::{Input, LiveMidiBatch, LiveNote, PreCount, RecordOptions};
 use xirius_session::starting::{Progress, Starting};
 
 use crate::input;
@@ -95,6 +95,14 @@ pub struct Down {
     due: Instant,
 }
 
+/// The clip a MIDI recording goes into (REC-027), chosen when the recording begins.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TakeTarget {
+    pub clip: ClipId,
+    /// The track's name then, for putting the take back if the track is deleted meanwhile.
+    pub track_name: String,
+}
+
 /// The recording under way: the tracks it records into, as the session
 /// started it, and where it began.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -103,11 +111,208 @@ pub struct Take {
     pub audio: Vec<TrackId>,
     /// The instrument tracks, top to bottom.
     pub midi: Vec<TrackId>,
+    /// The MIDI port each instrument track records (`None`: every port).
+    pub midi_ports: BTreeMap<TrackId, Option<usize>>,
     /// Where the take begins to count: the start of the punch range, or the playhead the record
     /// button was pressed at (the song plays on from before it during a pre-roll).
     pub from: Tick,
     /// The stretch kept, from and to (`None`: until the stop).
     pub keep: Option<(Tick, Option<Tick>)>,
+    /// The selected MIDI clip of each instrument track, when there is one. Loop recording
+    /// keeps every lap as a take of its own and has none.
+    pub targets: BTreeMap<TrackId, TakeTarget>,
+}
+
+/// The clips a MIDI recording may go into, by track (REC-027).
+pub type TargetCandidates = BTreeMap<TrackId, Vec<ClipId>>;
+
+/// The notes of the recording under way, built only from the MIDI messages not seen before.
+/// Completed notes stay in close order (their end order); held notes (at most one per pitch and
+/// input port) are rebuilt per batch (REC-027).
+#[derive(Clone, Debug, Default)]
+pub struct LiveNotes {
+    completed: Vec<LiveNote>,
+    held: Vec<LiveNote>,
+    open: BTreeMap<(usize, u8), (Tick, u8)>,
+    min_start: BTreeMap<usize, Tick>,
+    seen: usize,
+    now: Tick,
+    from: Tick,
+    end: Option<Tick>,
+}
+
+impl LiveNotes {
+    pub fn clear(&mut self) {
+        *self = Self::default();
+    }
+
+    pub fn seen(&self) -> usize {
+        self.seen
+    }
+
+    pub fn len(&self) -> usize {
+        self.completed.len() + self.held.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    pub fn set_range(&mut self, from: Tick, end: Option<Tick>) {
+        self.from = from;
+        self.end = end;
+    }
+
+    fn keeps_start(&self, at: Tick) -> bool {
+        at >= self.from && self.end.is_none_or(|end| at < end)
+    }
+
+    fn shape(&self, start: Tick, length: Tick) -> Option<Tick> {
+        if !self.keeps_start(start) {
+            return None;
+        }
+        Some(match self.end {
+            Some(end) => length.min(end - start),
+            None => length,
+        })
+    }
+
+    pub fn ingest(&mut self, batch: LiveMidiBatch) {
+        self.seen = batch.next;
+        self.now = batch.now;
+        for event in batch.events {
+            let at = event.tick.clamp(0, batch.now);
+            match note_of(event.msg) {
+                Some(NoteKind::On { pitch, velocity }) => {
+                    let key = (event.port, pitch);
+                    if let Some(on) = self.open.remove(&key) {
+                        self.close(key, on, at);
+                    }
+                    let velocity = (velocity * 127.0).round().clamp(1.0, 127.0) as u8;
+                    if self.keeps_start(at) {
+                        self.min_start
+                            .entry(event.port)
+                            .and_modify(|m| *m = (*m).min(at))
+                            .or_insert(at);
+                        self.open.insert(key, (at, velocity));
+                    }
+                }
+                Some(NoteKind::Off { pitch }) => {
+                    let key = (event.port, pitch);
+                    if let Some(on) = self.open.remove(&key) {
+                        self.close(key, on, at);
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.held = self
+            .open
+            .iter()
+            .filter_map(|((port_of_key, pitch), (start, velocity))| {
+                let length = self.shape(*start, (self.now - *start).max(1))?;
+                Some(LiveNote {
+                    start: *start,
+                    length,
+                    pitch: *pitch,
+                    velocity: *velocity,
+                    port: *port_of_key,
+                })
+            })
+            .collect();
+    }
+
+    fn close(&mut self, (port, pitch): (usize, u8), (start, velocity): (Tick, u8), at: Tick) {
+        let raw = (at - start).max(1);
+        let Some(length) = self.shape(start, raw) else {
+            return;
+        };
+        self.completed.push(LiveNote {
+            start,
+            length,
+            pitch,
+            velocity,
+            port,
+        });
+    }
+
+    pub fn min_start(&self, port: Option<usize>) -> Option<Tick> {
+        match port {
+            Some(port) => self.min_start.get(&port).copied(),
+            None => self.min_start.values().min().copied(),
+        }
+    }
+
+    /// The notes overlapping `[from, to)`, without looking at the rest of a long recording.
+    pub fn visible(&self, from: Tick, to: Tick, port: Option<usize>) -> Vec<&LiveNote> {
+        // Note-offs reach us in time order (latency and quantize move every event alike), so
+        // closed notes are already ordered by end.
+        let first = self
+            .completed
+            .partition_point(|n| n.start + n.length <= from);
+        let mut out: Vec<&LiveNote> = self.completed[first..]
+            .iter()
+            .filter(|n| n.start < to)
+            .filter(|n| port.is_none_or(|p| p == n.port))
+            .collect();
+        out.extend(self.held.iter().filter(|n| {
+            port.is_none_or(|p| p == n.port)
+                && crate::spatial::overlaps(n.start, n.start + n.length, from, to)
+        }));
+        out
+    }
+}
+
+/// Of the clips chosen in the screen, the one recording at `at` goes into: one holding `at`,
+/// else the nearest one after it. With overlapping containers the one starting closest before
+/// `at` wins.
+fn choose_target(
+    p: &Project,
+    track: TrackId,
+    candidates: &[ClipId],
+    at: Tick,
+) -> Option<TakeTarget> {
+    let t = p.tracks.get(&track)?;
+    let clip = |id: &ClipId| {
+        t.clips
+            .iter()
+            .find(|c| c.id == *id && c.is_midi() && !c.muted && p.clip_loop(c.id).is_none())
+    };
+    let found = candidates
+        .iter()
+        .filter_map(&clip)
+        .filter(|c| c.start <= at && at < c.end())
+        .max_by_key(|c| c.start)
+        .or_else(|| {
+            candidates
+                .iter()
+                .filter_map(clip)
+                .filter(|c| c.start > at)
+                .min_by_key(|c| c.start)
+        })?;
+    Some(TakeTarget {
+        clip: found.id,
+        track_name: t.name.clone(),
+    })
+}
+
+/// The targets of one recording. A looping recording keeps every lap as its own take; an
+/// auto-punched single pass (`keep`) may go into the chosen clip even while loop playback is on.
+fn targets_for(
+    p: &Project,
+    looping: bool,
+    keep: Option<(Tick, Option<Tick>)>,
+    midi_tracks: &[TrackId],
+    candidates: &TargetCandidates,
+    at: Tick,
+) -> BTreeMap<TrackId, TakeTarget> {
+    if looping && keep.is_none() {
+        return BTreeMap::new();
+    }
+    midi_tracks
+        .iter()
+        .filter_map(|t| Some((*t, choose_target(p, *t, candidates.get(t)?, at)?)))
+        .collect()
 }
 
 const PREVIEW_CLOSING: &str = "試聴の出力を閉じています";
@@ -153,7 +358,7 @@ pub struct Transport {
     pub pre_count: Option<PreCount>,
     /// The notes played into the MIDI tracks of the take so far, which the take shows as they
     /// come in.
-    pub live_notes: Vec<LiveNote>,
+    pub live_notes: LiveNotes,
     /// The metronome sounds while playing (REC-003).
     pub metronome: bool,
     /// Somebody turned it on or off since Xirius started, here or from another PC: a PC linked
@@ -261,7 +466,7 @@ impl Transport {
             recording: false,
             take: None,
             pre_count: None,
-            live_notes: Vec::new(),
+            live_notes: LiveNotes::default(),
             metronome: false,
             metronome_set: false,
             looping: false,
@@ -1067,6 +1272,7 @@ impl Transport {
     /// MIDI input is opened too. A screen without a device records a test
     /// tone and test notes, so a test never opens a microphone or a MIDI
     /// device. Returns what the session says it leaves out.
+    #[allow(clippy::too_many_arguments)]
     pub fn record(
         &mut self,
         p: &Project,
@@ -1075,6 +1281,7 @@ impl Transport {
         playhead: Tick,
         midi: bool,
         count_in_bars: u32,
+        candidates: TargetCandidates,
     ) -> Result<Vec<String>, String> {
         if crate::audition::is_playing() {
             self.stop_preview();
@@ -1169,11 +1376,26 @@ impl Transport {
         self.playing = true;
         self.recording = true;
         self.midi_control = midi_control;
+        let take_from = plan.keep.map_or(from, |k| k.0);
+        let keep = plan.keep;
+        self.live_notes.clear();
+        self.live_notes
+            .set_range(take_from, keep.and_then(|(_, end)| end));
+        let targets = targets_for(
+            p,
+            self.looping,
+            keep,
+            &started.midi_tracks,
+            &candidates,
+            take_from,
+        );
         self.take = Some(Take {
             audio: started.audio_tracks,
             midi: started.midi_tracks,
-            from: plan.keep.map_or(from, |k| k.0),
-            keep: plan.keep,
+            midi_ports: started.midi_ports.into_iter().collect(),
+            from: take_from,
+            keep,
+            targets,
         });
         if !playing {
             self.from = from;
@@ -1456,7 +1678,11 @@ impl Transport {
             // A recording plays on past the end of the song until stopped.
             self.playing = true;
             self.pre_count = pl.host.pre_count();
-            self.live_notes = pl.host.live_notes();
+            if let Some(batch) = pl.host.live_midi_since(self.live_notes.seen()) {
+                self.live_notes.ingest(batch);
+            } else {
+                self.live_notes.clear();
+            }
         } else {
             if self.playing && !st.playing {
                 // The song ended.
@@ -1694,6 +1920,38 @@ impl Drop for Transport {
     }
 }
 
+/// Gives each one-take MIDI recording the clip chosen for it (REC-027). A track with several
+/// laps keeps them as separate takes, as loop recording does.
+fn attach_targets(finished: &mut xirius_session::record::Finished, take: &Take) {
+    let mut laps: BTreeMap<String, usize> = BTreeMap::new();
+    for value in &finished.takes {
+        if value.get("notes").is_some()
+            && let Some(track) = value.get("track").and_then(|v| v.as_str())
+        {
+            *laps.entry(track.to_string()).or_default() += 1;
+        }
+    }
+    for value in &mut finished.takes {
+        if value.get("notes").is_none() {
+            continue;
+        }
+        let Some(track) = value.get("track").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        if laps.get(track).copied().unwrap_or(0) != 1 {
+            continue;
+        }
+        let Ok(id) = track.parse::<TrackId>() else {
+            continue;
+        };
+        let Some(target) = take.targets.get(&id) else {
+            continue;
+        };
+        value["target"] = json!(target.clip.to_string());
+        value["track_name"] = json!(target.track_name);
+    }
+}
+
 impl Studio {
     pub(crate) fn sound_unavailable(&self, track: TrackId) -> bool {
         self.transport.readings().unavailable.contains_key(&track)
@@ -1892,7 +2150,11 @@ impl Studio {
             .map_or(0, |s| s.prefs.number("audio.count-in").max(0.0) as u32);
         let from = (!self.transport.playing).then(|| plan.at.unwrap_or(at));
         let song = dir.map(|dir| (dir, self.song.files_of()));
-        match self.transport.record(&p, song, plan, at, midi, count_in) {
+        let candidates = self.record_target_candidates(&p);
+        match self
+            .transport
+            .record(&p, song, plan, at, midi, count_in, candidates)
+        {
             Ok(warnings) => {
                 // The playhead goes to where the song plays from (the pre-roll or the range).
                 if let Some(from) = from {
@@ -1924,6 +2186,78 @@ impl Studio {
                 .take
                 .as_ref()
                 .is_some_and(|t| t.keep.is_some_and(|(from, _)| self.playhead < from))
+    }
+
+    /// The clip a recording is going into as it is drawn now: its provisional start and end
+    /// once the recording's range overlaps it (REC-027), `None` before that.
+    pub(crate) fn live_target_span(&self, track: TrackId, clip: &Clip) -> Option<(Tick, Tick)> {
+        let take = self.transport.take.as_ref()?;
+        let target = take.targets.get(&track)?;
+        if target.clip != clip.id {
+            return None;
+        }
+        let end = take
+            .keep
+            .and_then(|k| k.1)
+            .map_or(self.playhead, |to| self.playhead.min(to));
+        if end <= take.from {
+            return None;
+        }
+        let overlaps = take.from < clip.end() && end > clip.start;
+        if !overlaps {
+            return None;
+        }
+        let mut start = clip.start;
+        if self
+            .transport
+            .live_notes
+            .min_start(take.midi_ports.get(&track).copied().flatten())
+            .is_some_and(|at| at < clip.start)
+        {
+            start = start.min(take.from);
+        }
+        Some((start, clip.end().max(end)))
+    }
+
+    /// The port this track's recording hears (`None`: every port).
+    pub(crate) fn recording_port(&self, track: TrackId) -> Option<usize> {
+        self.transport
+            .take
+            .as_ref()
+            .and_then(|take| take.midi_ports.get(&track))
+            .copied()
+            .flatten()
+    }
+
+    /// The clips recording may go into (REC-027): the arrangement's selection, with the clip
+    /// the piano roll shows as the selection when the arrangement's one was cleared by picking
+    /// or editing there. Muted and audio clips are not recording targets.
+    fn record_target_candidates(&self, p: &Project) -> TargetCandidates {
+        fn add(out: &mut TargetCandidates, p: &Project, track: TrackId, clip: ClipId) {
+            let valid = p.tracks.get(&track).is_some_and(|t| {
+                t.kind == xirius_core::model::TrackKind::Instrument
+                    && t.clips
+                        .iter()
+                        .any(|c| c.id == clip && c.is_midi() && !c.muted)
+            });
+            if valid {
+                let clips = out.entry(track).or_default();
+                if !clips.contains(&clip) {
+                    clips.push(clip);
+                }
+            }
+        }
+        let mut out: TargetCandidates = BTreeMap::new();
+        for (track, clip) in &self.arrange.clips {
+            add(&mut out, p, *track, *clip);
+        }
+        let fallback = self
+            .selected_clip
+            .filter(|(track, _)| !out.contains_key(track));
+        if let Some((track, clip)) = fallback {
+            add(&mut out, p, track, clip);
+        }
+        out
     }
 
     /// What the record panel makes of a recording pressed at `at`: where to play from, which
@@ -2002,7 +2336,12 @@ impl Studio {
             };
             match ready {
                 Ok(None) => return true,
-                Ok(Some(finished)) => self.transport.finished_take = Some(finished),
+                Ok(Some(mut finished)) => {
+                    if let Some(take) = &self.transport.take {
+                        attach_targets(&mut finished, take);
+                    }
+                    self.transport.finished_take = Some(finished);
+                }
                 Err(e) => {
                     self.error = Some(e.to_string());
                     self.transport.finishing_take = false;
@@ -2808,6 +3147,9 @@ mod tests {
         let mut s = studio(paced());
         let keys = track(&s, "Keys");
         s.song.toggle_arm(keys).unwrap();
+        // No clip is chosen, so the take keeps the old form of a clip of its own.
+        s.selected_clip = None;
+        s.arrange.clips.clear();
         let before: Vec<_> = s.project().tracks[&keys]
             .clips
             .iter()
@@ -2831,6 +3173,7 @@ mod tests {
         let shown: Vec<_> = s
             .transport
             .live_notes
+            .visible(0, i64::MAX, None)
             .iter()
             .map(|n| (n.pitch, n.start))
             .collect();
@@ -2850,6 +3193,9 @@ mod tests {
         let keys = track(&s, "Keys");
         s.song.toggle_arm(keys).unwrap();
         set_pref(&s, "audio.count-in", json!(1));
+        // No clip is chosen, so the take keeps the old form of a clip of its own.
+        s.selected_clip = None;
+        s.arrange.clips.clear();
         let before: Vec<_> = s.project().tracks[&keys]
             .clips
             .iter()
@@ -2880,6 +3226,7 @@ mod tests {
         let shown: Vec<_> = s
             .transport
             .live_notes
+            .visible(0, i64::MAX, None)
             .iter()
             .map(|n| (n.pitch, n.start))
             .collect();
@@ -2929,11 +3276,11 @@ mod tests {
         assert!(s.transport.live_notes.is_empty());
         // The test input plays C, E, G, C on the beats: the first notes are in at once.
         assert!(until(&mut s, |s| s.transport.live_notes.len() >= 3));
-        let n = s.transport.live_notes[0];
-        assert!(n.pitch == 60 && n.length >= 1, "{n:?}");
+        let shown = s.transport.live_notes.visible(0, i64::MAX, None);
+        assert!(shown[0].pitch == 60 && shown[0].length >= 1, "{shown:?}");
         // They sit in the take, from where it began.
         let from = s.transport.take.as_ref().unwrap().from;
-        assert!(s.transport.live_notes.iter().all(|n| n.start >= from));
+        assert!(shown.iter().all(|n| n.start >= from));
         s.transport_key("enter");
         assert!(s.transport.live_notes.is_empty());
     }
@@ -4449,5 +4796,335 @@ mod tests {
         s.error = Some(PREPARING.into());
         s.tick();
         assert!(s.error.is_none(), "{:?}", s.error);
+    }
+    /// REC-027: with the Keys clip chosen, a recording overlapping it is merged into that clip,
+    /// not made into a second clip, and one undo takes the added notes away again.
+    #[test]
+    fn the_recording_target_is_chosen_once_from_the_selected_clips() {
+        let mut s = studio(paced());
+        let keys = track(&s, "Keys");
+        let (_, clip_id) = s.selected_clip.expect("the sample opens with Keys chosen");
+        let before_len = s.project().tracks[&keys]
+            .clips
+            .iter()
+            .find(|c| c.id == clip_id)
+            .unwrap()
+            .length;
+        let before_clips = s.project().tracks[&keys].clips.len();
+        let before_notes = s.project().tracks[&keys]
+            .clips
+            .iter()
+            .find(|c| c.id == clip_id)
+            .unwrap()
+            .notes()
+            .len();
+        s.song.toggle_arm(keys).unwrap();
+        let rate = 48_000u64;
+        play_notes(
+            &mut s,
+            vec![(0, [0x90, 60, 100]), (rate / 8, [0x80, 60, 0])],
+        );
+        s.transport_key("r");
+        assert!(until(&mut s, |s| s.transport.recording
+            && s.transport.take.is_some()));
+        assert_eq!(
+            s.transport.take.as_ref().unwrap().targets[&keys].clip,
+            clip_id
+        );
+        // Picking another clip after the start does not move the recording's target.
+        s.arrange.clips.clear();
+        assert!(until(&mut s, |s| !s.transport.live_notes.is_empty()));
+        let selection = (s.selected_clip, s.arrange.clips.clone());
+        let arrange_scroll = s.scroll;
+        let roll_scroll = s.roll.scroll;
+        s.transport_key("enter");
+        assert_eq!((s.selected_clip, s.arrange.clips.clone()), selection);
+        assert_eq!(s.scroll, arrange_scroll);
+        assert_eq!(s.roll.scroll, roll_scroll);
+        let track = &s.project().tracks[&keys];
+        assert_eq!(
+            track.clips.len(),
+            before_clips,
+            "no overlapping clip was made"
+        );
+        let clip = track.clips.iter().find(|c| c.id == clip_id).unwrap();
+        assert_eq!(clip.notes().len(), before_notes + 1);
+        assert!(clip.notes().iter().any(|n| n.pitch == 60));
+        assert!(s.song.undo());
+        let project = s.project();
+        let clip = project.tracks[&keys]
+            .clips
+            .iter()
+            .find(|c| c.id == clip_id)
+            .unwrap();
+        assert_eq!(clip.notes().len(), before_notes);
+        assert_eq!(clip.length, before_len);
+        drop(project);
+        s.transport.reset();
+    }
+
+    /// REC-027: the choice is the selected clip containing the recording's start, else the
+    /// nearest selected one after it. A loop recording keeps its takes separate; one punched
+    /// pass may merge.
+    #[test]
+    fn loop_recording_has_no_merge_target_but_one_punched_pass_does() {
+        let mut s = studio(paced());
+        let keys = track(&s, "Keys");
+        assert!(s.select_clip_of("Keys"));
+        let (_, first) = s.selected_clip.unwrap();
+        let first_clip = s.project().tracks[&keys]
+            .clips
+            .iter()
+            .find(|c| c.id == first)
+            .unwrap()
+            .clone();
+        let later = s
+            .song
+            .run(
+                "clip.add.midi",
+                json!({"track": keys.to_string(), "at": first_clip.end() + 3840, "length": 1920}),
+            )
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .parse::<ClipId>()
+            .unwrap();
+        s.arrange.clips.insert((keys, later));
+        let p = s.project();
+        let candidates = s.record_target_candidates(&p);
+        assert_eq!(
+            choose_target(&p, keys, &candidates[&keys], first_clip.start + 1).map(|t| t.clip),
+            Some(first)
+        );
+        assert_eq!(
+            choose_target(&p, keys, &candidates[&keys], first_clip.end() + 1).map(|t| t.clip),
+            Some(later)
+        );
+        assert!(
+            targets_for(&p, true, None, &[keys], &candidates, first_clip.start + 1).is_empty(),
+            "a loop recording keeps every lap as its own take"
+        );
+        assert_eq!(
+            targets_for(
+                &p,
+                true,
+                Some((first_clip.start, Some(first_clip.end()))),
+                &[keys],
+                &candidates,
+                first_clip.start + 1,
+            )[&keys]
+                .clip,
+            first,
+            "one punched pass is not laps and may merge"
+        );
+    }
+
+    /// REC-027: before a recording started in front of the clip reaches it, only the recording
+    /// band is marked; after it enters, the target clip is the one marked and lengthened.
+    #[test]
+    fn the_target_is_marked_only_once_the_recording_reaches_it_and_extends_past_the_end() {
+        let mut s = studio(paced());
+        let keys = track(&s, "Keys");
+        let clip = s.project().tracks[&keys].clips[0].clone();
+        let mut targets = BTreeMap::new();
+        targets.insert(
+            keys,
+            TakeTarget {
+                clip: clip.id,
+                track_name: "Keys".into(),
+            },
+        );
+        s.transport.take = Some(Take {
+            audio: Vec::new(),
+            midi: vec![keys],
+            midi_ports: [(keys, None)].into_iter().collect(),
+            from: clip.start - 960,
+            keep: None,
+            targets,
+        });
+        s.playhead = clip.start - 1;
+        assert!(s.live_target_span(keys, &clip).is_none());
+        s.playhead = clip.start + 1;
+        assert_eq!(
+            s.live_target_span(keys, &clip),
+            Some((clip.start, clip.end()))
+        );
+        s.playhead = clip.end() + 960;
+        assert_eq!(
+            s.live_target_span(keys, &clip),
+            Some((clip.start, clip.end() + 960))
+        );
+    }
+
+    /// REC-027: live notes keep the input port division the finished takes use, so two tracks
+    /// recording at once do not show one another's notes.
+    #[test]
+    fn live_notes_of_two_input_ports_do_not_mix() {
+        let mut live = LiveNotes::default();
+        live.ingest(LiveMidiBatch {
+            next: 4,
+            now: 1000,
+            events: vec![
+                xirius_session::record::LiveMidiEvent {
+                    tick: 0,
+                    port: 0,
+                    msg: [0x90, 60, 100],
+                },
+                xirius_session::record::LiveMidiEvent {
+                    tick: 100,
+                    port: 0,
+                    msg: [0x80, 60, 0],
+                },
+                xirius_session::record::LiveMidiEvent {
+                    tick: 0,
+                    port: 1,
+                    msg: [0x90, 64, 100],
+                },
+                xirius_session::record::LiveMidiEvent {
+                    tick: 100,
+                    port: 1,
+                    msg: [0x80, 64, 0],
+                },
+            ],
+        });
+        assert_eq!(
+            live.visible(0, 1000, Some(0))
+                .iter()
+                .map(|n| n.pitch)
+                .collect::<Vec<_>>(),
+            [60]
+        );
+        assert_eq!(
+            live.visible(0, 1000, Some(1))
+                .iter()
+                .map(|n| n.pitch)
+                .collect::<Vec<_>>(),
+            [64]
+        );
+        assert_eq!(live.visible(0, 1000, None).len(), 2);
+    }
+
+    /// REC-027: when the target clip is deleted during recording, the finished take is not lost;
+    /// it becomes a clip of its own, as recordings did before.
+    #[test]
+    fn a_target_deleted_while_recording_leaves_a_new_clip() {
+        let mut s = studio(paced());
+        let keys = track(&s, "Keys");
+        let (_, clip_id) = s.selected_clip.expect("the sample opens with Keys chosen");
+        let before_clips = s.project().tracks[&keys].clips.len();
+        s.song.toggle_arm(keys).unwrap();
+        play_notes(&mut s, vec![(0, [0x90, 60, 100]), (6000, [0x80, 60, 0])]);
+        s.transport_key("r");
+        assert!(until(&mut s, |s| s.transport.recording
+            && s.transport.take.is_some()));
+        assert!(until(&mut s, |s| !s.transport.live_notes.is_empty()));
+        let id = clip_id.to_string();
+        s.song.run("clip.delete", json!({"ids": [id]})).unwrap();
+        s.after_edit();
+        s.transport_key("enter");
+        let track = &s.project().tracks[&keys];
+        assert_eq!(
+            track.clips.len(),
+            before_clips,
+            "the deleted one is replaced by the take"
+        );
+        assert!(!track.clips.iter().any(|c| c.id == clip_id));
+        assert!(
+            track
+                .clips
+                .iter()
+                .any(|c| c.notes().iter().any(|n| n.pitch == 60))
+        );
+        s.transport.reset();
+    }
+    /// Closed live notes are ordered by end, not by start: a short note outside the view must
+    /// not cut off a long note still crossing it.
+    #[test]
+    fn a_short_closed_note_outside_the_view_does_not_hide_a_long_one() {
+        let mut live = LiveNotes::default();
+        live.ingest(LiveMidiBatch {
+            next: 4,
+            now: 3000,
+            events: vec![
+                xirius_session::record::LiveMidiEvent {
+                    tick: 0,
+                    port: 0,
+                    msg: [0x90, 60, 100],
+                },
+                xirius_session::record::LiveMidiEvent {
+                    tick: 2000,
+                    port: 0,
+                    msg: [0x90, 64, 100],
+                },
+                xirius_session::record::LiveMidiEvent {
+                    tick: 2100,
+                    port: 0,
+                    msg: [0x80, 64, 0],
+                },
+                xirius_session::record::LiveMidiEvent {
+                    tick: 3000,
+                    port: 0,
+                    msg: [0x80, 60, 0],
+                },
+            ],
+        });
+        assert_eq!(
+            live.visible(0, 1000, Some(0))
+                .iter()
+                .map(|n| n.pitch)
+                .collect::<Vec<_>>(),
+            [60]
+        );
+    }
+
+    /// The live display keeps the punch shape the finished take will have: notes starting
+    /// outside are absent, and one crossing the end is cut there.
+    #[test]
+    fn live_notes_outside_the_punch_range_are_not_shown_and_a_crossing_note_is_cut() {
+        let mut live = LiveNotes::default();
+        live.set_range(1000, Some(2000));
+        live.ingest(LiveMidiBatch {
+            next: 6,
+            now: 3000,
+            events: vec![
+                xirius_session::record::LiveMidiEvent {
+                    tick: 500,
+                    port: 0,
+                    msg: [0x90, 60, 100],
+                },
+                xirius_session::record::LiveMidiEvent {
+                    tick: 1500,
+                    port: 0,
+                    msg: [0x80, 60, 0],
+                },
+                xirius_session::record::LiveMidiEvent {
+                    tick: 1000,
+                    port: 0,
+                    msg: [0x90, 62, 100],
+                },
+                xirius_session::record::LiveMidiEvent {
+                    tick: 2500,
+                    port: 0,
+                    msg: [0x80, 62, 0],
+                },
+                xirius_session::record::LiveMidiEvent {
+                    tick: 2000,
+                    port: 0,
+                    msg: [0x90, 64, 100],
+                },
+                xirius_session::record::LiveMidiEvent {
+                    tick: 2600,
+                    port: 0,
+                    msg: [0x80, 64, 0],
+                },
+            ],
+        });
+        let shown = live.visible(0, 3000, Some(0));
+        assert_eq!(shown.len(), 1, "{shown:?}");
+        assert_eq!(
+            (shown[0].pitch, shown[0].start, shown[0].length),
+            (62, 1000, 1000)
+        );
+        assert_eq!(live.min_start(Some(0)), Some(1000));
     }
 }

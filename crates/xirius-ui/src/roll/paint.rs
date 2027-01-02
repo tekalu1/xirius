@@ -6,6 +6,7 @@ use crate::studio::{Rect, Studio};
 use gpui::Hsla;
 use xirius_core::model::CtrlShape;
 use xirius_core::model::Note;
+use xirius_core::time::Tick;
 use xirius_design::{FontSize, Radius, Weight};
 
 /// The spinner in a lit key whose instrument is not ready yet (ENG-064).
@@ -15,6 +16,10 @@ pub fn paint(pen: &mut Pen, studio: &Studio, body: Rect) {
     let Some(target) = studio.roll_target() else {
         return;
     };
+    let mut shown_clip = target.clip.clone();
+    if let Some((_, end)) = studio.live_target_span(target.track.id, &target.clip) {
+        shown_clip.length = end - shown_clip.start;
+    }
     let (mousemap, prefs) = {
         let settings = studio
             .song
@@ -29,7 +34,7 @@ pub fn paint(pen: &mut Pen, studio: &Studio, body: Rect) {
         prefs,
         maps: studio.meters.of(&studio.project(), studio.roll.beat_px),
         project: studio.project(),
-        clip: target.clip,
+        clip: shown_clip,
         tools: studio.roll_tools(),
         shape: studio.song.session().state.view.draw_shape,
         body,
@@ -46,6 +51,7 @@ pub fn paint(pen: &mut Pen, studio: &Studio, body: Rect) {
     let all_selected = roll.selected.len() == ctx.notes().len() && ctx.others.is_empty();
     let selected = |id| all_selected || roll.selected.contains(id);
     let color = pen.c.tracks[crate::draw::track_color(&target.track)];
+    let live_notes = live_note_views(studio, target.track.id, &ctx, &v);
     pen.mask(f.grid, |pen| {
         for pitch in v.rows.pitches() {
             let y = v.y(pitch);
@@ -100,6 +106,9 @@ pub fn paint(pen: &mut Pen, studio: &Studio, body: Rect) {
             }
             for n in &roll.preview.ghosts {
                 note(pen, &v, *n, pen.c.ring);
+            }
+            for n in &live_notes {
+                note(pen, &v, *n, note_face(false, color, pen.c));
             }
         };
         if disjoint {
@@ -304,6 +313,17 @@ pub fn paint(pen: &mut Pen, studio: &Studio, body: Rect) {
                         pen.fill(Rect::new(x, y, 2.0, lb.plot.bottom() - y - 3.0), col);
                         pen.round(Rect::new(x - 2.0, y - 2.0, 6.0, 4.0), col, Radius::Xs);
                     }
+                    for n in &live_notes {
+                        let x = v.x(n.start);
+                        if x < lb.plot.x || x > lb.plot.right() {
+                            continue;
+                        }
+                        let y = y_of(kind, &lb.plot, i32::from(n.velocity));
+                        let col = note_face(false, color, pen.c);
+                        // design-lint: allow(one-sided-edge) 録音中のベロシティの棒は、ノートの値を表す線
+                        pen.fill(Rect::new(x, y, 2.0, lb.plot.bottom() - y - 3.0), col);
+                        pen.round(Rect::new(x - 2.0, y - 2.0, 6.0, 4.0), col, Radius::Xs);
+                    }
                     if let Some(h) = roll.velocity_handles(&ctx, &v, &lb.plot) {
                         let mut line = pen.c.ring;
                         line.a = 0.5;
@@ -388,6 +408,36 @@ pub fn grid_lines(roll: &Roll, ctx: &Ctx) -> Vec<crate::grid_lines::Line> {
         ..l
     })
     .collect()
+}
+
+/// The notes being recorded into the clip on screen, in clip time (REC-027). They are only
+/// painted: they are not in the roll's selection or hit data.
+fn live_note_views(
+    studio: &Studio,
+    track: xirius_core::id::TrackId,
+    ctx: &Ctx,
+    v: &super::frame::View,
+) -> Vec<NoteView> {
+    if studio.live_target_span(track, &ctx.clip).is_none() {
+        return Vec::new();
+    }
+    let pad = 2.0;
+    let from = ctx.clip.start + v.tick_f(v.grid.x - pad).floor() as Tick - 1;
+    let to = ctx.clip.start + v.tick_f(v.grid.right() + pad).ceil() as Tick + 1;
+    let transpose = ctx.clip.transpose();
+    studio
+        .transport
+        .live_notes
+        .visible(from, to, studio.recording_port(track))
+        .into_iter()
+        .map(|n| NoteView {
+            start: n.start - ctx.clip.start,
+            length: n.length,
+            pitch: (i32::from(n.pitch) - i32::from(transpose)).clamp(0, 127) as u8,
+            velocity: n.velocity,
+            muted: false,
+        })
+        .collect()
 }
 
 fn label(pen: &mut Pen, text: &str, r: Rect) {

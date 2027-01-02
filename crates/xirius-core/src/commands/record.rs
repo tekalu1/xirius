@@ -1,4 +1,4 @@
-//! Recording (REC-001, REC-005, REC-014, REC-016). The session's host captures the input while
+//! Recording (REC-001, REC-005, REC-014, REC-016, REC-027). The session's host captures the input while
 //! the transport plays; when it stops, the takes come here as one `record.take.add`, so one
 //! recording is one step of the history. `record.start` / `record.stop` / `record.status` are
 //! answered by the session's host (an extension), not by the song.
@@ -8,17 +8,17 @@ use serde_json::json;
 use super::*;
 use crate::command::EditCtx;
 use crate::id::TrackId;
-use crate::model::TrackKind;
+use crate::model::{Track, TrackKind};
 
 pub(super) fn defs() -> Vec<CommandDef> {
     vec![
         edit(
             "record.take.add",
-            "録音したテイクをクリップとして配置します（1 回で取り消せます。既存のクリップは変更しません。同じトラックのテイクは最後のものだけが再生されます）",
+            "録音したテイクをクリップに配置します（1 回で取り消せます。target のある MIDI テイクは、範囲の重なる既存のクリップにノートを足します。同じトラックのテイクは最後のものだけが再生されます）",
             vec![
                 ArgDef::objects(
                     "takes",
-                    "[{track, start, length, file?, offset?, notes?: [{start, length, pitch, velocity?}], name?, muted?}] の配列。start・length は tick、file は曲のフォルダーからの相対パス（オーディオトラック）、offset はファイルの中で使い始める位置（tick）、notes の start はクリップの先頭から（インストゥルメントトラック）",
+                    "[{track, start, length, file?, offset?, notes?: [{start, length, pitch, velocity?}], name?, muted?, target?, track_name?}] の配列。start・length は tick、file は曲のフォルダーからの相対パス（オーディオトラック）、offset はファイルの中で使い始める位置（tick）、notes の start はクリップの先頭から（インストゥルメントトラック）、target はノートを足す MIDI クリップ、track_name はトラックが録音中に消えたときの名前",
                 )
                 .req(),
             ],
@@ -115,6 +115,8 @@ struct Planned {
     length: Tick,
     name: Option<String>,
     muted: Option<bool>,
+    target: Option<ClipId>,
+    track_name: Option<String>,
     body: ClipBody,
 }
 
@@ -143,7 +145,28 @@ fn add_takes(p: &mut Project, _: &EditCtx<'_>, a: &Args) -> CmdResult<Output> {
                 "{n} 番目の位置 {start}・長さ {length} は使用できません"
             )));
         }
-        let kind = p.track(track)?.kind;
+        let target =
+            match t.get("target") {
+                None => None,
+                Some(v) => Some(v.as_str().and_then(|s| s.parse().ok()).ok_or_else(|| {
+                    CmdError::invalid(format!("{n} 番目の target を読み取れません"))
+                })?),
+            };
+        let track_name = t
+            .get("track_name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        // A track deleted while it recorded is made again below. Until then its kind is the
+        // take's own shape: a file is audio, notes are MIDI.
+        let kind = p.track(track).map(|t| t.kind).unwrap_or({
+            if t.get("file").is_some() {
+                TrackKind::Audio
+            } else {
+                TrackKind::Instrument
+            }
+        });
         let body = match (t.get("file").and_then(Value::as_str), kind) {
             (Some(file), TrackKind::Audio) => ClipBody::Audio {
                 file: file.to_string(),
@@ -209,6 +232,8 @@ fn add_takes(p: &mut Project, _: &EditCtx<'_>, a: &Args) -> CmdResult<Output> {
                 .filter(|s| !s.is_empty())
                 .map(str::to_string),
             muted: t.get("muted").and_then(Value::as_bool),
+            target,
+            track_name,
             body,
         });
     }
@@ -218,9 +243,34 @@ fn add_takes(p: &mut Project, _: &EditCtx<'_>, a: &Args) -> CmdResult<Output> {
             "配置するテイクがありません",
         ));
     }
+    for t in &planned {
+        if p.track(t.track).is_ok() {
+            continue;
+        }
+        if t.target.is_none() {
+            // Without REC-027's target this command keeps its old answer for a missing track.
+            p.track(t.track)?;
+            continue;
+        }
+        let Some(name) = t.track_name.clone() else {
+            p.track(t.track)?;
+            continue;
+        };
+        let kind = match t.body {
+            ClipBody::Audio { .. } => TrackKind::Audio,
+            ClipBody::Midi { .. } => TrackKind::Instrument,
+        };
+        p.tracks
+            .insert(t.track, Arc::new(Track::new(t.track, kind, name)));
+        p.root.push(Node::Track(t.track));
+    }
     // REC-005 / REC-014: every take stays; on each track only the last one plays.
     let mut ids = Vec::new();
     for (i, t) in planned.iter().enumerate() {
+        if t.target.is_some_and(|target| merge_into(p, t, target)) {
+            ids.push(t.target.expect("checked above").to_string());
+            continue;
+        }
         let later = planned[i + 1..].iter().any(|u| u.track == t.track);
         let id = ClipId(p.alloc());
         // A take that was not given a name is called after its track; the rows under the track
@@ -244,4 +294,78 @@ fn add_takes(p: &mut Project, _: &EditCtx<'_>, a: &Args) -> CmdResult<Output> {
         format!("テイク {} 本をクリップにしました", ids.len()),
         json!({ "clips": ids }),
     ))
+}
+
+/// Puts a MIDI take into the clip it was recorded over (REC-027). False when the target is no
+/// longer there or cannot take it; the caller then keeps the take as a clip of its own.
+fn merge_into(p: &mut Project, take: &Planned, target: ClipId) -> bool {
+    let ClipBody::Midi { notes: played, .. } = &take.body else {
+        return false;
+    };
+    let Ok((track, clip)) = p.clip(target) else {
+        return false;
+    };
+    // A looped clip repeats its contents; notes played in later repetitions cannot stay at the
+    // song positions they were played at, so the take keeps the old form of a clip of its own.
+    if track.id != take.track || clip.muted || !clip.is_midi() || p.clip_loop(target).is_some() {
+        return false;
+    }
+    let end = take.start + take.length;
+    if take.start >= clip.end() || end <= clip.start {
+        return false;
+    }
+    // A silent recording has nothing to add. It leaves the clip exactly as it was.
+    if played.is_empty() {
+        return true;
+    }
+    let transpose = clip.transpose();
+    let old_start = clip.start;
+    let old_end = clip.end();
+    let before = played.iter().any(|n| take.start + n.start < old_start);
+    let new_start = if before {
+        old_start.min(take.start)
+    } else {
+        old_start
+    };
+    let new_end = old_end.max(end);
+    let shift = old_start - new_start;
+    let mut additions: Vec<Note> = played
+        .iter()
+        .map(|n| Note {
+            id: NoteId(p.alloc()),
+            start: take.start + n.start - new_start,
+            length: n.length,
+            // The clip's transpose is taken out here, so the note sounds at the key that was
+            // played rather than transposed again (REC-027). At the keyboard's edge the closest
+            // key is kept; no note of the take is dropped.
+            pitch: (i32::from(n.pitch) - i32::from(transpose)).clamp(0, 127) as u8,
+            velocity: n.velocity,
+            muted: false,
+            ai: false,
+        })
+        .collect();
+    additions.sort_by_key(|n| (n.start, n.pitch, n.id));
+    let Ok((_, clip)) = p.clip_mut(target) else {
+        return false;
+    };
+    clip.start = new_start;
+    clip.length = new_end - new_start;
+    if shift > 0 {
+        if let ClipBody::Midi { notes, .. } = &mut clip.body {
+            for n in Arc::make_mut(notes) {
+                n.start += shift;
+            }
+        }
+        for lane in &mut clip.controllers {
+            for point in Arc::make_mut(&mut lane.points) {
+                point.tick += shift;
+            }
+        }
+    }
+    if let ClipBody::Midi { notes, .. } = &mut clip.body {
+        let notes = Arc::make_mut(notes);
+        notes.extend(additions);
+        notes.sort_by_key(|n| (n.start, n.pitch, n.id));
+    }
+    true
 }

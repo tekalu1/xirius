@@ -2070,6 +2070,14 @@ impl Studio {
             }
         }
         let project = self.auto_heard(&raw);
+        if let Some(clip) = self
+            .roll
+            .clip
+            .and_then(|id| project.clip(id).ok().map(|(_, clip)| clip))
+        {
+            self.roll
+                .follow_clip_start(Tick::from(project.ppq), clip.start);
+        }
         self.transport.sync(&project, self.song.dir());
         self.mixer_follow();
         self.keep_edit(xirius_core::store::now_ms());

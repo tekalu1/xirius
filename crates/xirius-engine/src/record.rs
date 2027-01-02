@@ -830,7 +830,7 @@ struct Shared {
     done: AtomicBool,
     /// The note messages so far, at song frames (the latency taken off), for a screen to show
     /// the notes while they are played.
-    live_midi: Mutex<Vec<(u64, [u8; 3])>>,
+    live_midi: Mutex<Vec<(u64, usize, [u8; 3])>>,
 }
 
 /// A track that plays the MIDI input as it comes in, while recording.
@@ -1545,7 +1545,21 @@ impl Recorder {
             .live_midi
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .clone()
+            .iter()
+            .map(|&(frame, _, msg)| (frame, msg))
+            .collect()
+    }
+
+    /// The messages from `seen` on (frame, port, message), and the index to ask with next time.
+    /// Only the new suffix is copied, so a long recording is not cloned every frame (REC-027).
+    pub fn live_midi_since(&self, seen: usize) -> (usize, Vec<(u64, usize, [u8; 3])>) {
+        let live = self
+            .shared
+            .live_midi
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let seen = seen.min(live.len());
+        (live.len(), live[seen..].to_vec())
     }
     pub fn dropouts(&self) -> Vec<Dropout> {
         self.shared
@@ -1842,7 +1856,7 @@ impl Writer {
             let mut live = shared.live_midi.lock().unwrap_or_else(|e| e.into_inner());
             for m in ready {
                 if let Some(frame) = song_frame_of(&self.songs, self.spec.midi_latency, m.index) {
-                    live.push((frame, m.msg));
+                    live.push((frame, m.port, m.msg));
                 }
             }
         }

@@ -66,6 +66,9 @@ impl Roll {
     /// Follows the song: a new clip starts a fresh view, the same clip only
     /// forgets notes that are gone.
     pub fn sync(&mut self, ctx: &Ctx) {
+        if self.clip == Some(ctx.clip.id) {
+            self.follow_clip_start(ctx.ppq(), ctx.clip.start);
+        }
         if self.clip == Some(ctx.clip.id) && self.drum_seen != ctx.drum {
             self.drum_seen = ctx.drum.clone();
             self.keys_w = keys_width(ctx);
@@ -97,6 +100,7 @@ impl Roll {
                 scale,
                 next_vel,
                 clip: Some(ctx.clip.id),
+                clip_start: Some(ctx.clip.start),
                 drum_seen: ctx.drum.clone(),
                 keys_w: keys_width(ctx),
                 ..Roll::default()
