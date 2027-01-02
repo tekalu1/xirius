@@ -855,9 +855,14 @@ fn file_names_are_made_safe_and_unique() {
 }
 
 #[test]
-fn export_commands_run_through_the_command_table() {
+fn export_commands_use_the_command_table_and_require_edit_but_not_save() {
     let dir = Dir::new("cmd");
-    let mut s = song("cmd");
+    let mut s = Session::with_registry(Project::new("cmd"), shared_registry());
+    commands::attach_with(
+        &mut s,
+        ExtConfig::default(),
+        super::export_jobs::extras(dir.path()),
+    );
     voice(&mut s, "A", 60, 1.0);
     let out = dir.path().join("mix.wav");
     let r = run(
@@ -892,18 +897,28 @@ fn export_commands_run_through_the_command_table() {
     assert!(s.registry().get("export.mixdown").is_some());
     assert!(s.registry().get("track.add.bus").is_some());
 
-    // The AI may not export (it writes files).
-    let denied = commands::run(
-        &mut s,
-        None,
-        "export.mixdown",
-        &map(json!({ "out": out.display().to_string() })),
-        &RunOptions::ai("tester"),
+    let ai = RunOptions::ai("tester");
+    let args = map(json!({ "out": out, "overwrite": true }));
+    run(&mut s, "ai.permission.set", json!({"level":"edit"}));
+    let original = std::fs::read(&out).unwrap();
+    let exported = commands::run(&mut s, None, "export.mixdown", &args, &ai).unwrap();
+    assert_eq!(exported.data["frames"], 96000);
+    assert_eq!(
+        std::fs::read(dir.path().join("bin/mix.wav")).unwrap(),
+        original
     );
-    match denied {
-        Err(_) => {}
-        Ok(r) => assert!(r.forced_dry_run || r.decision.is_some(), "{r:?}"),
-    }
+    let save = commands::run(&mut s, None, "project.save", &Map::new(), &ai).unwrap_err();
+    assert_eq!(save.code, xirius_core::ErrorCode::Denied);
+
+    run(&mut s, "ai.permission.set", json!({"level":"read"}));
+    let before = std::fs::read(&out).unwrap();
+    let denied = commands::run(&mut s, None, "export.mixdown", &args, &ai).unwrap_err();
+    assert_eq!(denied.code, xirius_core::ErrorCode::Denied);
+    assert_eq!(std::fs::read(out).unwrap(), before);
+    assert_eq!(
+        std::fs::read_dir(dir.path().join("bin")).unwrap().count(),
+        1
+    );
 }
 
 #[test]

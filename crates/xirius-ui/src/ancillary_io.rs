@@ -410,8 +410,10 @@ mod tests {
                         crate::popup::PopupKind::Grid,
                         crate::studio::Rect::default(),
                     ));
+                    // Both polls see the same time. Only the drag ends (MCP-010).
+                    let now = 1_000;
                     s.pointer_held = true;
-                    s.keep_beat(xirius_core::store::now_ms());
+                    s.keep_beat(now);
                     assert!(
                         s.popup.is_some(),
                         "draft creation preserves the current popover"
@@ -421,22 +423,22 @@ mod tests {
                         "a held drag must not be cancelled by draft creation"
                     );
                     s.pointer_held = false;
-                    s.keep_beat(xirius_core::store::now_ms());
-                    assert!(s.popup.is_some(), "an open popover retains its interaction");
+                    s.keep_beat(now);
                     assert!(
-                        s.saving.is_none(),
-                        "draft handoff waits for the popover too"
+                        s.saving.is_some(),
+                        "release starts the draft with the menu open"
                     );
-                    s.key(&s.geometry(880.0, 600.0), "escape", false, false);
-                    s.keep_beat(xirius_core::store::now_ms());
+                    assert!(s.popup.is_some(), "draft handoff preserves the menu");
                 }
             }
             entered.recv_timeout(Duration::from_secs(30)).unwrap();
             for _ in 0..8 {
                 s.tick();
                 s.idle();
-                let g = s.geometry(880.0, 600.0);
-                s.key(&g, "escape", false, false);
+                if operation != "draft_create" {
+                    let g = s.geometry(880.0, 600.0);
+                    s.key(&g, "escape", false, false);
+                }
                 if operation == "version_list" {
                     assert!(s.song.versions().is_empty());
                 }
@@ -478,6 +480,7 @@ mod tests {
             }
             if operation == "draft_create" {
                 assert!(s.song.is_draft());
+                assert!(s.popup.is_some(), "draft completion preserves the menu");
                 assert!(s.song.session().is_dirty());
                 assert!(
                     s.project()

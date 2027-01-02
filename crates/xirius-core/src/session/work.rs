@@ -5,7 +5,7 @@
 //! - A request can run on a **work copy** (`draft`): the AI edits a private copy
 //!   of the song and the song itself does not move until a person accepts the
 //!   copy (one step, undoable) or throws it away.
-//! - The AI's deleting and saving can be held for a person's **answer**: the
+//! - Project cleanup and saving can be held for a person's **answer**: the
 //!   run returns a `Decision` with a one-time token that is good for 120 s; the
 //!   answer is a command only a person may run (`ai.decide`).
 //! - `AiActivity` says which tracks, clips and notes the AI is editing now and
@@ -29,11 +29,10 @@ const MAX_PENDING: usize = 32;
 /// Marks kept at most (the oldest go first).
 const MAX_MARKS: usize = 5_000;
 
-/// What the AI may not do without a person's answer (OPEN-04: "edit only";
-/// deleting and saving ask first).
+/// What the AI may not do without a person's answer (OPEN-04).
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
 pub struct Confirm {
-    /// Removing something (`Risk::Destructive`).
+    /// Cleaning up project files (project.cleanup).
     pub destructive: bool,
     /// Saving, when the AI's permission stops short of `save` (`Risk::Guarded`).
     pub save: bool,

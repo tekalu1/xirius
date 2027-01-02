@@ -358,6 +358,7 @@ impl Studio {
             Ahead::Clear
         };
         let looks = matches!(ahead, Ahead::Looking(_));
+        self.song.cancel_waiting_ai();
         self.open_generation += 1;
         let id = OpenId {
             job: self.open_generation,
@@ -415,6 +416,7 @@ impl Studio {
         self.transport.pause();
         self.pc_keys_release();
         self.roll.cancel();
+        self.sound_roll_audition();
         self.preparing = None;
         // Both remote and local owner requests return identified value receipts;
         // state collection never enters an SDK on the window thread.

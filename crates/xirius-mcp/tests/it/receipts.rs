@@ -57,17 +57,9 @@ fn gateway_retry_edits_once_and_conflicting_key_is_typed() {
 fn approval_finishes_the_original_receipt_and_retry_does_not_repeat_the_edit() {
     let session = Arc::new(Mutex::new(Session::new("decisions")));
     let gateway = Gateway::new(session.clone(), "test", Scope::Edit).with_save(false);
-    let track = gateway
-        .call(
-            "track_add_audio",
-            json!({"name": "Delete"}).as_object().unwrap(),
-        )
-        .unwrap()
-        .0["data"]["id"]
-        .clone();
-    let args = json!({"ids": [track], "request_key": "delete-once"});
+    let args = json!({"level":"save", "request_key": "raise-once"});
     let first = gateway
-        .call("track_delete", args.as_object().unwrap())
+        .call("ai_permission_set", args.as_object().unwrap())
         .unwrap()
         .0;
     assert_eq!(first["receipt"]["state"], "accepted");
@@ -82,20 +74,20 @@ fn approval_finishes_the_original_receipt_and_retry_does_not_repeat_the_edit() {
         .unwrap();
     let start = std::time::Instant::now();
     loop {
-        let result = gateway.receipt("delete-once").unwrap();
+        let result = gateway.receipt("raise-once").unwrap();
         if result["receipt"]["state"] == "completed" {
-            assert_eq!(result["changes"]["counts"]["track"]["removed"], 1);
+            assert_eq!(result["ok"], true);
             break;
         }
         assert!(start.elapsed() < Duration::from_secs(5));
         std::thread::sleep(Duration::from_millis(10));
     }
     let retry = gateway
-        .call("track_delete", args.as_object().unwrap())
+        .call("ai_permission_set", args.as_object().unwrap())
         .unwrap()
         .0;
     assert_eq!(retry["receipt"]["state"], "completed");
-    assert_eq!(session.lock().unwrap().project().tracks.len(), 1);
+    assert_eq!(session.lock().unwrap().ai_permission().as_str(), "save");
 }
 
 #[test]
@@ -122,4 +114,49 @@ fn field_order_does_not_change_the_idempotency_key() {
             .unwrap()
             .1
     );
+}
+
+#[test]
+fn oldest_completed_receipts_make_room_in_acceptance_order() {
+    let r = Receipts::default();
+    for id in ["waiting", "asking", "running", "z", "a"] {
+        r.accept(id, "edit", "x".into()).unwrap();
+    }
+    r.update(
+        "asking",
+        ReceiptState::Accepted,
+        Some(json!({"confirmation_required":true})),
+    );
+    r.update("running", ReceiptState::Running, Some(json!({"job":"job"})));
+    for id in ["a", "z"] {
+        r.update(id, ReceiptState::Completed, Some(json!({"ok":true})));
+    }
+    for i in 0..4092 {
+        r.accept(&i.to_string(), "edit", "x".into()).unwrap();
+    }
+    assert_eq!(
+        r.get("z").unwrap_err().code,
+        xirius_core::ErrorCode::NotFound
+    );
+    assert!(r.get("a").is_ok());
+    assert!(r.accept("z", "another", "new".into()).unwrap());
+    assert!(r.get("a").is_err());
+    for id in ["waiting", "asking", "running"] {
+        assert!(r.get(id).is_ok());
+    }
+}
+
+#[test]
+fn fingerprint_budget_can_retire_several_completed_operations() {
+    let r = Receipts::default();
+    for id in ["z", "a", "b"] {
+        r.accept(id, "edit", "x".repeat(1024)).unwrap();
+        r.update(id, ReceiptState::Completed, Some(json!({"ok":true})));
+    }
+    r.accept("large", "edit", "x".repeat(64 * 1024 * 1024 - 1024))
+        .unwrap();
+    assert!(r.get("z").is_err() && r.get("a").is_err());
+    assert!(r.get("b").is_ok());
+    assert!(r.accept("too-big", "edit", "x".repeat(1025)).is_err());
+    assert!(r.get("large").is_ok() && r.get("b").is_ok());
 }

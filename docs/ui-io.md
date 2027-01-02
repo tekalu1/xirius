@@ -30,14 +30,14 @@ bootstrap だけに限る。窓を作った後は完了を poll する。
 | MCP の起動 | `start_window` の所有者 worker | readiness の完了だけ受け取り、サーバーを Screen に保持する |
 | OS の motion 設定の再取得 | `MotionWatch` の worker | 前回の値と完了 |
 | 外部変更の監視 | `other_change::window` の専用 worker | 監視登録・metadata・project の read・watcher の破棄を UI に戻さない |
-| 内蔵の機器の窓のつまみ・サンプルの読み込みと前後の差し替え（ドロップ・‹ ›）・サンプル・ゾーン・レイヤー・パッドのメニュー（置き換え・外す・空にする）・プリセットの保存と読み込み（窓の一覧・ブラウザー、`preset.load`）・工場出荷の復元 | `run_command` の守られた UI dispatcher。Session の I/O は worker へ回す。落とした・ドラッグしているパスがフォルダーかは、ドロップとドラッグの 1 回ごとにパスごとに 1 回だけ metadata を読む。Drum Kit の上のドラッグでは、見込みのためにフォルダーの中の一覧（音のファイルの名、`audio_files`）もドラッグ 1 回につき 1 度だけ読む（N3-kit-1。落とした後の中はセッションが裏のジョブで辿る）。読んだ時と、ドラッグが窓へ入り直した時は、パスごとに 1 回だけ metadata（変わった時刻）を読み、変わっていれば一覧を読み直す。EQ の点のダブルクリックは、1 回目の押しの切り替えの手を同じ dispatcher の `history.undo` で取り消す。窓では Ctrl+Z と同じく worker へ回り、終わるまで入力は止まる。幕の前に打ったキーと文字は、ほかの入力と同じく積んでおき、終わった後に打った順に流す（文字はキーとは別に届くので、文字も積む。`held_input`）。幕の後は、キーも文字も捨てる | 1 手の受付と完了。値の入力中（`instruments.entry`）と機器の窓が開いている間は MCP の受付を待たせる |
-| トラックの頭の音量のフェーダー（ドラッグ・←→・PageUp/PageDown・Alt か Delete で 0 dB・数の欄・右クリックの「値を入力…」「0 dB に戻す」） | ミキサーのフェーダーと同じ `run_command` の守られた UI dispatcher（`track.volume.set`）。ドラッグ 1 回を 1 手にまとめる。ファイルは読まず、Session の I/O は worker へ回す | 1 手の受付と完了。数の欄に打っている間（`head_fader.entry`）は MCP の受付を待たせる（`external_reads_preserve_a_value_typed_in_a_track_head_fader`） |
+| 内蔵の機器の窓のつまみ・サンプルの読み込みと前後の差し替え（ドロップ・‹ ›）・サンプル・ゾーン・レイヤー・パッドのメニュー（置き換え・外す・空にする）・プリセットの保存と読み込み（窓の一覧・ブラウザー、`preset.load`）・工場出荷の復元 | `run_command` の守られた UI dispatcher。Session の I/O は worker へ回す。落とした・ドラッグしているパスがフォルダーかは、ドロップとドラッグの 1 回ごとにパスごとに 1 回だけ metadata を読む。Drum Kit の上のドラッグでは、見込みのためにフォルダーの中の一覧（音のファイルの名、`audio_files`）もドラッグ 1 回につき 1 度だけ読む（N3-kit-1。落とした後の中はセッションが裏のジョブで辿る）。読んだ時と、ドラッグが窓へ入り直した時は、パスごとに 1 回だけ metadata（変わった時刻）を読み、変わっていれば一覧を読み直す。EQ の点のダブルクリックは、1 回目の押しの切り替えの手を同じ dispatcher の `history.undo` で取り消す。窓では Ctrl+Z と同じく worker へ回り、終わるまで入力は止まる。幕の前に打ったキーと文字は、ほかの入力と同じく積んでおき、終わった後に打った順に流す（文字はキーとは別に届くので、文字も積む。`held_input`）。幕の後は、キーも文字も捨てる | 1 手の受付と完了。機器の窓と入力中の値を保ち、ドラッグ・文字変換中は MCP の編集を待たせる |
+| トラックの頭の音量のフェーダー（ドラッグ・←→・PageUp/PageDown・Alt か Delete で 0 dB・数の欄・右クリックの「値を入力…」「0 dB に戻す」） | ミキサーのフェーダーと同じ `run_command` の守られた UI dispatcher（`track.volume.set`）。ドラッグ 1 回を 1 手にまとめる。ファイルは読まず、Session の I/O は worker へ回す | 1 手の受付と完了。MCP の編集後も数の欄に打ちかけの文字を保つ（`external_reads_preserve_a_value_typed_in_a_track_head_fader`） |
 | プリセットの一覧（`preset.list`） | 窓のスレッドでは Session のキャッシュが答え、ファイルは裏のジョブが読む | キャッシュの一覧と値 |
-| 離れた PC からの操作の起動・鍵・許可した PC とホストの一覧・操作の許可（UI-391、ARC-063） | 起動時は、設定の最初の読み込みの後に `background::Job`（`remote-kept-read`）が `Store::kept` で「許可が入のままか・登録したホストがあるか」を読む（読むだけで、フォルダーが無ければ作らない）。どちらかのとき、または許可を入にした・「追加」を押したときだけ、`remote::net` の専用の tokio の糸（`remote`、2 本）で装置を起動する。それまでは鍵・フォルダー・ソケット・タイマーを作らない。鍵とフォルダーの錠と両方の一覧と「ほかの PC からの操作を許可」の入・切（`accepting.json`。無い・壊れている・大きすぎるときは切）は、その糸が読む。窓は中継の設定（`remote.relay`）をメモリーから読むだけ。「取り消す」と「一覧から外す」と許可の入・切は、その糸の blocking の糸で書く（一覧や入・切を握ったまま書くので、最後の書込みに全部の変更が入る）。窓が閉じたときは、装置の終わり（相手への知らせ・錠を放す）を application FIFO で行い、終了はその完了を待つ | 受付と結果。一覧はメモリーの写しを読む。書けなかったときは理由を出す（`nothing_is_made_until_it_is_asked_for_whatever_the_settings_file_says`・`a_revocation_and_a_host_taken_off_are_saved_on_the_link_s_threads`・`a_closed_window_closes_the_device_on_the_fifo_and_frees_its_folder`・`the_permission_to_be_operated_stays_as_it_was_when_xirius_starts_again`・`a_broken_permission_file_starts_off_and_one_not_written_is_said`）。接続コードの欄に打っている間（`remote_field`）は MCP の受付を待たせる（`a_request_from_outside_keeps_a_code_half_typed_in_the_card`） |
+| 離れた PC からの操作の起動・鍵・許可した PC とホストの一覧・操作の許可（UI-391、ARC-063） | 起動時は、設定の最初の読み込みの後に `background::Job`（`remote-kept-read`）が `Store::kept` で「許可が入のままか・登録したホストがあるか」を読む（読むだけで、フォルダーが無ければ作らない）。どちらかのとき、または許可を入にした・「追加」を押したときだけ、`remote::net` の専用の tokio の糸（`remote`、2 本）で装置を起動する。それまでは鍵・フォルダー・ソケット・タイマーを作らない。鍵とフォルダーの錠と両方の一覧と「ほかの PC からの操作を許可」の入・切（`accepting.json`。無い・壊れている・大きすぎるときは切）は、その糸が読む。窓は中継の設定（`remote.relay`）をメモリーから読むだけ。「取り消す」と「一覧から外す」と許可の入・切は、その糸の blocking の糸で書く（一覧や入・切を握ったまま書くので、最後の書込みに全部の変更が入る）。窓が閉じたときは、装置の終わり（相手への知らせ・錠を放す）を application FIFO で行い、終了はその完了を待つ | 受付と結果。一覧はメモリーの写しを読む。書けなかったときは理由を出す（`nothing_is_made_until_it_is_asked_for_whatever_the_settings_file_says`・`a_revocation_and_a_host_taken_off_are_saved_on_the_link_s_threads`・`a_closed_window_closes_the_device_on_the_fifo_and_frees_its_folder`・`the_permission_to_be_operated_stays_as_it_was_when_xirius_starts_again`・`a_broken_permission_file_starts_off_and_one_not_written_is_said`）。接続コードの欄の入力（`remote_field`）を MCP の編集後も保つ（`a_request_from_outside_keeps_a_code_half_typed_in_the_card`） |
 | 離れた PC との接続の読み書き（UI-391） | 各ストリームの読み書きは `remote::net` の糸。窓は `Wire::recv` で積まれた分を待たずに取るだけ | フレームの受付。窓の手順は待たない |
 | 「PC の起動時に Xirius を起動」（UI-391） | `background::Job`（`remote-login-read`・`remote-login-set`・`remote-login-repair`）。Windows は今の利用者の `Run` の値、macOS はその人の LaunchAgents のファイルと `launchctl`。窓は `login::System` を呼ばない | 入・切の結果と、変えられなかった理由 |
 | ほかの PC が操作する曲（ホスト側、ARC-063） | ほかの PC の編集は `Song::run_filled`（`ensure_inline` で窓の Session の handler を拒む）でメモリーの曲に行う。保存・開く・取り込みなど worker が行う命令は、窓があるときは `io_command` から既存の Session worker。窓の無いホスト（試験・撮影）だけ、その場で `run_and_persist`。下書きと自動保存は操作されている間も `keep_beat` が続け（`paints_from_caches` で分け、`input_blocked` では止めない）、下書きを作る間に来た編集は受け付けの列で待つ（`the_host_keeps_a_draft_of_what_is_edited_from_here`）。再生・停止・位置はメモリーとエンジンへの命令だけ。音のタップの受け渡しはメモリーの slot。プリセットの一覧の問い合わせは Session のキャッシュが答える | 1 手の受付と完了 |
-| ほかの PC の曲を操作する側の写し（ARC-064） | 写しの編集は `Song::run` の共通の境界でメモリー上の写しに行い、同じ引数でホストへ送る。ホストの新しい曲への作り直しも同じ。保存・開く・取り込みなどは写しでは行わず、ホストへ送るか拒む。つまみの一覧（PLG-080）の値・電源も同じ `run_command` の dispatcher | 受付と、ホストが返した曲。一覧の検索・値の欄に打っている間（`remote_field`）は MCP の受付を待たせる（`a_request_from_outside_keeps_what_is_half_typed_in_the_list`） |
+| ほかの PC の曲を操作する側の写し（ARC-064） | 写しの編集は `Song::run` の共通の境界でメモリー上の写しに行い、同じ引数でホストへ送る。ホストの新しい曲への作り直しも同じ。保存・開く・取り込みなどは写しでは行わず、ホストへ送るか拒む。つまみの一覧（PLG-080）の値・電源も同じ `run_command` の dispatcher | 受付と、ホストが返した曲。一覧の検索・値の欄の入力（`remote_field`）を MCP の編集後も保つ（`a_request_from_outside_keeps_what_is_half_typed_in_the_list`） |
 | 別の PC で開いたままの曲の印（PRJ-036） | 開く前の印は 1 回ごとの専用の糸（`elsewhere::Ahead::of`）で読み、読めないフォルダーでも「中止」が効く。開いている間は Session ごとの糸（`holder::watch`）が 2 秒ごとに、曲のフォルダーの一覧と印の大きさ・時刻を見て、変わった印だけを読む。書く直前の確認は、書く worker が 1 秒まで待つ。前の PC への頼みは `remote::net` の糸 | 窓は糸が最後に見た印（`Session::taken`）と頼みの進みを、メモリーで読むだけ。下書きと印を書いて曲を離すのは曲の worker |
 | 後から届いた音声（PRJ-036） | ブラウザーの「プール」と同じ 1 秒ごとの一覧の worker が、大きさと時刻を一緒に返す。読み直しと組み直しは初めの準備と同じ worker | 前の一覧と違う時だけ、組めなかったトラックのファイルを比べる |
 | ほかの PC との音の受け渡し（ENG-082、ARC-064） | ホストでは聞こえている音の読み出し・Opus への変換・datagram の送信を、手元では受信・出力への受け渡し（`remote_audio::Player::pump`）と出力の開閉を、`remote::sound` の専用の糸（`remote sound out`・`remote sound in`）で行う。待つのは糸の中の `sleep` だけ。窓は糸を始めて止め（終わりは `join`）、出力の種類・溜めの上限を渡し、糸が出した位置と統計をメモリーで読むだけ。共有の mutex は写しの間だけ握る。装置を開いていなければ糸を作らない | 両側の画面を 1 歩 50 ms・200 ms の停止にしても、捨てた枠・途切れが 0（`the_host_s_sound_has_no_gap_while_both_screens_step_slowly_or_stall`）。曲の切り替え・言い渡し・切断で糸が残らない（`no_sound_thread_outlives_a_song_switched_or_the_song_taken_back`・`cut_here_while_the_host_plays_ends_both_sound_threads`） |
@@ -105,7 +105,7 @@ cleanup・グルーヴ・通知・外部監視・クラッシュ記録・更新�
 
 `--ui-io-inventory` の安定した集計は [ui-io-audit.tsv](ui-io-audit.tsv) に記録する。
 
-MCP-009: 人の操作中に見るだけの Read に答える `ai/mod.rs` の `read_beside_person` で、`run_and_persist` が 1 つ増えた。窓のある通常の画面では Session の worker で読み（`saving.rs` の `read_on_worker`）、この呼び出しは窓の無い試験と offline の道だけで走る。保存はしない。
+MCP-009・MCP-010 では、見るだけの Read を操作中も `read_beside_person` で処理する。通常の画面は `read_on_worker` で Session を一時的に渡し、窓のない試験とオフライン時だけ `run_and_persist` を直接呼ぶ。曲は保存しない。
 
 AI-038: `run_and_persist` は `project.json` を書かなくなった（`save` の引数を外した）。曲のファイルを書くのは、命令そのものが `project.save`・`project.save-as` のときだけ。窓の worker（`saving.rs` の `save_worker`）でも同じで、プラグインの状態を先に取るのは `io_command::captures` に載った命令だけになった。
 
@@ -147,8 +147,8 @@ PRJ-030 の準備結果と同じく、worker は結果を返し、採否は UI �
 
 | 入口・結果 | 優先順位と採用条件 | 確認 |
 |---|---|---|
-| 接続 MCP → Session 引渡し | `interaction.rs` の `human_interaction_active` を受付の最初に判定し、操作中は明示的な busy を返す。保存・曲の置換・選択や表示や再生を変える Read も同じ境界を通す。見るだけの Read（`ai/mod.rs` の `LOOKS_ONLY`。`ops.list`・`ops.schema` を含む）だけは操作中も答える（MCP-009）: 曲・選択・表示・音を変えないので人の操作と食い違わず、Session は再スキャンと同じ静かな道で worker を一時だけ訪れ、画面のメニュー・パレット・ロール・鍵盤・つまみの段を閉じず、結果を画面に出さない。その間の入力は捨てずに待たせる | ノート移動・長さ変更、確定と Undo、鍵盤保持に加え、パレット検索・引数フォーム・メニューの名前変更と検索・設定・リスト検索・トラック名の確定済み文字と IME 未確定文字を保持し、終了後の再試行が成功する。楽器窓を開いた間などに見るだけの Read が答え、同じ状態を保ち、書くコマンドは busy で断る |
-| 初回下書き・外部変更の自動採用 | 同じ操作中判定を共有する。文字入力・フォーカス中の数値欄、実 drag・pan・ruler・各境界やミキサー・ブラウザーの drag、鍵盤、開いたメニュー・設定・楽器やプラグイン窓、OS ファイル選択は開始・採用を待つ | 入力・表示・pointer の所有者をまとめた拒否試験。外部変更は既存の request 番号・model・保存 fingerprint の照合も維持 |
+| 接続 MCP → Session 引渡し | `gesture_active` がドラッグ・押下・ホイール・文字変換を検出すると、曲ごとに編集と画面・音を変える Read を受付順に待たせる。見るだけの `LOOKS_ONLY` は先に答える。終了・曲の交替で待機を中止する。保存・復元の問い、読込・保存中、遠隔操作中は編集を断る | 開いた窓と入力中の文字・選択を保ち、対象を削除したときだけ閉じる。つまみの変更は AI の編集の前に確定する |
+| 初回下書き・外部変更の自動採用 | 下書きは窓や入力欄が開いたままでも作る。外部変更は曲の交替で選択・窓・入力が消えるので、`other_busy` で開いた窓や欄も待つ | Channel Editor を開いたまま下書きを作り、外部変更には従来の照合も維持する |
 | グルーヴ read → 自動選択 | `Intent::accepts` に曲・世代・要求時の editor と設定・外部グルーヴの照合を集約。後の設定操作・editor 選択・再ドロップは古い適用権を失わせる | Groove(false)、Clip、Preset、External、同じ値へ戻す操作、editor の再選択。古い成功も失敗も新しい設定・通知を上書きしない |
 | OS ファイル・フォルダー・設定の選択 | 3つの native prompt 継続を `PickerIntent` の曲と世代で照合する。古い返答は新しい予約を解除しない。選択中の MCP と自動採用も保留する | 古い返答と新しい予約の競合、曲の置換後の返答拒否、終了後の予約解除を OS の窓なしで確認 |
 | Browser 設定再読込 | 保存先に加え、要求時の編集世代を照合する。後の設定操作があれば古い成功・失敗を捨て、受付済み保存の後に再取得する | 応答が完成した後の A→B→A 操作でも古い値を採らない。保存後の再読込で未読の別項目も保持する |
@@ -166,7 +166,7 @@ helper の本体だけが変わる場合も件数照合では検出できない�
 
 文字入力の所有者は `interaction.rs` に置く。GPUI の登録・文字更新・未確定文字の解除は
 同じ `ImeTarget` を使い、列挙型の分岐は全種類を記述する。数値欄と検索欄を含む外部要求の保護も
-このモジュールで決める。通常のトラック選択や表示中の録音パネルだけでは操作中にしない。
+このモジュールで決める。`has_open_surface` は窓・メニュー・設定・パネルのフォーカス・ファイル選択・入力欄を扱い、`gesture_active` は手を離すか変換を終えるまでの操作を扱う。
 保存失敗の通知だけで明示的な MCP の再試行を拒否しない。外部変更の自動採用は、
 同じモジュールの `other_busy` で従来どおり警告中も待つ。
 `interaction_coverage` 試験は UI の入力型（Field・Typing・Form・Ask・Search・Palette・PickList）、
@@ -179,9 +179,8 @@ Screen 内に文字更新の独自分岐を戻す変更も試験で拒否する�
 
 `device_window.rs` の文字入力は main の `Screen` と同じ `Studio::ime_target`・
 `ime_replace`・`ime_unmark` を使う。機器の数値欄の確定文字と未確定文字は Studio に保持し、
-独立窓の callback が表示範囲を戻した後も外部要求から保護する。独立 CE は popup を
-GPUI のビューに保持するため、開いている間は `human_interaction_active` の対象にする。
-MCP の Read が busy を返して入力と CE を保ち、閉じた後の再試行が成功する試験を加えた。
+独立窓のコールバックが戻った後も変換を待つ。独立した Channel Editor はメニューをビューに持つので、外部変更の自動採用は窓が閉じるまで待つ。
+AI の編集・読み取り中は 200 ミリ秒を超えてもドラッグを放さず、メインの窓と独立窓のどちらも、ポインター・キーの押し離し・変換と確定を含む文字入力・ホイール・ファイルのドロップを `HeldInput` に預ける。Session が戻ると各窓で届いた順に入力を反映し、ドラッグなどが始まれば終わるまで次の編集を待たせる。外からファイルをかざしただけでは待たせない。画面からのトラック一覧の読み直しはドラッグ終了後に始める。
 入力経路の監査は `Screen` と `DeviceWindow` の両方を走査する。
 
 VST 共通バーからの電源・プリセット読込・Sidechain の3か所の `run_command` は、

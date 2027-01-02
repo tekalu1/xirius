@@ -777,8 +777,8 @@ pub struct Studio {
     pub(crate) late_pull: Option<xirius_session::plugins::StatePull>,
     /// The plug-ins have just answered: the copy or the paste runs without asking again.
     pub(crate) inserts_read: bool,
-    /// A wait was dropped with its song: the input held for it goes too (MIX-045).
-    pub(crate) held_input_dropped: std::cell::Cell<bool>,
+    /// Shared with each window that has input waiting for this song.
+    pub(crate) pending_input: std::rc::Rc<()>,
     /// The levels of the inputs of the armed tracks (REC-002).
     pub inputs: crate::inmeter::InputMeters,
     /// Tracks whose Comp and take rows are open under the track (REC-005). They start folded:
@@ -1006,7 +1006,7 @@ impl Studio {
             draft_pull: None,
             late_pull: None,
             inserts_read: false,
-            held_input_dropped: std::cell::Cell::new(false),
+            pending_input: Default::default(),
             inputs: crate::inmeter::InputMeters::default(),
             takes_open: HashSet::new(),
             comp_sel: None,
@@ -3089,6 +3089,9 @@ impl Studio {
         closing: Result<Option<xirius_session::cleanup::Closed>, String>,
         deferred: bool,
     ) {
+        self.song.cancel_waiting_ai();
+        // Every window discards its queue, even if ids repeat in the new song.
+        self.pending_input = Default::default();
         // The song that was left had nothing in it: its draft is not kept.
         self.drop_abandoned_draft();
         // A song is open: the start screen is done (UI-350).

@@ -367,6 +367,30 @@ fn free(to: &Path, own: Option<&Path>) -> CmdResult<()> {
     )))
 }
 
+/// All AI preset formats keep the previous file, even on explicit overwrite.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Save<'a> {
+    pub dry: bool,
+    pub trash: Option<&'a crate::cleanup::Trash>,
+}
+
+impl Save<'_> {
+    pub(crate) fn put(self, own: Option<&Path>, to: &Path, data: &[u8]) -> CmdResult<()> {
+        if self.dry {
+            return Ok(());
+        }
+        if let Some(trash) = self.trash {
+            let old = own.unwrap_or(to);
+            if old.is_file() {
+                trash(old).map_err(CmdError::conflict)?;
+            }
+            atomic_write(to, data)
+        } else {
+            put_file(own, to, data)
+        }
+    }
+}
+
 /// Writes `data` as the file `to`; `own` is the preset's file until now (`None`: a new one).
 /// The data goes to a temporary file and is renamed over, so a failed write leaves the old
 /// file whole; a move to another name (a change of the letter case only, too) is one rename.
@@ -915,8 +939,9 @@ pub(crate) fn run(
     catalog: &Catalog,
     name: &str,
     a: &Args,
-    dry: bool,
+    write: Save<'_>,
 ) -> CmdResult<(Output, Edits)> {
+    let dry = write.dry;
     // The app copies the factory presets when it starts; a session with no app (the CLI,
     // MCP) does it on the first save or load. A command that only reads writes nothing, and
     // the save's own write says when the folder cannot be written.
@@ -925,7 +950,7 @@ pub(crate) fn run(
     }
     let (entries, skipped) = stored(dir);
     match name {
-        "preset.save" => save(dir, song, project, &entries, a, dry),
+        "preset.save" => save(dir, song, project, &entries, a, write),
         "preset.list" => list(dir, catalog, &entries, &skipped, a),
         "preset.load" => load(dir, song, project, catalog, &entries, a, dry),
         "preset.remove" | "preset.rename" => {
@@ -982,10 +1007,11 @@ fn save(
     project: &Project,
     entries: &[Entry],
     a: &Args,
-    dry: bool,
+    write: Save<'_>,
 ) -> CmdResult<(Output, Edits)> {
+    let dry = write.dry;
     if let Some(kind) = ChainKind::of(a.str("kind")?) {
-        return save_chain(dir, song, project, entries, a, dry, kind);
+        return save_chain(dir, song, project, entries, a, write, kind);
     }
     let tid: TrackId = a.id("track")?;
     let kind = kind_arg(a, "kind")?;
@@ -1037,9 +1063,7 @@ fn save(
     let (own, to) = target(&same, &name, "この機器", a.flag("overwrite"), |n| {
         path_of(dir, kind, &device, n)
     })?;
-    if !dry {
-        put_file(own, &to, &to_bytes(&preset.to_value())?)?;
-    }
+    write.put(own, &to, &to_bytes(&preset.to_value())?)?;
     // The device is at the preset it was saved as: its tag names it (UI-332).
     let edits = if dry || x.preset.as_deref() == Some(name.as_str()) {
         Vec::new()
@@ -1119,9 +1143,10 @@ fn save_chain(
     project: &Project,
     entries: &[Entry],
     a: &Args,
-    dry: bool,
+    write: Save<'_>,
     kind: ChainKind,
 ) -> CmdResult<(Output, Edits)> {
+    let dry = write.dry;
     let tid: TrackId = a.id("track")?;
     let name = preset_name(a, "name")?;
     let of: Option<AnyId> = a.opt_id("of")?;
@@ -1146,9 +1171,7 @@ fn save_chain(
     let (own, to) = target(&same, &name, "この種類", a.flag("overwrite"), |n| {
         chain_path(dir, kind, n)
     })?;
-    if !dry {
-        put_file(own, &to, &to_bytes(&preset.to_value())?)?;
-    }
+    write.put(own, &to, &to_bytes(&preset.to_value())?)?;
     let mut message = format!(
         "プリセット「{name}」を保存{}",
         if dry { "します" } else { "しました" }

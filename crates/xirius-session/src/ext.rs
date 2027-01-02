@@ -637,7 +637,7 @@ impl SessionExt {
             None => writes.clone(),
         };
         // An export of the same names takes the place of the ones that wrote them (EXP-019):
-        // their files go to the recycle bin, unless written over in place (--overwrite), and
+        // their files go to the recycle bin, unless a person chose --overwrite, and
         // their lines leave the list when this one is done.
         let replaces = self.replacing(cx, args, update.as_deref(), &writes, &rewritten)?;
         if update.is_none()
@@ -747,7 +747,7 @@ impl SessionExt {
 
     /// The exports an export writing `writes` takes the place of (EXP-019): the one updated,
     /// and those whose files it all writes again. The files of `rewritten` there now go to the
-    /// recycle bin, unless written over in place (--overwrite); with --numbered nothing is
+    /// recycle bin, unless a person chose --overwrite; with --numbered nothing is
     /// replaced.
     fn replacing(
         &self,
@@ -770,7 +770,7 @@ impl SessionExt {
                     replaces.push(id);
                 }
             }
-            if !args.flag("overwrite") {
+            if cx.author.is_ai() || !args.flag("overwrite") {
                 for f in rewritten.iter().filter(|f| f.is_file()) {
                     (self.trash)(f).map_err(CmdError::conflict)?;
                 }
@@ -1870,6 +1870,10 @@ impl Extension for SessionExt {
         dry: bool,
     ) -> CmdResult<Output> {
         self.adopt();
+        let save = |trash| crate::xpreset::Save {
+            dry,
+            trash: cx.author.is_ai().then_some(trash),
+        };
         match def.name {
             n if crate::xpreset::browser::NAMES.contains(&n) => {
                 let dir = self.presets.clone().unwrap_or_else(crate::xpreset::dir);
@@ -1892,13 +1896,13 @@ impl Extension for SessionExt {
                     &catalog,
                     n,
                     args,
-                    dry,
+                    save(&self.trash),
                 )?;
                 self.pending.extend(edits);
                 Ok(output)
             }
             n if crate::preset::NAMES.contains(&n) => {
-                let (output, edits) = crate::preset::run(cx, args, n, dry)?;
+                let (output, edits) = crate::preset::run(cx, args, n, save(&self.trash))?;
                 self.pending.extend(edits);
                 Ok(output)
             }
@@ -1928,7 +1932,15 @@ impl Extension for SessionExt {
                         self.device_preset_cache.read(dir, cx.project.clone(), args),
                     ));
                 }
-                let run = crate::xpreset::run(&dir, cx.dir, cx.project, &catalog, n, args, dry);
+                let run = crate::xpreset::run(
+                    &dir,
+                    cx.dir,
+                    cx.project,
+                    &catalog,
+                    n,
+                    args,
+                    save(&self.trash),
+                );
                 if !dry && n != "preset.list" {
                     self.device_preset_cache.stale();
                 }

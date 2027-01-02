@@ -110,6 +110,8 @@ fn path_text(p: &Path) -> String {
 }
 
 pub struct Song {
+    // Jobs belong to this song, not the window. Session handoffs keep them here.
+    pub(crate) waiting_ai: std::collections::VecDeque<xirius_mcp::Job>,
     #[cfg(test)]
     pub(crate) places_file: Option<PathBuf>,
     files: std::cell::RefCell<files::Reads>,
@@ -1240,6 +1242,7 @@ impl Song {
         // design-lint: allow(ui-blocking-io) PRJ-030/031: memory-only snapshot/queue; producers release this mutex before I/O.
         let windowed = io.lock().unwrap_or_else(|e| e.into_inner()).is_windowed();
         Song {
+            waiting_ai: Default::default(),
             #[cfg(test)]
             places_file,
             files: Default::default(),
@@ -1546,8 +1549,19 @@ fn app_ext(settings: xirius_prefs::Shared, root: Option<PathBuf>) -> xirius_sess
     }
 }
 
+impl Song {
+    pub(crate) fn cancel_waiting_ai(&mut self) {
+        for job in self.waiting_ai.drain(..) {
+            job.answer(Err(xirius_core::CmdError::conflict(
+                "曲を閉じるため、待機中の操作を中止しました",
+            )));
+        }
+    }
+}
+
 impl Drop for Song {
     fn drop(&mut self) {
+        self.cancel_waiting_ai();
         // A scan this song started writes its list in the test's folder as it ends: the folder
         // goes only after that.
         #[cfg(test)]

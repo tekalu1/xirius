@@ -24,13 +24,17 @@ struct Client {
 
 impl Client {
     fn start(tag: &str) -> Self {
+        Self::with_level(tag, "save")
+    }
+
+    fn with_level(tag: &str, level: &str) -> Self {
         let dir =
             std::env::temp_dir().join(format!("xirius-mcp-session-{}-{tag}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let mut s = xirius_core::Session::create(&dir, xirius_core::Project::new("MCP")).unwrap();
         s.run(
             "ai.permission.set",
-            json!({"level": "save"}).as_object().unwrap(),
+            json!({"level": level}).as_object().unwrap(),
             &xirius_core::session::RunOptions::human(),
         )
         .unwrap();
@@ -42,6 +46,8 @@ impl Client {
             .arg(&dir)
             .env("XIRIUS_PLUGIN_CACHE", dir.join("plugins.json"))
             .env("XIRIUS_CONFIG_DIR", dir.join("config"))
+            .env("XIRIUS_TRASH_DIR", dir.join("trash"))
+            .env("XIRIUS_PRESETS", dir.join("presets"))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
@@ -610,4 +616,154 @@ fn compare_draft_through_mcp() {
     assert_eq!(pair["renders"][1]["revision"], edit["result_revision"]);
     assert_eq!(pair["renders"][1]["signal"], true);
     c.call("ai_request_end", json!({}));
+}
+
+#[test]
+fn edit_permission_writes_files_and_undoes_deletion_over_stdio() {
+    let mut c = Client::with_level("edit", "edit");
+    let made = c.call(
+        "track_add_with-instrument",
+        json!({"name":"Keys","instrument":"Sampler"}),
+    );
+    let t = &made["id"];
+    c.call("clip_add_midi", json!({"track":t, "at":0, "bars":1}));
+    let out = c.dir.join("mix.wav");
+    let trash = c.dir.join("trash");
+    std::fs::write(&out, b"previous mix").unwrap();
+    let job = c.call("export_mixdown", json!({"out":out,"overwrite":true}));
+    let done = c.poll("export_status", json!({"job":job["job"]}), |v| {
+        v["state"] != "running"
+    });
+    assert_eq!(done["state"], "done", "{done}");
+    assert_eq!(
+        std::fs::read(trash.join("mix.wav")).unwrap(),
+        b"previous mix"
+    );
+    assert!(out.is_file());
+
+    let plugin = c.dir.join("portable.json");
+    std::fs::write(&plugin, b"old preset").unwrap();
+    c.call(
+        "plugin_preset_save",
+        json!({"id":made["plugin"],"file":plugin}),
+    );
+    assert_eq!(
+        std::fs::read(trash.join("portable.json")).unwrap(),
+        b"old preset"
+    );
+    for (tool, name) in [("preset_save", "First"), ("browser_preset_save", "Second")] {
+        let mut args = json!({"name":name,"kind":"instrument","track":t,"of":made["plugin"]});
+        let saved = c.call(tool, args.clone());
+        let file = PathBuf::from(saved["file"].as_str().unwrap());
+        let old = std::fs::read(&file).unwrap();
+        let collision = c.request("tools/call", params(tool, args.clone()));
+        assert_eq!(
+            collision["result"]["structuredContent"]["error"]["code"], "conflict",
+            "{collision}"
+        );
+        assert_eq!(std::fs::read(&file).unwrap(), old);
+        args["overwrite"] = json!(true);
+        c.call(tool, args);
+        assert!(file.is_file());
+        assert_eq!(
+            std::fs::read(trash.join(file.file_name().unwrap())).unwrap(),
+            old
+        );
+    }
+
+    let list = c.call("browser_preset_list", json!({}));
+    let entry = list["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["name"] == "Second")
+        .unwrap();
+    let args = json!({"entry":entry["id"],"name":"Copy","overwrite":true});
+    let copied = c.call("browser_preset_copy", args.clone());
+    let file = PathBuf::from(copied["file"].as_str().unwrap());
+    let old = std::fs::read(&file).unwrap();
+    c.call("browser_preset_copy", args);
+    assert_eq!(
+        std::fs::read(trash.join(file.file_name().unwrap())).unwrap(),
+        old
+    );
+
+    let before = c.call("track_list", json!({}));
+    c.call("track_delete", json!({"ids":[t]}));
+    assert_ne!(c.call("track_list", json!({})), before);
+    c.call("history_undo", json!({}));
+    assert_eq!(c.call("track_list", json!({})), before);
+
+    let file = c.dir.join("untouched.txt");
+    std::fs::write(&file, b"stay").unwrap();
+    for (name, args) in [
+        ("project.cleanup", json!({})),
+        ("project.save", json!({})),
+        ("file.trash", json!({"path":file})),
+        ("ai.permission.set", json!({"level":"save"})),
+    ] {
+        let r = c.request("tools/call", params(name, args));
+        assert_eq!(
+            r["result"]["structuredContent"]["confirmation_required"], true,
+            "{name}: {r}"
+        );
+    }
+    assert!(file.exists());
+}
+
+#[test]
+fn edit_exports_keep_previous_files_even_with_overwrite() {
+    let mut c = Client::with_level("edit-exports", "edit");
+    let t = sounding_track(&mut c);
+    let clip = c.call("clip_add_midi", json!({"track":t,"at":0,"bars":1}))["id"].clone();
+    c.call("note_add", json!({"clip":clip,"at":0,"pitch":60}));
+    let trash = c.dir.join("trash");
+    for (tool, name, mut args) in [
+        ("export_midi", "keys.mid", json!({"overwrite":true})),
+        ("export_dawproject", "song.dawproject", json!({})),
+        (
+            "export_selection",
+            "part.wav",
+            json!({"ids":[clip],"overwrite":true,"background":false}),
+        ),
+    ] {
+        let file = c.dir.join(name);
+        std::fs::write(&file, b"previous").unwrap();
+        args["out"] = json!(file);
+        c.call(tool, args);
+        assert_eq!(std::fs::read(trash.join(name)).unwrap(), b"previous");
+        assert!(file.is_file());
+    }
+    let dir = c.dir.join("stems");
+    c.call(
+        "export_stems",
+        json!({"dir":dir,"overwrite":true,"background":false}),
+    );
+    let file = std::fs::read_dir(&dir)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let old = std::fs::read(&file).unwrap();
+    let job = c.call("export_stems", json!({"dir":dir,"overwrite":true}));
+    let done = c.poll("export_status", json!({"job":job["job"]}), |v| {
+        v["state"] != "running"
+    });
+    assert_eq!(done["state"], "done", "{done}");
+    assert_eq!(
+        std::fs::read(trash.join(file.file_name().unwrap())).unwrap(),
+        old
+    );
+    let updated = c.call("export_update", json!({"job":job["job"],"background":true}));
+    let done = c.poll("export_status", json!({"job":updated["job"]}), |v| {
+        v["state"] != "running"
+    });
+    assert_eq!(done["state"], "done", "{done}");
+    assert_eq!(
+        std::fs::read(trash.join(format!("2-{}", file.file_name().unwrap().to_string_lossy())))
+            .unwrap(),
+        old
+    );
+    assert!(file.is_file());
 }

@@ -156,6 +156,9 @@ fn each_level_answers_the_ai_over_mcp_and_says_why() {
         "the proposal says how many notes: {last:?}"
     );
 
+    let (v, error) = wire.call(&mut s, "export_mixdown", json!({"dry_run": true}));
+    assert!(error && why(&v).contains("「編集」以上"), "{v}");
+
     // 編集: the edit lands as the AI's; saving is refused with the reason.
     set_level(&mut s, &g, AiPermission::Edit);
     let (v, error) = wire.call(&mut s, "note_transpose", transpose.clone());
@@ -165,12 +168,12 @@ fn each_level_answers_the_ai_over_mcp_and_says_why() {
     assert!(error, "{v}");
     assert_eq!(v["error"]["code"], "denied", "{v}");
     assert!(
-        why(&v).contains("保存には「編集と保存・書き出し」の権限が必要です"),
+        why(&v).contains("この操作には「編集と保存」の権限が必要です"),
         "{v}"
     );
     assert!(s.song.session().is_dirty(), "編集 does not save");
 
-    // 編集と保存・書き出し: saving runs.
+    // 編集と保存: saving runs.
     set_level(&mut s, &g, AiPermission::Save);
     let (v, error) = wire.call(&mut s, "project_save", json!({}));
     assert!(!error, "{v}");
@@ -266,7 +269,7 @@ fn the_popover_shows_the_levels_and_copies_where_to_connect() {
             ("オフ", false),
             ("読み取りのみ", false),
             ("編集", true),
-            ("編集と保存・書き出し", false),
+            ("編集と保存", false),
         ]
     );
     // No server: nothing to copy.
@@ -316,8 +319,8 @@ fn the_levels_name_the_user_not_a_person() {
         [
             "AI からの操作をすべて拒否します",
             "変更は実行せず、ドライランの結果を返します",
-            "保存と書き出しはユーザーが行います",
-            "AI も保存と書き出しを行えます",
+            "曲の編集・書き出しとプリセットの保存ができます",
+            "曲の保存やファイルの整理もできます",
         ]
     );
     for line in about.iter().chain([&READ_ONLY, &READ_ONLY_PLAN]) {
@@ -523,4 +526,56 @@ fn endpoint_token_is_absent_from_preferences_and_their_public_command() {
     assert!(!text.contains(&secret) && !text.contains(&admin));
     drop(jobs);
     server.stop();
+}
+
+#[test]
+fn edit_permission_writes_files_and_undoes_deletion_in_the_app() {
+    let tmp = crate::shot::TestFolder::new("xirius-ui-edit-files-");
+    let (mut s, g) = studio();
+    s.song
+        .session_mut()
+        .save_as(tmp.path().join("song"))
+        .unwrap();
+    set_level(&mut s, &g, AiPermission::Edit);
+    let mut wire = Wire::new();
+    let (preview, error) = wire.call(&mut s, "view.export-run", json!({"dry_run":true}));
+    assert!(!error && preview["decision"].is_null(), "{preview}");
+    let out = tmp.path().join("mix.wav");
+    let (v, error) = wire.call(
+        &mut s,
+        "export_mixdown",
+        json!({"out":out,"range":"custom","from":0,"to":960,"background":false}),
+    );
+    assert!(!error && v["decision"].is_null(), "{v}");
+    assert!(out.is_file(), "{v}");
+    let (v, error) = wire.call(
+        &mut s,
+        "track_add_with-instrument",
+        json!({"name":"Keys","instrument":"Sampler"}),
+    );
+    assert!(!error, "{v}");
+    let t = &v["data"]["id"];
+    let (saved, error) = wire.call(
+        &mut s,
+        "preset_save",
+        json!({"name":"Test","kind":"instrument","track":t,"of":v["data"]["plugin"]}),
+    );
+    assert!(!error && saved["decision"].is_null(), "{saved}");
+    assert!(std::path::Path::new(saved["data"]["file"].as_str().unwrap()).is_file());
+    let before = s.project().content_hash();
+    let (deleted, error) = wire.call(&mut s, "track_delete", json!({"ids":[t]}));
+    assert!(!error && deleted["decision"].is_null(), "{deleted}");
+    assert_ne!(s.project().content_hash(), before);
+    wire.call(&mut s, "history_undo", json!({}));
+    assert_eq!(s.project().content_hash(), before);
+    for (tool, args) in [
+        ("project_save", json!({})),
+        ("file_trash", json!({"path":out})),
+        ("ai_permission_set", json!({"level":"save"})),
+    ] {
+        let (v, error) = wire.call(&mut s, tool, args);
+        assert!(error, "{v}");
+        assert_eq!(v["error"]["code"], "denied", "{v}");
+    }
+    assert!(out.exists());
 }

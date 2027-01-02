@@ -1055,24 +1055,27 @@ fn key_down(key: &str) -> gpui::PlatformInput {
 fn type_held(s: &Studio, held: &mut HeldInput, text: &str) {
     for ch in text.chars() {
         let ch = ch.to_string();
-        assert!(held.hold(s.input_hold(), Held::Event(key_down(&ch))));
-        assert!(held.hold(s.input_hold(), Held::Text(None, ch)));
+        assert!(held.queue(s, Held::Event(key_down(&ch), None)).is_none());
+        assert!(held.queue(s, Held::Text(None, ch)).is_none());
     }
-    assert!(held.hold(s.input_hold(), Held::Event(key_down("enter"))));
+    assert!(
+        held.queue(s, Held::Event(key_down("enter"), None))
+            .is_none()
+    );
 }
 
 /// What waited comes in, in order, as the screen lets it through again: a key to the keys of
 /// the window, text to the field.
 fn let_through(s: &mut Studio, g: &Geometry, held: &mut HeldInput) {
-    for h in held.release(s.input_hold()) {
+    for h in held.release(s) {
         match h {
-            Held::Event(gpui::PlatformInput::KeyDown(k)) => {
+            Held::Event(gpui::PlatformInput::KeyDown(k), _) => {
                 if !s.field_keys(g, &k.keystroke.key, None, Mods::NONE) {
                     s.edit_key(g, &k.keystroke.key, Mods::NONE);
                 }
             }
             Held::Text(range, text) => s.ime_replace(range, &text, false),
-            Held::Event(_) => {}
+            _ => {}
         }
     }
 }
@@ -1112,7 +1115,7 @@ fn ui_326_a_value_typed_while_the_undo_runs_on_the_worker_goes_in() {
         typed,
         "nothing reaches the field meanwhile"
     );
-    assert!(held.release(s.input_hold()).is_empty(), "it waits");
+    assert!(held.release(&s).is_empty(), "it waits");
     crate::review_io_tests::finish(&mut s);
     assert_eq!(plain(&s, t, "b3_on"), 1.0, "put back");
     assert_eq!(cursor(&s), c0);

@@ -68,7 +68,7 @@ fn config(dir: &Path) -> ExtConfig {
 
 /// The recycle bin of the tests: `<tmp>/bin`, so a file an export replaces is kept there and
 /// nothing is sent to the person's own.
-fn extras(tmp: &Path) -> ExtExtras {
+pub(super) fn extras(tmp: &Path) -> ExtExtras {
     let bin = tmp.join("bin");
     ExtExtras {
         trash: Some(Arc::new(move |p: &Path| {

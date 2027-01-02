@@ -102,11 +102,27 @@ impl Saving {
         }
     }
 
+    // An edit or look lends the session to its owner. Even after 200 ms
+    // the window must replay a press, motion and release together (#278).
+    pub(crate) fn borrows_session(&self) -> bool {
+        !self.close_when_done
+            && !self.explicit_retry
+            && self.leaving.is_none()
+            && self.target.is_none()
+            && (self.mcp.is_some()
+                || self
+                    .command
+                    .as_ref()
+                    .is_some_and(|c| c.0 == "browser.preset.list"))
+    }
+
     pub fn defers_input(&self) -> bool {
         self.target.is_none() && self.leaving.is_none() && !self.veil()
     }
     pub fn veil(&self) -> bool {
-        crate::wait::now().saturating_duration_since(self.since) >= crate::wait::OVERLAY_AFTER
+        !self.borrows_session()
+            && crate::wait::now().saturating_duration_since(self.since)
+                >= crate::wait::OVERLAY_AFTER
     }
     /// Only a look at the song (MCP-009): the session is with the worker, and nothing of the
     /// song is written, now or once it is back.
@@ -799,7 +815,7 @@ impl Studio {
     }
 
     /// Only the session goes to the worker: nothing on the screen is closed or cleared for it,
-    /// as nothing is saved. Only if it outlasts the veil do the keys and the roll let go.
+    /// as nothing is saved. Only an explicit rescan can bring up a veil and release input.
     fn quiet_on_worker(&mut self, command: SaveCommand, mcp: Option<McpSave>) {
         let progress = Arc::new(SaveProgress::default());
         let work =
@@ -940,12 +956,14 @@ impl Studio {
         if close_when_done {
             self.window_ask = None;
         }
-        self.popup = None;
-        self.palette = None;
+        if mcp.is_none() {
+            self.popup = None;
+            self.palette = None;
+            self.roll.cancel();
+            self.pc_keys_release();
+            self.sound_roll_audition();
+        }
         self.clear_error();
-        self.roll.cancel();
-        self.pc_keys_release();
-        self.sound_roll_audition();
         let draft = self
             .song
             .is_draft()
@@ -1106,7 +1124,7 @@ impl Studio {
     }
 
     pub(crate) fn poll_saving(&mut self) -> bool {
-        let changed = self.poll_saving_work();
+        let changed = self.poll_saving_work() || self.poll_waiting_ai();
         if let Some((told, saved)) = self.keep.left_told.take() {
             match &mut self.toast {
                 // A mix written says so, with its buttons, and this after it.
@@ -1614,6 +1632,7 @@ impl Studio {
     /// checked once more, while the window is still there (UI-282); it is started only by
     /// [`Studio::commit_close`], right before the window goes.
     pub(crate) fn request_close(&mut self) -> bool {
+        self.song.cancel_waiting_ai();
         self.close_ready() && self.prepare_install()
     }
 

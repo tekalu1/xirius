@@ -23,8 +23,7 @@ use crate::persist::result_json;
 pub enum Scope {
     /// Only commands that look (`Risk::Read`).
     Read,
-    /// Everything but the human-only commands. Deleting and saving still wait
-    /// for a person's answer (OPEN-04); the session decides.
+    /// Everything but human-only commands, subject to session permissions (OPEN-04).
     Edit,
 }
 
@@ -107,19 +106,19 @@ fn entry_tool(name: &'static str) -> Value {
             false,
         ),
         EDIT_TOOL => (
-            "曲を編集するコマンド（risk が write）を名前で実行します。保存と書き出しは run_guarded、削除は run_destructive です。\
+            "曲を編集するコマンド（risk が write）を名前で実行します。窓を開いたまま編集できます。ドラッグや文字変換などの間は順番に待ちます。保存と書き出しは run_guarded、削除は run_destructive です。\
              args には dry_run・request_key・wait_ms も渡せます。コマンドは ops_list で、引数は ops_schema で調べます",
             false,
             false,
         ),
         GUARDED_TOOL => (
-            "曲の保存とファイルの書き出し（risk が guarded）を名前で実行します。「編集と保存・書き出し」の権限か、ユーザーの承認が必要です（結果に confirmation_required と decision が付きます）。\
+            "曲の保存とファイルの書き出し（risk が guarded）を名前で実行します。書き出しとプリセットの保存・コピーは「編集」で実行できます。曲の保存などには「編集と保存」の権限か、CLI でのユーザーの承認が必要です（結果に confirmation_required と decision が付きます）。\
              args には dry_run・request_key・wait_ms も渡せます。コマンドは ops_list で、引数は ops_schema で調べます",
             false,
             false,
         ),
         _ => (
-            "削除を伴うコマンド（risk が destructive）を名前で実行します。ユーザーの承認を待つことがあります（結果に confirmation_required と decision が付きます）。\
+            "削除を伴うコマンド（risk が destructive）を名前で実行します。「編集」で元に戻せる削除は承認不要です。CLI の project.cleanup はユーザーの承認を待ちます（結果に confirmation_required と decision が付きます）。\
              args には dry_run・request_key・wait_ms も渡せます。コマンドは ops_list で、引数は ops_schema で調べます",
             false,
             true,
@@ -213,6 +212,7 @@ pub struct Gateway {
     /// server). The CLI's server has none and leaves them out.
     screen: bool,
     save: bool,
+    dispatch: Arc<Mutex<()>>,
     receipts: crate::receipts::Receipts,
     results: crate::results::Results,
     /// The table's groups, by risk and screen ([`Kind`]).
@@ -221,7 +221,7 @@ pub struct Gateway {
 
 impl Gateway {
     /// Wraps a session for an AI called `author`. The session now asks before
-    /// deleting and before saving on the AI's behalf (OPEN-04).
+    /// project cleanup, permission changes and writes beyond Edit (OPEN-04).
     pub fn new(session: Arc<Mutex<Session>>, author: impl Into<String>, scope: Scope) -> Gateway {
         lock(&session).set_confirm(Confirm::OPEN_04);
         Gateway {
@@ -232,6 +232,7 @@ impl Gateway {
             scope,
             screen: false,
             save: true,
+            dispatch: Default::default(),
             receipts: Default::default(),
             results: Default::default(),
         }
@@ -249,6 +250,7 @@ impl Gateway {
             scope,
             screen: true,
             save: true,
+            dispatch: Default::default(),
             receipts: Default::default(),
             results: Default::default(),
         }
@@ -646,10 +648,21 @@ impl Gateway {
             }
         };
         let fingerprint = canonical(json!({"command": command, "args": raw})).to_string();
+        // Receipt order is screen delivery order. Never hold this lock while
+        // waiting for the UI, which must still answer looks and receipt queries.
+        let dispatch = self.dispatch.lock().unwrap_or_else(|e| e.into_inner());
         let accepted = match self.receipts.accept(&id, command, fingerprint) {
             Ok(start) => start,
             Err(e) => return Ok((error_json(&e), true)),
         };
+        let answer = (accepted && self.screen)
+            .then(|| {
+                let (mut job, answer) = crate::Job::new(command, raw.clone(), opts.clone());
+                job.save = self.save;
+                self.host.enqueue(job).then_some(answer)
+            })
+            .flatten();
+        drop(dispatch);
         if accepted {
             let gateway = self.clone();
             let id = id.clone();
@@ -658,7 +671,12 @@ impl Gateway {
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     // The run is made first: a command that only asks a person answers at
                     // once, and its receipt carries the decision rather than a bare "running".
-                    let (value, _) = gateway.run(command, &raw, &opts);
+                    let (value, _) = match answer {
+                        Some(rx) => gateway.report(rx.recv().unwrap_or_else(|_| {
+                            Err(CmdError::io("Xirius の画面が閉じられています"))
+                        })),
+                        None => gateway.run(command, &raw, &opts),
+                    };
                     if value["confirmation_required"] == true {
                         gateway.receipts.update(
                             &id,
@@ -806,7 +824,11 @@ impl Gateway {
     }
 
     fn run(&self, command: &str, raw: &Map<String, Value>, opts: &RunOptions) -> (Value, bool) {
-        match self.host.run(command, raw, opts, self.save) {
+        self.report(self.host.run(command, raw, opts, self.save))
+    }
+
+    fn report(&self, result: Result<RunResult, CmdError>) -> (Value, bool) {
+        match result {
             Ok(r) => {
                 for event in &r.events {
                     self.receipts.publish(event.clone());

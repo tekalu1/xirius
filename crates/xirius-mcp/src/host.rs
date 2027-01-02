@@ -22,6 +22,11 @@ pub trait Host: Send + Sync {
     /// Calls `f` with the command table.
     fn with_registry(&self, f: &mut dyn FnMut(&Registry));
 
+    /// A screen can take the job immediately, before a worker starts waiting for it.
+    fn enqueue(&self, _job: Job) -> bool {
+        false
+    }
+
     fn run(
         &self,
         command: &str,
@@ -137,6 +142,12 @@ pub fn bridge(registry: Arc<Registry>) -> (Arc<Bridge>, Jobs) {
 impl Host for Bridge {
     fn with_registry(&self, f: &mut dyn FnMut(&Registry)) {
         f(&self.registry);
+    }
+
+    fn enqueue(&self, job: Job) -> bool {
+        // A closed bridge drops the sender, as when the screen closes with jobs waiting.
+        let _ = self.jobs.send(job);
+        true
     }
 
     fn run(

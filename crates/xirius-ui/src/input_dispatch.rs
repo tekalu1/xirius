@@ -309,6 +309,8 @@ impl Studio {
             // A drag, a box or a menu goes first; only with none of them does Esc let go of
             // the selection (UI-381).
             let mut cancelled = self.roll.cancel().used;
+            // A cancelled audition gets no roll release to stop its sound.
+            self.sound_roll_audition();
             cancelled |= self.input_map.zoom_rect_armed || self.input_map.zoom_box.is_some();
             self.input_map.zoom_rect_armed = false;
             self.input_map.zoom_box = None;

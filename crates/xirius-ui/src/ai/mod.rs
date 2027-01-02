@@ -78,13 +78,13 @@ pub const LEVELS: [Level; 4] = [
         permission: AiPermission::Edit,
         icon: "pencil",
         name: "編集",
-        about: "保存と書き出しはユーザーが行います",
+        about: "曲の編集・書き出しとプリセットの保存ができます",
     },
     Level {
         permission: AiPermission::Save,
         icon: "unlock",
-        name: "編集と保存・書き出し",
-        about: "AI も保存と書き出しを行えます",
+        name: "編集と保存",
+        about: "曲の保存やファイルの整理もできます",
     },
 ];
 
@@ -552,17 +552,45 @@ impl Studio {
     /// the session checks the permission and says why it refuses; the
     /// screen keeps what came of it and starts the motion.
     pub fn ai_job(&mut self, job: xirius_mcp::Job) {
-        // While the person works (a plugin window open, a drag, a field being typed), only a
-        // look is answered (MCP-009); anything else waits until they are done, as it would
-        // cancel or change what they hold.
-        let beside = self.human_interaction_active();
-        if beside && !looks_only(&job.command) {
-            job.answer(Err(CmdError::conflict(if let Some(asked) = self.asked() {
-                asked
-            } else {
-                // design-lint: allow(guidance) MCP busy response explains retry because an active human gesture must not be cancelled.
-                "操作中です。操作が終わってから再試行してください".into()
-            })));
+        self.dispatch_ai(job, false);
+    }
+
+    /// Called at the same boundary as worker completion, including when minimized.
+    /// A look may pass a held edit, but edits always leave from the front.
+    pub(crate) fn poll_waiting_ai(&mut self) -> bool {
+        // Even a look borrows the session. Give both windows their replay
+        // frame first, then looks can pass an ongoing drag as usual.
+        if self.song.waiting_ai.is_empty() || self.saving.is_some() || self.input_pending() {
+            return false;
+        }
+        let index = if self.gesture_active() && !self.input_blocked() && self.recovery.is_none() {
+            let Some(i) = self
+                .song
+                .waiting_ai
+                .iter()
+                .position(|j| looks_only(&j.command))
+            else {
+                return false;
+            };
+            i
+        } else {
+            0
+        };
+        let job = self.song.waiting_ai.remove(index).unwrap();
+        self.dispatch_ai(job, true);
+        true
+    }
+
+    fn dispatch_ai(&mut self, job: xirius_mcp::Job, resumed: bool) {
+        let look = looks_only(&job.command);
+        if !look && self.recovery.is_some() {
+            job.answer(Err(CmdError::conflict(
+                "曲を復元するかどうかを聞いています",
+            )));
+            return;
+        }
+        if !look && let Some(question) = self.asked() {
+            job.answer(Err(CmdError::conflict(question)));
             return;
         }
         // A host's song: the AI's edits would change the copy here only.
@@ -585,6 +613,12 @@ impl Studio {
             }
             return;
         }
+        // Another MCP edit or background read has borrowed the session. An
+        // explicit save, open, or a question still refuses new edits.
+        if self.saving.as_ref().is_some_and(|s| s.borrows_session()) {
+            self.song.waiting_ai.push_back(job);
+            return;
+        }
         if self.input_blocked() || self.macro_run.is_some() {
             job.answer(Err(CmdError::conflict(if self.opening.is_some() {
                 crate::opening::BUSY.into()
@@ -598,7 +632,13 @@ impl Studio {
             })));
             return;
         }
-        if beside {
+        if self.input_pending()
+            || (!look && (self.gesture_active() || (!resumed && !self.song.waiting_ai.is_empty())))
+        {
+            self.song.waiting_ai.push_back(job);
+            return;
+        }
+        if look && (self.human_interaction_active() || !self.song.waiting_ai.is_empty()) {
             self.read_beside_person(job);
             return;
         }
@@ -706,12 +746,144 @@ impl Studio {
         })
     }
 
+    // after_edit already follows the mixer, channel, devices and rack fields.
+    // Retire only input whose owning object disappeared, before rebuilding rows.
+    fn prune_ai_targets(&mut self) {
+        let p = self.project();
+        if self
+            .input_map
+            .name
+            .as_ref()
+            .is_some_and(|n| !p.tracks.contains_key(&n.track))
+        {
+            self.input_map.name = None;
+        }
+        if self
+            .head_fader
+            .entry
+            .as_ref()
+            .is_some_and(|e| !p.tracks.contains_key(&e.track))
+        {
+            self.head_fader.entry = None;
+        }
+        if self
+            .selected_clip
+            .is_some_and(|(_, c)| p.find_clip(c).is_none())
+        {
+            self.selected_clip = None;
+        }
+        let gone = |row| match row {
+            crate::tree::RowKind::Track(t) => !p.tracks.contains_key(&t),
+            crate::tree::RowKind::Folder(f) => !p.folders.contains_key(&f),
+        };
+        self.arrange.clips.retain(|(t, c)| {
+            p.tracks
+                .get(t)
+                .is_some_and(|track| track.clips.iter().any(|clip| clip.id == *c))
+        });
+        let count = self.arrange.tracks.len();
+        self.arrange.tracks.retain(|row| !gone(*row));
+        if count != self.arrange.tracks.len() {
+            self.arrange.touched();
+        }
+        if self.arrange.anchor.is_some_and(gone) {
+            self.arrange.anchor = None;
+        }
+        if self.selected_row.is_some_and(gone) {
+            self.selected_row = self.arrange.tracks.first().copied();
+        }
+        if self
+            .inspector
+            .target
+            .as_ref()
+            .is_some_and(|t| t.ids.iter().any(|id| missing_id(&p, id)))
+        {
+            self.inspector.target = None;
+            self.inspector.field = None;
+        }
+        if self
+            .palette
+            .as_ref()
+            .and_then(|a| a.form.as_ref())
+            .is_some_and(|form| missing_args(&p, &form.seed))
+        {
+            self.palette = None;
+        }
+        if self.mixer.preset_panel.is_some_and(|panel| {
+            !xirius_core::session::exists(&p, &xirius_core::id::AnyId::Plugin(panel.id))
+        }) {
+            self.mixer.preset_panel = None;
+        }
+        if self
+            .popup
+            .as_ref()
+            .is_some_and(|popup| self.popup_target_gone(popup.kind))
+        {
+            self.popup = None;
+            self.ctx = None;
+        }
+    }
+
+    pub(crate) fn popup_target_gone(&self, kind: crate::popup::PopupKind) -> bool {
+        use crate::{context::Run, instrument::menu::Menu, popup::PopupKind::*};
+        use xirius_core::{id::AnyId, session::exists};
+        let p = self.project();
+        match kind {
+            Color(t)
+            | Output(t)
+            | Input(t)
+            | Insert(t)
+            | Send(t)
+            | Instrument(t)
+            | Layer(t)
+            | MacroAxis(t, _)
+            | MacroTargets(t, _)
+            | AutomationTargets(t, _)
+            | InstMenu(Menu::Chain(t)) => !p.tracks.contains_key(&t),
+            FolderColor(f) | FolderBus(f) => !p.folders.contains_key(&f),
+            SplitMode(t, n) => !p.tracks.contains_key(&t) || !exists(&p, &AnyId::RackNode(n)),
+            KeySources(id) | PadOutput(id) => !exists(&p, &AnyId::Plugin(id)),
+            Plugin(t, id)
+            | CrashedPlugin(t, id)
+            | InstMenu(Menu::Preset(t, id) | Menu::Row(t, id) | Menu::Params(t, id)) => !p
+                .tracks
+                .get(&t)
+                .is_some_and(|track| track.inserts.iter().any(|x| x.id == id)),
+            AutoValue(at) => self.point_view(at).is_none(),
+            Context => self.ctx.as_ref().is_some_and(|c| {
+                let gone = |v: &serde_json::Value| {
+                    v.as_object().is_some_and(|args| missing_args(&p, args))
+                };
+                c.ask.as_ref().is_some_and(|a| gone(&a.args))
+                    || c.trail
+                        .first()
+                        .unwrap_or(&c.items)
+                        .iter()
+                        .any(|item| match &item.run {
+                            Run::Field(_, v, _)
+                            | Run::Ask(_, v, _, _)
+                            | Run::AskNumber(_, v, _, _)
+                            | Run::Cmd(_, v) => gone(v),
+                            Run::Do(
+                                crate::context::Act::OpenPlugin(_, id)
+                                | crate::context::Act::RestartPlugin(id),
+                            ) => !exists(&p, &AnyId::Plugin(*id)),
+                            _ => false,
+                        })
+            }),
+            _ => false,
+        }
+    }
+
     pub(crate) fn ai_complete(
         &mut self,
         command: &str,
         r: &Result<RunResult, CmdError>,
         before: Before,
     ) {
+        if run_changed(r) || r.as_ref().is_ok_and(|run| run.step.is_some()) {
+            self.prune_ai_targets();
+        }
         let label = format!("{AI_ROW}{}", self.song.friendly(command));
         match r {
             Ok(run) if run.step.is_some() => {
@@ -781,6 +953,24 @@ impl Studio {
     }
 }
 
+fn missing_id(p: &xirius_core::Project, id: &str) -> bool {
+    id.parse()
+        .is_ok_and(|id| !xirius_core::session::exists(p, &id))
+}
+
+fn missing_args(
+    p: &xirius_core::Project,
+    args: &serde_json::Map<String, serde_json::Value>,
+) -> bool {
+    ["ids", "id", "track", "clip", "plugin", "folder"]
+        .iter()
+        .filter_map(|k| args.get(*k))
+        .any(|v| {
+            let gone = |v: &serde_json::Value| v.as_str().is_some_and(|id| missing_id(p, id));
+            gone(v) || v.as_array().is_some_and(|ids| ids.iter().any(gone))
+        })
+}
+
 /// Why the AI's edit is refused while this PC shows another PC's song (UI-391): it would change
 /// the copy here only.
 pub(crate) const FAR_EDIT: &str = "ほかの PC の曲を操作している間は、AI からの編集は受けられません";
@@ -798,7 +988,7 @@ pub(crate) const ASKING_SAVE: &str = "保存するかどうかを聞いていま
 
 /// The reads answered while the person works (MCP-009): each only looks. A Read that selects,
 /// moves the view, opens or folds something, plays or scans is not here, though its risk is
-/// Read: done in the middle of a drag or a typed name it would change what the person holds.
+/// Read: done in the middle of a drag or IME composition it would change what the person holds.
 /// `ops.list` and `ops.schema` are here so that an AI can find its way at any time.
 pub(crate) const LOOKS_ONLY: &[&str] = &[
     "ai.activity",

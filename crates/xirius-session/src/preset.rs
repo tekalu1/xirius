@@ -26,7 +26,7 @@ pub(crate) fn run(
     cx: &ExtContext<'_>,
     a: &Args,
     name: &str,
-    dry: bool,
+    write: crate::xpreset::Save<'_>,
 ) -> CmdResult<(Output, Edits)> {
     let id: PluginId = a.id("id")?;
     let x = cx
@@ -53,9 +53,7 @@ pub(crate) fn run(
         };
         let data =
             serde_json::to_vec_pretty(&preset).map_err(|e| CmdError::invalid(e.to_string()))?;
-        if !dry {
-            xirius_core::store::atomic_write(&path, &data)?;
-        }
+        write.put(None, &path, &data)?;
         return Ok((
             Output::with("プリセットを保存しました", json!({"file":path})),
             Vec::new(),
@@ -114,7 +112,7 @@ pub(crate) fn run(
     }
     Ok((
         Output::msg("プリセットを読み込みました"),
-        if dry {
+        if write.dry {
             Vec::new()
         } else {
             vec![("plugin.preset.apply".into(), args)]

@@ -249,6 +249,12 @@ fn the_roll_keyboard_sounds_the_pitch_it_lights_until_let_go() {
     s.sound_roll_audition();
     assert_eq!(s.pc_keys.roll, None);
     wait_level(&mut s, t, |peak| peak < 1e-3);
+    s.roll.audition = Some(64);
+    s.sound_roll_audition();
+    assert!(s.gesture_active());
+    assert!(s.edit_key(&g, "escape", crate::tools::Mods::NONE));
+    assert!(s.pc_keys.roll.is_none());
+    assert!(!s.gesture_active());
     // Without an output the lit key stays silent and nothing is remembered.
     s.transport.mode = OutputMode::None;
     s.transport = crate::transport::Transport::new(OutputMode::None);
@@ -285,6 +291,13 @@ fn the_audition_tool_plays_the_clips_track_alone_while_held_and_stops_on_release
     assert!(!s.transport.playing);
     assert_eq!(s.pc_keys.listening, None);
     assert_eq!(s.playhead, 123);
+    s.roll.listen = Some(at);
+    s.apply_roll(&g, crate::roll::Out::default());
+    assert!(s.gesture_active());
+    assert!(s.edit_key(&g, "escape", crate::tools::Mods::NONE));
+    assert!(s.pc_keys.listening.is_none());
+    assert!(!s.transport.playing);
+    assert!(!s.gesture_active());
     // A song that is playing already is left alone.
     s.toggle_play();
     s.roll.listen = Some(at);
@@ -448,4 +461,45 @@ fn ui_287_only_the_pressed_note_sounds_at_its_current_pitch_while_moving_and_des
     s.apply_roll(&g, out);
     assert_eq!(s.pc_keys.roll, None);
     assert_eq!(s.roll.selected.len(), 2);
+}
+
+#[test]
+fn focus_release_stops_a_queued_note_without_a_frame() {
+    use crate::held_input::{Held, HeldInput};
+    let (mut s, t) = played(OutputMode::Silent { paced: true });
+    let mut held = HeldInput::default();
+    let calls = crate::review_io_tests::queue_many(&mut s, 1);
+    let key = gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+        keystroke: gpui::Keystroke::parse("a").unwrap(),
+        is_held: false,
+        prefer_character_input: false,
+    });
+    assert!(held.queue(&s, Held::Event(key, None)).is_none());
+    assert!(!held.focus_lost(&mut s));
+    s.wait_for_save();
+    for call in calls {
+        call.join().unwrap().unwrap();
+    }
+    // Window binding makes the silent player's startup asynchronous.
+    s.prepare_song();
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while s.preparing.is_some() {
+        s.poll_preparing();
+        assert!(Instant::now() < deadline);
+        std::thread::yield_now();
+    }
+    let g = s.geometry(1280., 800.);
+    let mut inputs = held.release(&s).into_iter();
+    let Some(Held::Event(gpui::PlatformInput::KeyDown(key), _)) = inputs.next() else {
+        panic!("missing note")
+    };
+    assert!(s.pc_key_down(&key.keystroke.key, false));
+    assert_eq!(s.error, None);
+    assert_eq!(s.pc_keys.down.len(), 1);
+    wait_level(&mut s, t, |peak| peak > 0.01);
+    let release = inputs.next().unwrap();
+    assert!(matches!(release, Held::ReleaseKeys));
+    release.apply(&mut s, &g);
+    assert!(s.pc_keys.down.is_empty());
+    wait_level(&mut s, t, |peak| peak < 1e-3);
 }
