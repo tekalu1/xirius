@@ -394,13 +394,12 @@ fn closed(s: &mut Studio, shot: &str, mode: &str) {
     // It does not open again on the new instance, in its host or in the app: watched until the
     // old host has let go of the instance that played (all it said about its window is in by
     // then), and for the frame that follows.
-    let title = title(s);
     let mut opened = false;
     let t = Instant::now();
     loop {
         let gone = old_server.has_let_go(&old_link);
         s.tick();
-        opened |= !s.mixer.editors.is_empty() || editor_window(&title).is_some();
+        opened |= !s.mixer.editors.is_empty() || s.mixer.editor_hwnd(id).is_some();
         if gone {
             break;
         }
@@ -408,7 +407,7 @@ fn closed(s: &mut Studio, shot: &str, mode: &str) {
         std::thread::sleep(Duration::from_millis(10));
     }
     s.tick();
-    opened |= !s.mixer.editors.is_empty() || editor_window(&title).is_some();
+    opened |= !s.mixer.editors.is_empty() || s.mixer.editor_hwnd(id).is_some();
     let new_open = s.transport.host().is_some_and(|h| {
         h.plugin_statuses()
             .iter()
@@ -477,30 +476,6 @@ fn latency(s: &Studio) -> Option<u32> {
         .map(|r| r.status.latency)
 }
 
-/// The title of the plugin's window.
-fn title(s: &Studio) -> String {
-    let id = id(s);
-    let p = s.project();
-    let x = p
-        .tracks
-        .values()
-        .flat_map(|t| &t.inserts)
-        .find(|p| p.id == id)
-        .unwrap();
-    s.mixer
-        .editors
-        .iter()
-        .find(|e| e.id == id)
-        .map(|e| e.title.clone())
-        .unwrap_or_else(|| format!("{} · Vocal", x.name))
-}
-
-fn editor_window(title: &str) -> Option<isize> {
-    // The in-process owner captions its frame with the plugin name only.
-    crate::park::own_handle(title.split(" · ").next().unwrap_or(title))
-        .or_else(|| crate::park::any_window(title))
-}
-
 /// Waits, ticking the studio, until the plugin's window is open and `done`; then takes its
 /// picture and checks that it is the studio's one window, off every screen and not in front.
 /// `at` is when the window was asked to change: how long it took goes to stderr.
@@ -509,13 +484,7 @@ fn follow(s: &mut Studio, shot: &str, at: Instant, done: impl Fn(&Seen) -> bool)
     let mut last = None;
     let found = loop {
         s.tick();
-        let title = s
-            .mixer
-            .editors
-            .iter()
-            .find(|e| e.id == id)
-            .map(|e| e.title.clone());
-        let seen = title.as_deref().and_then(editor_window).map(|hwnd| Seen {
+        let seen = s.mixer.editor_hwnd(id).map(|hwnd| Seen {
             hwnd,
             pid: window_pid(hwnd),
             label: label_of(hwnd),

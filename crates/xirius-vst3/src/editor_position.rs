@@ -294,7 +294,7 @@ pub fn visible_editors_except(
     retiring: Option<isize>,
 ) -> Vec<EditorFrame> {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GW_HWNDNEXT, GW_OWNER, GetTopWindow, GetWindow, GetWindowTextW, IsWindowVisible,
+        GW_HWNDNEXT, GW_OWNER, GetPropW, GetTopWindow, GetWindow, IsWindowVisible,
     };
     let frame = |hwnd| {
         let mut r = RECT::default();
@@ -323,23 +323,16 @@ pub fn visible_editors_except(
     if main == 0 {
         return bounds;
     }
-    // SAFETY: get the OS z order and read the title only for windows owned by Studio.
+    // SAFETY: get the OS z order and read the marker only for windows owned by Studio.
     unsafe {
         let mut hwnd = GetTopWindow(std::ptr::null_mut());
         while !hwnd.is_null() {
             if Some(hwnd as isize) != retiring
                 && GetWindow(hwnd, GW_OWNER) == main as HWND
+                && !GetPropW(hwnd, crate::STUDIO_EDITOR).is_null()
                 && let Some(r) = frame(hwnd)
             {
-                let mut title = [0u16; 64];
-                let len = GetWindowTextW(hwnd, title.as_mut_ptr(), title.len() as i32) as usize;
-                let title = String::from_utf16_lossy(&title[..len]);
-                if title
-                    .strip_prefix("Xirius · ")
-                    .is_some_and(|name| !name.contains(" · "))
-                {
-                    bounds.push(r);
-                }
+                bounds.push(r);
             }
             hwnd = GetWindow(hwnd, GW_HWNDNEXT);
         }

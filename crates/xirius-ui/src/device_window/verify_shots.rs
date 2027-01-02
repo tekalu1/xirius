@@ -50,9 +50,6 @@ pub const PLACE_SHOTS: &[Shot] = &[Shot {
 }];
 
 const NAMES: [&str; 3] = ["built-in instrument", "channel editor", "macro controls"];
-const CHANNEL_TITLE: &str = "Xirius · Channel Editor";
-const MACROS_TITLE: &str = "Xirius · Macro Controls";
-
 #[derive(Clone, Debug)]
 struct Query {
     label: String,
@@ -162,14 +159,6 @@ fn stage(mode: u8, studio: &Rc<RefCell<Studio>>, _: &mut Window, cx: &mut App) {
     });
 }
 
-fn title_of(which: usize, id: PluginId) -> String {
-    match which {
-        0 => format!("Xirius · {id}"),
-        1 => CHANNEL_TITLE.to_string(),
-        _ => MACROS_TITLE.to_string(),
-    }
-}
-
 /// The window `which` (0 the built-in's, 1 the channel editor's, 2 the macro controls').
 fn surface(
     studio: &Rc<RefCell<Studio>>,
@@ -277,7 +266,7 @@ fn info(studio: &Rc<RefCell<Studio>>, id: PluginId, cx: &mut App) -> Value {
         "least_width": least,
         "bar_h": crate::title_bar::BAR_H,
         "macro_size": [crate::macro_pad::W, crate::macro_pad::H],
-        "titles": (0..3).map(|k| title_of(k, id)).collect::<Vec<_>>(),
+        "device": id.0,
     })
 }
 
@@ -632,9 +621,9 @@ fn wait_until(what: impl Fn() -> bool) -> bool {
     what()
 }
 
-fn shot(title: &str, name: &str, dir: &std::path::Path) -> Value {
+fn shot(kind: Kind, name: &str, dir: &std::path::Path) -> Value {
     let path = dir.join(format!("{name}.bmp"));
-    let capture = Capture::start(title, path);
+    let capture = Capture::start(find(kind).unwrap_or_default(), path);
     let deadline = Instant::now() + PATIENCE;
     while capture.outcome() == Outcome::Pending && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(20));
@@ -663,19 +652,13 @@ fn run(link: &Link) -> Value {
     let dir = out_dir().unwrap_or_else(std::env::temp_dir);
     let info0 = link.info();
     let scale = info0["scale"].as_f64().unwrap_or(1.0) as f32;
-    let titles: Vec<String> = info0["titles"]
-        .as_array()
-        .map(|a| {
-            a.iter()
-                .map(|t| t.as_str().unwrap_or("").to_string())
-                .collect()
-        })
-        .unwrap_or_default();
-    if titles.len() != 3 {
-        return json!({"error": "no titles"});
-    }
-    let main = find(crate::screen::WINDOW_TITLE).unwrap_or(0);
-    let hs: Vec<isize> = titles.iter().map(|t| find(t).unwrap_or(0)).collect();
+    let kinds = [
+        Kind::Device(PluginId(info0["device"].as_u64().unwrap())),
+        Kind::Channel,
+        Kind::Macros,
+    ];
+    let main = crate::park::own_handle(crate::screen::WINDOW_TITLE).unwrap_or(0);
+    let hs = kinds.map(|kind| find(kind).unwrap_or(0));
     link.frames(10);
 
     // a) the owner and the Z-order
@@ -725,7 +708,7 @@ fn run(link: &Link) -> Value {
             "least_width_logical": info0["least_width"],
         }));
     }
-    let mut pictures = vec![shot(&titles[0], "sampler-device", &dir)];
+    let mut pictures = vec![shot(kinds[0], "sampler-device", &dir)];
 
     // c) the hit tests and the double click
     let mut geometry = Vec::new();
@@ -860,8 +843,8 @@ fn run(link: &Link) -> Value {
         let placed = rect(hs[k]);
         let reopen_ok = matches!(link.ask(Want::Reopen(k)), Some(Ack::Reopened));
         link.frames(15);
-        let again = find(&titles[k]).map(rect).unwrap_or_default();
-        let h2 = find(&titles[k]).unwrap_or(0);
+        let again = find(kinds[k]).map(rect).unwrap_or_default();
+        let h2 = find(kinds[k]).unwrap_or(0);
         reopened.push(json!({
             "window": NAMES[k], "reopened": reopen_ok, "before": placed, "after": again,
             // A parked window is put back at the parking place whatever was remembered, so
@@ -874,7 +857,7 @@ fn run(link: &Link) -> Value {
     }
 
     // f) the Multi Instrument: layers, the window at its opening size, then other widths
-    let hs: Vec<isize> = titles.iter().map(|t| find(t).unwrap_or(0)).collect();
+    let hs = kinds.map(|kind| find(kind).unwrap_or(0));
     link.ask(Want::Layers);
     link.frames(30);
     // The window of the track now has layers: it is closed and opened again so it opens at
@@ -905,14 +888,14 @@ fn run(link: &Link) -> Value {
         link.frames(40);
         let r = rect(ce);
         let k = link.keys();
-        let p = shot(CHANNEL_TITLE, &format!("ce-multi-{label}"), &dir);
+        let p = shot(Kind::Channel, &format!("ce-multi-{label}"), &dir);
         multi.push(json!({
             "label": label, "asked_width_logical": w,
             "got_logical": [r[2] as f32 / scale, r[3] as f32 / scale],
             "keys": k, "picture": p,
         }));
     }
-    pictures.push(shot(MACROS_TITLE, "macro-controls", &dir));
+    pictures.push(shot(Kind::Macros, "macro-controls", &dir));
     json!({
         "scale": scale, "owner": owners, "z_before": z_before, "z_after_raise": z_after_raise,
         "opening": opening, "sizes": sizes, "geometry": geometry, "hits": hits, "press": press,
@@ -941,22 +924,16 @@ fn run_place(link: &Link) -> Value {
     let info0 = link.info();
     let scale = info0["scale"].as_f64().unwrap_or(1.0) as f32;
     let px = |v: f32| (v * scale).round() as i32;
-    let titles: Vec<String> = info0["titles"]
-        .as_array()
-        .map(|a| {
-            a.iter()
-                .map(|t| t.as_str().unwrap_or("").to_string())
-                .collect()
-        })
-        .unwrap_or_default();
-    if titles.len() != 3 {
-        return json!({"error": "no titles"});
-    }
-    let main = find(crate::screen::WINDOW_TITLE).unwrap_or(0);
+    let kinds = [
+        Kind::Device(PluginId(info0["device"].as_u64().unwrap())),
+        Kind::Channel,
+        Kind::Macros,
+    ];
+    let main = crate::park::own_handle(crate::screen::WINDOW_TITLE).unwrap_or(0);
     link.frames(20);
     let mr = rect(main);
     let mo = client_origin(main);
-    let hs: Vec<isize> = titles.iter().map(|t| find(t).unwrap_or(0)).collect();
+    let hs = kinds.map(|kind| find(kind).unwrap_or(0));
     let nat = (
         info0["natural"][0].as_f64().unwrap_or(0.0) as f32,
         info0["natural"][1].as_f64().unwrap_or(0.0) as f32,
@@ -1023,7 +1000,7 @@ fn run_place(link: &Link) -> Value {
         let placed = rect(hs[k]);
         let reopen_ok = matches!(link.ask(Want::Reopen(k)), Some(Ack::Reopened));
         link.frames(30);
-        let h2 = find(&titles[k]).unwrap_or(0);
+        let h2 = find(kinds[k]).unwrap_or(0);
         let again = rect(h2);
         moves.push(json!({
             "window": NAMES[k], "before_move": before, "moved_and_sized": placed,
@@ -1034,9 +1011,9 @@ fn run_place(link: &Link) -> Value {
     }
     let dir = out_dir().unwrap_or_else(std::env::temp_dir);
     let pictures = vec![
-        shot(&titles[0], "place-sampler", &dir),
-        shot(CHANNEL_TITLE, "place-channel", &dir),
-        shot(MACROS_TITLE, "place-macros", &dir),
+        shot(kinds[0], "place-sampler", &dir),
+        shot(Kind::Channel, "place-channel", &dir),
+        shot(Kind::Macros, "place-macros", &dir),
     ];
     json!({"scale": scale, "opening": rows, "moved": moves, "pictures": pictures})
 }

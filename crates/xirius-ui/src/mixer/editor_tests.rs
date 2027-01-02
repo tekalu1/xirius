@@ -117,8 +117,7 @@ fn check_window(s: &mut Studio, id: PluginId, what: &str, previous: Option<isize
     let until = Instant::now() + Duration::from_secs(10);
     let hwnd = loop {
         s.tick();
-        // Closing and reopening are queued in the host. The old frame can still
-        // match by title while the new request is waiting to be handled.
+        // Closing and reopening are queued in the host. Wait for the new handle.
         if s.host_said_editor_open(id)
             && let Some(hwnd) = s.mixer.editor_hwnd(id)
             && Some(hwnd) != previous
@@ -194,10 +193,35 @@ fn a_vst3_effects_window_opens_in_its_host_and_draws() {
     let id = s.project().tracks[&t].inserts[0].id;
     assert!(s.mixer.is_open(id), "inserting opens the editor");
     let hwnd = check_window(&mut s, id, "effect editor", None);
+    let read_title = || {
+        let mut text = [0u16; 256];
+        // SAFETY: the host reported this frame and the output holds the requested length.
+        let len = unsafe {
+            windows_sys::Win32::UI::WindowsAndMessaging::GetWindowTextW(
+                hwnd as _,
+                text.as_mut_ptr(),
+                text.len() as i32,
+            )
+        };
+        String::from_utf16_lossy(&text[..len as usize])
+    };
+    assert_eq!(read_title(), format!("{name} · Vocal"));
 
     assert!(press(&mut s, &g, MixerHit::Open(t, id)));
     assert_eq!(s.mixer.open_editors(), 1);
     assert_eq!(s.mixer.editor_hwnd(id), Some(hwnd));
+
+    assert!(s.run_command("track.rename", json!({"id": t, "name": "Lead"})));
+    let until = Instant::now() + Duration::from_secs(5);
+    loop {
+        s.tick();
+        let title = read_title();
+        if title == format!("{name} · Lead") {
+            break;
+        }
+        assert!(Instant::now() < until, "unexpected editor title: {title}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
 
 #[test]

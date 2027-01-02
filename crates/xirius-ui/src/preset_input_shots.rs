@@ -184,7 +184,7 @@ fn prepare(stage: u8, studio: &Rc<RefCell<Studio>>, window: &mut Window, _: &mut
             "before_index":s.project().root.iter().position(|node| {
                 *node == xirius_core::id::Node::Track(second_track)
             }).unwrap(),
-            "builtin_title":format!("Xirius · {}", s.project().tracks[&keys].inserts[0].id)
+            "builtin_property":crate::independent::Kind::Device(s.project().tracks[&keys].inserts[0].id).property()
         }),
     );
 }
@@ -243,7 +243,7 @@ fn prepare_device_kinds(s: &mut Studio, dir: PathBuf, placement: bool) {
             dir,
             &json!({
                 "main":main, "track":track, "fixture_uid":entry.uid,
-                "channel_title":crate::device_window::CHANNEL_TITLE,
+                "channel_property":crate::independent::Kind::Channel.property(),
             }),
         );
         return;
@@ -264,10 +264,10 @@ fn prepare_device_kinds(s: &mut Studio, dir: PathBuf, placement: bool) {
         dir,
         &json!({
             "main":main, "fixture":entry.name,
-            "channel_title":crate::device_window::CHANNEL_TITLE,
-            "first_title":format!("Xirius · {}", instruments[0]),
-            "second_title":format!("Xirius · {}", instruments[1]),
-            "eq_title":format!("Xirius · {effect}"),
+            "channel_property":crate::independent::Kind::Channel.property(),
+            "first_property":crate::independent::Kind::Device(instruments[0]).property(),
+            "second_property":crate::independent::Kind::Device(instruments[1]).property(),
+            "eq_property":crate::independent::Kind::Device(effect).property(),
         }),
     );
 }
@@ -409,7 +409,7 @@ pub(crate) fn ready(studio: &Rc<RefCell<Studio>>, window: &Window, cx: &mut App)
                     crate::tree::RowKind::Track(t) => crate::instrument::current(p.tracks.get(&t)?),
                     _ => None,
                 })
-                .map(|plugin| format!("Xirius · {}", plugin.id));
+                .map(|plugin| crate::independent::Kind::Device(plugin.id).property());
             let temp = dir.join("input-state.tmp");
             let undo = s.song.history().into_iter().find(|row| row.current);
             let mut data = json!({

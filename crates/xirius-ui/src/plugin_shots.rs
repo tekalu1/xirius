@@ -182,13 +182,11 @@ fn capture_windows(s: &mut Studio, shot: &str, dir: &Path) {
         .map(|e| (e.id, e.title.clone()))
         .collect();
     for (id, title) in open {
-        #[cfg(not(windows))]
-        let _ = id;
         let t = Instant::now();
         let mut hwnd = None;
         while hwnd.is_none() && t.elapsed() < HOST_WAIT {
             s.tick();
-            hwnd = crate::park::any_window(&title);
+            hwnd = s.mixer.editor_hwnd(id);
             if hwnd.is_none() {
                 std::thread::sleep(Duration::from_millis(50));
             }
@@ -203,7 +201,19 @@ fn capture_windows(s: &mut Studio, shot: &str, dir: &Path) {
         let edge = xirius_vst3::Placement::offscreen().at.map_or(0, |(x, _)| x);
         let offscreen =
             crate::park::origin(hwnd).is_some_and(|(x, y)| x >= edge || x <= -30000 || y <= -30000);
-        let in_host = crate::park::own_handle(&title).is_none();
+        #[cfg(windows)]
+        let in_host = {
+            let mut pid = 0;
+            // SAFETY: the process id output is writable.
+            unsafe {
+                windows_sys::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId(
+                    hwnd as _, &mut pid,
+                );
+            }
+            pid != 0 && pid != std::process::id()
+        };
+        #[cfg(not(windows))]
+        let in_host = false;
         // The plugin draws at its own pace in the host process.
         let t = Instant::now();
         let mut taken = xirius_vst3::capture_window(hwnd, &path);
@@ -213,7 +223,7 @@ fn capture_windows(s: &mut Studio, shot: &str, dir: &Path) {
         }
         match taken {
             Ok(c) => eprintln!(
-                "plugin-check {shot} editor={} in_host={in_host} foreground={foreground} offscreen={offscreen} width={} height={} colors={} title={title}",
+                "plugin-check {shot} editor={} hwnd={hwnd} in_host={in_host} foreground={foreground} offscreen={offscreen} width={} height={} colors={} title={title}",
                 path.display(),
                 c.width,
                 c.height,
@@ -391,8 +401,9 @@ fn capture_builtin(s: &Studio, shot: &str, dir: &Path, main: &Window) {
     let [device] = s.instruments.open.as_slice() else {
         panic!("expected one built-in editor for {shot}");
     };
-    let title = format!("Xirius · {}", device.plugin);
-    let hwnd = crate::park::own_handle(&title).expect("the built-in has its own window");
+    let hwnd = crate::independent::Kind::Device(device.plugin)
+        .hwnd()
+        .expect("the built-in has its own window");
     let main = crate::device_window::hwnd_of(main);
     let owned = unsafe { GetWindow(hwnd as _, GW_OWNER) as isize == main };
     let visible = unsafe { IsWindowVisible(hwnd as _) != 0 };
@@ -401,7 +412,7 @@ fn capture_builtin(s: &Studio, shot: &str, dir: &Path, main: &Window) {
     let capture = xirius_vst3::capture_window(hwnd, &dir.join(format!("{shot}-editor.bmp")))
         .expect("capture the built-in editor");
     eprintln!(
-        "plugin-check {shot} built_in=true owned={owned} visible={visible} foreground={foreground} offscreen={offscreen} width={} height={} colors={} title={title}",
+        "plugin-check {shot} built_in=true hwnd={hwnd} owned={owned} visible={visible} foreground={foreground} offscreen={offscreen} width={} height={} colors={}",
         capture.width, capture.height, capture.distinct_colors,
     );
 }

@@ -625,7 +625,7 @@ impl Studio {
     pub(crate) fn device_window_handle(&self, id: PluginId) -> Option<isize> {
         self.mixer
             .editor_hwnd(id)
-            .or_else(|| crate::park::own_handle(&format!("Xirius · {id}")))
+            .or_else(|| crate::independent::Kind::Device(id).hwnd())
     }
 
     /// Opens `plugin`'s own window, on the instance that plays it. `at` keeps the corner of a

@@ -1056,15 +1056,14 @@ impl Capture {
         }
     }
 
-    /// Takes the picture of the window titled `title` on another thread (the
+    /// Takes the picture of the window on another thread (the
     /// window procedure runs on this one, which has to keep pumping messages
     /// for `PrintWindow` to return) and writes it to `path` as a BMP.
-    pub fn start(title: &str, path: std::path::PathBuf) -> Capture {
+    pub fn start(hwnd: isize, path: std::path::PathBuf) -> Capture {
         let capture = Capture::default();
         let state = capture.state.clone();
-        let title = title.to_string();
         std::thread::spawn(move || {
-            let done = match imp::grab(&title) {
+            let done = match imp::grab(hwnd) {
                 Ok(bmp) => std::fs::write(&path, bmp).map_err(|e| e.to_string()),
                 Err(e) => Err(e),
             };
@@ -1159,15 +1158,15 @@ mod imp {
     const PW_RENDERFULLCONTENT: u32 = 2;
     const DIB_RGB_COLORS: u32 = 0;
 
-    pub fn grab(title: &str) -> Result<Vec<u8>, String> {
+    pub fn grab(hwnd: isize) -> Result<Vec<u8>, String> {
         // SAFETY: every handle is checked before use and released on every
         // path; the window belongs to this process; the pixel
         // buffer is exactly width * height * 4 bytes, which is what
         // `GetDIBits` is told it may write.
         unsafe {
-            let hwnd = crate::park::own_window(title);
+            let hwnd = hwnd as Handle;
             if hwnd.is_null() {
-                return Err(format!("no window titled {title}"));
+                return Err("no window to capture".to_string());
             }
             let mut rect = Rect {
                 left: 0,
@@ -1232,7 +1231,7 @@ mod imp {
 
 #[cfg(not(windows))]
 mod imp {
-    pub fn grab(_title: &str) -> Result<Vec<u8>, String> {
+    pub fn grab(_hwnd: isize) -> Result<Vec<u8>, String> {
         Err("screenshots are taken on Windows only".into())
     }
 }
