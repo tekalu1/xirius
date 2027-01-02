@@ -58,7 +58,7 @@ pub use zoom::{STEP as ZOOM_STEP, THUMB as ZOOM_THUMB, pos_of as zoom_pos};
 pub const ROW_H: f32 = 14.0;
 /// The width of the name column in the drum view (the keyboard's is `Layout::PIANO_KEYS_W`).
 pub const DRUM_KEYS_W: f32 = 124.0;
-pub const ROW_H_MIN: f32 = 10.0;
+pub const ROW_H_MIN: f32 = 4.0;
 pub const ROW_H_MAX: f32 = 48.0;
 pub const BEAT_PX_MIN: f32 = 8.0;
 /// As [`crate::studio::Studio::BEAT_W_MAX`]: one beat fills the roll.

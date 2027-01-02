@@ -154,11 +154,43 @@ impl Default for Arrange {
 }
 
 impl Arrange {
-    pub const TRACK_H_MIN: f32 = 56.0;
+    pub const TRACK_H_MIN: f32 = 20.0;
     /// Tall enough to read a track's waveform or automation closely.
     pub const TRACK_H_MAX: f32 = 320.0;
     /// How much one notch of Ctrl + wheel changes a track's height.
     pub const TRACK_H_STEP: f32 = 8.0;
+
+    /// The ladder behind one notch of row height: 20, 24, 32, then 8 px steps.
+    fn track_h_index(h: f32) -> f32 {
+        if h <= 20.0 {
+            0.0
+        } else if h <= 24.0 {
+            (h - 20.0) / 4.0
+        } else if h <= 32.0 {
+            1.0 + (h - 24.0) / 8.0
+        } else {
+            2.0 + (h - 32.0) / 8.0
+        }
+    }
+
+    /// The height at `index` of the row-height ladder.
+    fn track_h_at(index: f32) -> f32 {
+        if index <= 0.0 {
+            20.0
+        } else if index <= 1.0 {
+            20.0 + index * 4.0
+        } else if index <= 2.0 {
+            24.0 + (index - 1.0) * 8.0
+        } else {
+            32.0 + (index - 2.0) * 8.0
+        }
+    }
+
+    /// `steps` notches of row height, keeping fractional touchpad steps continuous.
+    pub fn step_track_h(h: f32, steps: f32) -> f32 {
+        Self::track_h_at(Self::track_h_index(h) + steps).clamp(Self::TRACK_H_MIN, Self::TRACK_H_MAX)
+    }
+
     /// The top of the ruler that holds the loop band.
     pub const LOOP_H: f32 = crate::ruler::LOOP_H;
     /// How wide the grips at a clip's, the loop's or a section's ends are.
@@ -838,6 +870,18 @@ impl Studio {
                 && crate::automation_track_mode::rect(auto).contains(x - g.column.x, y - top)
             {
                 return crate::automation_track_mode::spot(t, p.tracks[&t].auto_mode);
+            }
+            if let RowKind::Track(t) = row.kind
+                && crate::tree::one_line_rows(row.h)
+                && let Some(track) = p.tracks.get(&t)
+                && crate::studio::compact_track_marks(row, g.column.w, track)
+                    .iter()
+                    .any(|(kind, r)| {
+                        *kind == crate::studio::CompactMark::Write
+                            && r.contains(x - g.column.x, y - top)
+                    })
+            {
+                return crate::automation_track_mode::spot(t, track.auto_mode);
             }
             if let Some(t) = row.channel()
                 && g.parts(row)
@@ -1914,9 +1958,7 @@ impl Studio {
             .tree()
             .row_at(ty)
             .map(|r| (r.kind, (ty - r.y) / r.full_h().max(1.0)));
-        let h = (self.arrange.track_h + steps * Arrange::TRACK_H_STEP)
-            .round()
-            .clamp(Arrange::TRACK_H_MIN, Arrange::TRACK_H_MAX);
+        let h = Arrange::step_track_h(self.arrange.track_h, steps);
         if h == self.arrange.track_h {
             return false;
         }

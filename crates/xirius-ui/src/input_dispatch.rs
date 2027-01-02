@@ -1026,11 +1026,7 @@ impl Studio {
                 self.roll.row_h =
                     (before.data + by * 2.0).clamp(crate::roll::ROW_H_MIN, crate::roll::ROW_H_MAX);
             } else {
-                self.arrange.track_h = (before.data + by * crate::arrange::Arrange::TRACK_H_STEP)
-                    .clamp(
-                        crate::arrange::Arrange::TRACK_H_MIN,
-                        crate::arrange::Arrange::TRACK_H_MAX,
-                    );
+                self.arrange.track_h = crate::arrange::Arrange::step_track_h(before.data, by);
                 self.arrange.touched();
             }
         } else {

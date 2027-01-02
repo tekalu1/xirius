@@ -92,11 +92,19 @@ pub fn rect(g: &Geometry) -> Option<Rect> {
         .then(|| Rect::new(g.column.x, g.column.bottom() - FOOT_H, g.column.w, FOOT_H))
 }
 
-pub fn button(g: &Geometry, flag: Flag) -> Option<Rect> {
+pub fn button(g: &Geometry, flag: Flag, compact: bool) -> Option<Rect> {
     let foot = rect(g)?;
-    let x = match flag {
-        Flag::Mute => MUTE_X,
-        Flag::Solo => SOLO_X,
+    let x = if compact {
+        let mute = g.column.w - 8.0 - 6.0 - 8.0 - 20.0 - 23.0 - 23.0;
+        match flag {
+            Flag::Mute => mute,
+            Flag::Solo => mute + 23.0,
+        }
+    } else {
+        match flag {
+            Flag::Mute => MUTE_X,
+            Flag::Solo => SOLO_X,
+        }
     };
     Some(Rect::new(foot.x + x, foot.y + TOP, BUTTON, BUTTON))
 }
@@ -111,7 +119,10 @@ pub fn hit(studio: &Studio, g: &Geometry, x: f32, y: f32) -> Option<Hit> {
     Some(
         Flag::ALL
             .into_iter()
-            .find(|f| button(g, *f).is_some_and(|r| r.contains(x, y)))
+            .find(|f| {
+                button(g, *f, crate::tree::one_line_rows(studio.arrange.track_h))
+                    .is_some_and(|r| r.contains(x, y))
+            })
             .and_then(|f| match state(&p, f) {
                 State::On => Some(Hit::AllOff(f, false)),
                 State::Restore => Some(Hit::AllOff(f, true)),
@@ -137,7 +148,7 @@ pub fn paint(pen: &mut Pen, studio: &Studio, g: &Geometry) {
     pen.round(foot, c.surface_2, Radius::S);
     let p = studio.project();
     for flag in Flag::ALL {
-        let Some(r) = button(g, flag) else {
+        let Some(r) = button(g, flag, crate::tree::one_line_rows(studio.arrange.track_h)) else {
             continue;
         };
         let state = state(&p, flag);
@@ -188,7 +199,7 @@ mod tests {
     }
 
     fn at(g: &Geometry, flag: Flag) -> (f32, f32) {
-        let r = button(g, flag).expect("the foot is shown");
+        let r = button(g, flag, false).expect("the foot is shown");
         (r.x + r.w / 2.0, r.y + r.h / 2.0)
     }
 
@@ -275,8 +286,8 @@ mod tests {
         let foot = rect(&g).unwrap();
         assert_eq!(foot.bottom(), g.column.bottom());
         assert_eq!(foot.h, FOOT_H);
-        let m = button(&g, Flag::Mute).unwrap();
-        let so = button(&g, Flag::Solo).unwrap();
+        let m = button(&g, Flag::Mute, false).unwrap();
+        let so = button(&g, Flag::Solo, false).unwrap();
         assert_eq!(
             (m.x - g.column.x, m.y - foot.y, m.w, m.h),
             (40.0, 6.0, 20.0, 20.0)

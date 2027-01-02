@@ -115,8 +115,25 @@ fn runs(snap: &Snap, m: &Meter, sig: Sig) -> Vec<(f64, GridTier, f32)> {
 /// meet the stronger one is kept.
 pub fn lines(snap: &Snap, m: &Meter, first: Tick, last: Tick) -> Vec<Line> {
     let mut found: Vec<(f64, GridTier, f32)> = Vec::new();
-    for (bar, s) in crate::ruler::bars_in(&m.time, first, last) {
-        found.push((s as f64, GridTier::Bar, 1.0));
+    let bars = crate::ruler::bars_in(&m.time, first, last);
+    let bar_px = bars
+        .iter()
+        .map(|(bar, s)| m.px((m.time.bar_start(bar + 1) - s) as f64))
+        .reduce(f32::min)
+        .unwrap_or_else(|| m.px(m.time.bar_start(2) as f64));
+    let mut bar_every = 1u32;
+    while bar_every as f32 * bar_px < BAR_LINE_PX {
+        bar_every *= 2;
+    }
+    for (bar, s) in bars {
+        if (bar - 1) % bar_every == 0 {
+            let fade = if (bar - 1) % (bar_every * 2) == 0 {
+                1.0
+            } else {
+                (0.4 + 0.6 * (bar_every as f32 * bar_px - BAR_LINE_PX) / BAR_LINE_PX).min(1.0)
+            };
+            found.push((s as f64, GridTier::Bar, fade));
+        }
         let end = m.time.bar_start(bar + 1) as f64;
         // Each tier at `s + k·step` up to the bar's end, from the view's left.
         for (step, tier, fade) in runs(snap, m, m.time.meter_at(bar)) {
@@ -203,6 +220,9 @@ pub fn visible(snap: &Snap, m: &Meter, at: Tick) -> Option<f64> {
         .find(|&v| on(v));
     Some(every.unwrap_or(e - s) as f64)
 }
+
+/// The narrowest gap at which a bar line is kept when the view zooms out, in px.
+pub const BAR_LINE_PX: f32 = 16.0;
 
 /// The width of a 1/64 note from which the arrangement draws the seconds.
 pub const TIME_ON_PX: f32 = 256.0;

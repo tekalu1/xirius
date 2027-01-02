@@ -9837,3 +9837,39 @@ tests = [
     "xirius-ui independent::window_tests::same_title_frames_are_distinct_and_loading_is_not_a_device",
     "xirius-ui mixer::editor_tests::a_vst3_effects_window_opens_in_its_host_and_draws",
 ]
+
+[[item]]
+id = "UI-395"
+title = "アレンジのトラック行を 20 px まで縮められるようにする"
+area = "UI"
+phase = "v1.1"
+source = "2027-01-02 の持ち主の承認（zoom-record モック 02）"
+done_when = "トラック・フォルダー・バスの行が 20 px まで縮み、56 px 以上の見た目が変わらない。56 px 未満では 1 行の頭になり、M・S・録音準備・メーターと状態の印がモックの寸法でそろい、低いクリップも名前帯・ノート・波形・録音中の描画が壊れない"
+tests = [
+    "xirius-ui zoom_tests::track_height_steps_leave_the_new_floor_and_rejoin_the_old_ladder",
+    "xirius-ui zoom_tests::a_compact_track_head_keeps_only_the_one_line_controls",
+    "xirius-ui zoom_tests::the_new_minima_are_the_approved_values",
+]
+
+[[item]]
+id = "UI-396"
+title = "アレンジの横ズームを 1 拍 0.5 px まで縮められるようにする"
+area = "UI"
+phase = "v1.1"
+source = "2027-01-02 の持ち主の承認（zoom-record モック 03）"
+done_when = "1 拍 0.5 px まで縮み、ルーラーの数字と小節線が 2 の累乗の小節で間引かれ、拍子の変化でも数字と線が食い違わない。8 px 未満では幅に入る名前だけが出て、縮小ノートは 1 px まで細く必要に応じてつながる。スナップ・追従・全体ズームが新しい下限で動く"
+tests = [
+    "xirius-ui zoom_tests::ruler_numbers_continue_thinning_by_powers_of_two_past_sixteen_bars",
+    "xirius-ui zoom_tests::zoomed_out_bar_lines_keep_at_least_sixteen_pixels_and_match_numbered_bars",
+]
+
+[[item]]
+id = "UI-397"
+title = "ピアノロールの段を 4 px まで縮められるようにする"
+area = "UI"
+phase = "v1.1"
+source = "2027-01-02 の持ち主の承認（zoom-record モック 04）"
+done_when = "鍵盤とドラムの段が 4 px まで縮み、10 px 未満で鍵盤は C の札を下地ごと重ね、ドラムは優先順どおり間引いた名前を出す。ノートの隙間・選択・かざし・当たりが保たれ、10 px 以上の見た目が変わらない"
+tests = [
+    "xirius-ui zoom_tests::the_new_minima_are_the_approved_values",
+]

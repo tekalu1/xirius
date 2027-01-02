@@ -154,10 +154,11 @@ pub fn bars_in(tm: &TimeMap, first: Tick, last: Tick) -> Vec<(u32, Tick)> {
 
 /// Every how many bars a number is shown, so that the numbers keep a gap.
 pub fn bar_every(bar_px: f32) -> u32 {
-    [1u32, 2, 4, 8]
-        .into_iter()
-        .find(|n| *n as f32 * bar_px >= BAR_GAP)
-        .unwrap_or(16)
+    let mut n = 1u32;
+    while n as f32 * bar_px < BAR_GAP {
+        n *= 2;
+    }
+    n
 }
 
 /// The narrowest a numbered step may be, in px.

@@ -59,6 +59,14 @@ pub struct Row {
     pub head_w: f32,
 }
 
+/// The track height below which every track-list head uses the one-line form.
+pub const ONE_LINE_TRACK_H: f32 = 56.0;
+
+/// Whether the track list is zoomed below its two-line form.
+pub fn one_line_rows(track_h: f32) -> bool {
+    track_h < ONE_LINE_TRACK_H
+}
+
 /// The height of one automation lane under its track.
 pub const LANE_H: f32 = 56.0;
 
@@ -396,7 +404,13 @@ impl Builder<'_> {
             RowKind::Folder(id),
             depth,
             parent,
-            if bus.is_some() {
+            if one_line_rows(self.track_h) {
+                self.track_h.min(if bus.is_some() {
+                    Layout::TRACK_ROW_TALL_H
+                } else {
+                    Layout::FOLDER_ROW_H
+                })
+            } else if bus.is_some() {
                 Layout::TRACK_ROW_TALL_H
             } else {
                 Layout::FOLDER_ROW_H
@@ -439,6 +453,11 @@ impl Builder<'_> {
             self.rows[first].round_top = true;
             self.rows[last].round_bottom = true;
         }
+        let end_inset = if one_line_rows(self.track_h) {
+            4.0
+        } else {
+            StructureLine::END_INSET
+        };
         for &(folder, depth, first, last) in &self.spans {
             // Past the indent cap the children do not step in, so there is no
             // gutter of its own: the line goes on the deepest one.
@@ -447,8 +466,8 @@ impl Builder<'_> {
                 folder,
                 depth,
                 x: StructureLine::gutter_x(gutter),
-                y0: self.rows[first].y + StructureLine::END_INSET,
-                y1: self.rows[last].bottom() - StructureLine::END_INSET,
+                y0: self.rows[first].y + end_inset,
+                y1: self.rows[last].bottom() - end_inset,
             });
         }
         // Outer folders first, so an inner bar is drawn on top.

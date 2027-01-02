@@ -583,6 +583,9 @@ pub fn shape(clip: &Clip, bpm: f64) -> (f64, bool) {
 
 /// The y of `v` (full scale 1.0) times `g` in `inner`, kept inside it.
 fn y_of(inner: Rect, v: f32, g: f32) -> f32 {
+    if inner.h <= 0.0 {
+        return inner.y;
+    }
     let mid = inner.y + inner.h / 2.0;
     let half = (inner.h / 2.0).max(1.0);
     (mid - v * g * half).clamp(inner.y, inner.bottom())

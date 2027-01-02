@@ -24,7 +24,7 @@ use crate::song::Song;
 use crate::tools::Mods;
 use crate::tools::SnapMode;
 use crate::topbar::{BarButton, BarLayout, BarView, TempoMode};
-use crate::tree::{Bar, Row, RowKind, Tree};
+use crate::tree::{Bar, Row, RowKind, Tree, one_line_rows};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Rect {
@@ -475,6 +475,49 @@ impl Geometry {
 /// A track has two lines: the icon, the name and the widen chevron above;
 /// below, the buttons (mute, solo, record, audition, keys). A widened track
 /// has a third line with where it plays to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CompactMark {
+    Monitor,
+    Freeze,
+    Write,
+}
+
+/// The state marks visible on a compact track head, closest to M first, as row-local rects.
+pub fn compact_track_marks(row: &Row, column_w: f32, track: &Track) -> Vec<(CompactMark, Rect)> {
+    if !one_line_rows(row.h) || !matches!(row.kind, RowKind::Track(_)) {
+        return Vec::new();
+    }
+    let parts = RowParts::at(row, column_w);
+    let Some(mute) = parts.mute else {
+        return Vec::new();
+    };
+    let mut edge = mute.x - Space::X1.px();
+    let mut out = Vec::new();
+    for (kind, on) in [
+        (CompactMark::Monitor, track.monitor),
+        (CompactMark::Freeze, track.frozen.is_some()),
+        (
+            CompactMark::Write,
+            track.auto_mode != xirius_core::auto::AutoMode::Off,
+        ),
+    ] {
+        if on {
+            edge -= 16.0;
+            out.push((kind, Rect::new(edge, mute.y, 16.0, mute.h)));
+            edge -= 2.0;
+        }
+    }
+    out
+}
+
+/// The right edge of a compact track's name, before its visible state marks.
+pub fn compact_name_right(row: &Row, column_w: f32, track: &Track) -> f32 {
+    let parts = RowParts::at(row, column_w);
+    compact_track_marks(row, column_w, track)
+        .last()
+        .map_or(parts.name_right, |(_, r)| r.x - 4.0)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RowParts {
     /// A folder's open / shut chevron.
@@ -518,6 +561,78 @@ impl RowParts {
     pub fn at(row: &Row, column_w: f32) -> RowParts {
         let x = row.content_x();
         let right = column_w.max(row.head_w) - Space::X2.px();
+        if one_line_rows(row.h) {
+            let bh = (row.h - 4.0).clamp(1.0, 20.0);
+            let by = (row.h - bh) / 2.0;
+            let meter = Rect::new(
+                right - Self::METER_W,
+                3.0,
+                Self::METER_W,
+                (row.h - 6.0).max(1.0),
+            );
+            let arm = Rect::new(meter.x - 8.0 - 20.0, by, 20.0, bh);
+            let solo = Rect::new(arm.x - Layout::TOGGLE_GAP - 20.0, by, 20.0, bh);
+            let mute = Rect::new(solo.x - Layout::TOGGLE_GAP - 20.0, by, 20.0, bh);
+            if row.bus.is_some() {
+                let chevron = Rect::new(
+                    x,
+                    (row.h - Layout::ICON_SIZE) / 2.0,
+                    Layout::ICON_SIZE,
+                    Layout::ICON_SIZE,
+                );
+                let icon_x = chevron.right() + Space::X1.px();
+                let size = (row.h - 4.0).clamp(1.0, Layout::ROW_ICON);
+                let icon = Rect::new(
+                    icon_x + (Layout::ROW_ICON - size) / 2.0,
+                    (row.h - size) / 2.0,
+                    size,
+                    size,
+                );
+                return RowParts {
+                    chevron: Some(chevron),
+                    icon,
+                    name_x: icon_x + Layout::ROW_ICON + Space::X2.px(),
+                    name_right: mute.x - Space::X1.px(),
+                    mute: Some(mute),
+                    solo: Some(solo),
+                    arm: None,
+                    ear: None,
+                    keys: None,
+                    widen: None,
+                    output: None,
+                    auto: None,
+                    meter: Some(meter),
+                    freeze: None,
+                    fader: None,
+                };
+            }
+            if matches!(row.kind, RowKind::Track(_)) {
+                let size = (row.h - 4.0).clamp(1.0, Layout::ROW_ICON);
+                let icon = Rect::new(
+                    x + (Layout::ROW_ICON - size) / 2.0,
+                    (row.h - size) / 2.0,
+                    size,
+                    size,
+                );
+                return RowParts {
+                    chevron: None,
+                    icon,
+                    name_x: x + Layout::ROW_ICON + Space::X2.px(),
+                    name_right: mute.x - Space::X1.px(),
+                    mute: Some(mute),
+                    solo: Some(solo),
+                    arm: Some(arm),
+                    ear: None,
+                    keys: None,
+                    widen: None,
+                    output: None,
+                    auto: None,
+                    meter: Some(meter),
+                    freeze: None,
+                    fader: None,
+                };
+            }
+        }
         match row.kind {
             RowKind::Folder(_) if row.bus.is_some() => {
                 let chevron = Rect::new(x, 10.0, Layout::ICON_SIZE, Layout::ICON_SIZE);
@@ -1285,7 +1400,7 @@ impl Studio {
 
     /// One press of a zoom button, in wheel notches (the left edge stays put).
     pub const ZOOM_BUTTON_STEPS: f32 = 4.0;
-    pub const BEAT_W_MIN: f32 = 8.0;
+    pub const BEAT_W_MIN: f32 = 0.5;
     /// Wide enough that one beat fills a 4K window's lanes (EDT-069); the most a beat is when its
     /// samples are fewer than [`Studio::SAMPLE_PX`] a pixel wide.
     pub const BEAT_W_MAX: f32 = 4096.0;
@@ -1335,7 +1450,9 @@ impl Studio {
             Hit::Home(spot) => self.home_rect(g, spot).map(mid),
             Hit::Remote(spot) => self.remote_rect(g, spot).map(mid),
             Hit::Rec(part) => self.rec_center(g, part),
-            Hit::AllOff(flag, _) => crate::head_foot::button(g, flag).map(mid),
+            Hit::AllOff(flag, _) => {
+                crate::head_foot::button(g, flag, one_line_rows(self.arrange.track_h)).map(mid)
+            }
             Hit::RailSettings => Some(mid(browser::rail_io_button(g.rail))),
             Hit::Browser(hit) => self.browser.center_of(&self.browser.layout(g.panel), hit),
             Hit::Inspector(part) => {
@@ -1562,6 +1679,26 @@ impl Studio {
                 RowKind::Folder(f) if self.folder_bus_rect(row, g.column.w, f).contains(lx, ly) => {
                     return Hit::FolderBus(f);
                 }
+                RowKind::Track(t)
+                    if row.h < 56.0
+                        && self.project().tracks.get(&t).is_some_and(|track| {
+                            compact_track_marks(row, g.column.w, track)
+                                .iter()
+                                .any(|(_, r)| r.contains(lx, ly))
+                        }) =>
+                {
+                    let track = &self.project().tracks[&t];
+                    let hit = compact_track_marks(row, g.column.w, track)
+                        .into_iter()
+                        .find(|(_, r)| r.contains(lx, ly))
+                        .map(|(kind, _)| kind);
+                    return match hit {
+                        Some(CompactMark::Monitor) if self.is_audio(t) => Hit::Monitor(t),
+                        Some(CompactMark::Freeze) if self.freezable(t) => Hit::Freeze(t),
+                        Some(CompactMark::Write) => Hit::Row(row.kind),
+                        _ => Hit::None,
+                    };
+                }
                 RowKind::Track(t) if on(parts.freeze) && self.freezable(t) => {
                     return Hit::Freeze(t);
                 }
@@ -1649,7 +1786,11 @@ impl Studio {
 
     /// Where a clip sits on screen.
     pub fn clip_rect(&self, g: &Geometry, row: &Row, clip: &Clip) -> Rect {
-        let inset = Space::X1.px();
+        let inset = if one_line_rows(row.h) {
+            1.0
+        } else {
+            Space::X1.px()
+        };
         Rect::new(
             self.tick_x(g, clip.start),
             self.row_y(g, row) + inset,
