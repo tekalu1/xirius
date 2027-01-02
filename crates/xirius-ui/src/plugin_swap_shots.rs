@@ -482,9 +482,12 @@ fn latency(s: &Studio) -> Option<u32> {
 fn follow(s: &mut Studio, shot: &str, at: Instant, done: impl Fn(&Seen) -> bool) -> Seen {
     let id = id(s);
     let mut last = None;
+    let path = dir().join(format!("{shot}-editor.bmp"));
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let mut first_match = None;
     let found = loop {
         s.tick();
-        let seen = s.mixer.editor_hwnd(id).map(|hwnd| Seen {
+        let seen = crate::plugin_shots::settled_editor(s, id).map(|hwnd| Seen {
             hwnd,
             pid: window_pid(hwnd),
             label: label_of(hwnd),
@@ -493,21 +496,28 @@ fn follow(s: &mut Studio, shot: &str, at: Instant, done: impl Fn(&Seen) -> bool)
         if let Some(seen) = seen
             && done(&seen)
         {
-            break Some(seen);
+            first_match.get_or_insert_with(|| at.elapsed().as_millis());
+            let taken = xirius_vst3::capture_window(seen.hwnd, &path);
+            if crate::plugin_shots::settled_editor(s, id) == Some(seen.hwnd) {
+                let c = taken.unwrap_or_else(|e| panic!("{shot}: no picture: {e}"));
+                if c.distinct_colors > 1 {
+                    break Some((seen, c));
+                }
+            }
         }
         if at.elapsed() > WAIT {
             break None;
         }
         std::thread::sleep(Duration::from_millis(10));
     };
-    let Some(seen) = found else {
+    let Some((seen, c)) = found else {
         panic!(
             "{shot}: the window did not follow; saw {last:?}, editors {}, shown {}",
             s.mixer.editors.len(),
             s.editor_shown(id)
         );
     };
-    let found_ms = at.elapsed().as_millis();
+    let found_ms = first_match.unwrap();
     let hwnd = seen.hwnd;
     assert!(s.editor_shown(id), "{shot}");
     assert_eq!(s.mixer.editors.len(), 1, "{shot}");
@@ -517,18 +527,7 @@ fn follow(s: &mut Studio, shot: &str, at: Instant, done: impl Fn(&Seen) -> bool)
         crate::park::origin(hwnd).is_some_and(|(x, _)| x >= edge),
         "{shot}: on a screen"
     );
-    let path = dir().join(format!("{shot}-editor.bmp"));
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    let t = Instant::now();
-    let mut taken = xirius_vst3::capture_window(hwnd, &path);
-    while t.elapsed() < WAIT && taken.as_ref().is_ok_and(|c| c.distinct_colors <= 1) {
-        s.tick();
-        std::thread::sleep(Duration::from_millis(20));
-        taken = xirius_vst3::capture_window(hwnd, &path);
-    }
     let drawn_ms = at.elapsed().as_millis();
-    let c = taken.unwrap_or_else(|e| panic!("{shot}: no picture: {e}"));
-    assert!(c.distinct_colors > 1, "{shot}: a blank picture");
     eprintln!(
         "plugin-check {shot} editor={} width={} height={} colors={}",
         path.display(),
