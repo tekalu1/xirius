@@ -146,30 +146,28 @@ impl Screen {
     /// Before a short save needs a veil, input waits as it did with a synchronous save; while
     /// inserts ask their plug-ins too (MIX-045).
     fn queue_save_input(&mut self, input: PlatformInput) -> bool {
-        let studio = self.studio.borrow();
         self.pending_save_input
-            .hold(studio.input_hold(), Held::Event(input))
+            .queue(&self.studio.borrow(), Held::Event(input))
+            .is_none()
     }
 
-    /// Text typed into a field: it waits with the keys while a short save holds the window
-    /// (UI-326, review 3 M1), and goes while anything else holds it.
-    fn text_in(&mut self, range: Option<Range<usize>>, text: &str, cx: &mut Context<Self>) {
-        {
-            let studio = self.studio.borrow();
-            let held = Held::Text(range.clone(), text.to_string());
-            if self.pending_save_input.hold(studio.input_hold(), held) {
-                return;
+    fn input(&mut self, input: Held, window: &Window, cx: &mut Context<Self>) {
+        let mut studio = self.studio.borrow_mut();
+        if let Some(input) = self.pending_save_input.queue(&studio, input) {
+            if !studio.input_blocked() && !studio.remote_card_holds() {
+                let g = geometry(&studio, window);
+                input.apply(&mut studio, &g);
+            } else if matches!(input, Held::Files { .. }) {
+                studio.drop_hover(false);
             }
         }
-        let mut studio = self.studio.borrow_mut();
-        // A card of remote control covers the field (UI-391).
-        if studio.input_blocked() || studio.remote_card_holds() {
-            return;
-        }
-        studio.ime_replace(range, text, false);
         cx.notify();
     }
+
     fn right_pressed(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.queue_save_input(PlatformInput::MouseDown(ev.clone())) {
+            return;
+        }
         if self.context_touch.waiting() {
             let _ = self
                 .context_touch
@@ -202,12 +200,6 @@ impl Screen {
     }
     fn moved(&mut self, ev: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
         if ev.pressed_button.is_some()
-            && self
-                .studio
-                .borrow()
-                .saving
-                .as_ref()
-                .is_some_and(|s| s.borrows_session())
             && self.queue_save_input(PlatformInput::MouseMove(ev.clone()))
         {
             return;
@@ -470,7 +462,13 @@ impl Screen {
 
     fn key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let k = &ev.keystroke;
-        if !matches!(k.key.as_str(), "space" | "escape")
+        if (!matches!(k.key.as_str(), "space" | "escape")
+            || self
+                .studio
+                .borrow()
+                .saving
+                .as_ref()
+                .is_some_and(|s| s.borrows_session()))
             && self.queue_save_input(PlatformInput::KeyDown(ev.clone()))
         {
             return;
@@ -764,20 +762,16 @@ impl Screen {
         cx: &mut Context<Self>,
     ) {
         self.files_dragged = false;
-        let mut studio = self.studio.borrow_mut();
-        if studio.input_blocked() || studio.remote_card_holds() {
-            if studio.drop_hover(false) {
-                cx.notify();
-            }
-            return;
-        }
-        let g = geometry(&studio, window);
-        let (x, y) = in_body(window.mouse_position());
-        // Alt puts several audio files end to end on one track (UI-381).
-        studio.arrange.clip_drop.alt = window.modifiers().alt;
-        if studio.files_landed(&g, x, y, paths.paths(), window.modifiers().shift) {
-            cx.notify();
-        }
+        self.input(
+            Held::Files {
+                paths: paths.paths().to_vec(),
+                at: in_body(window.mouse_position()),
+                shift: window.modifiers().shift,
+                alt: Some(window.modifiers().alt),
+            },
+            window,
+            cx,
+        );
     }
 
     fn files(&mut self, cx: &mut Context<Self>) {
@@ -1666,20 +1660,18 @@ impl EntityInputHandler for Screen {
         self.studio.borrow().ime_field()?.marked_range()
     }
 
-    fn unmark_text(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        let mut studio = self.studio.borrow_mut();
-        studio.ime_unmark();
-        cx.notify();
+    fn unmark_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.input(Held::Unmark, window, cx);
     }
 
     fn replace_text_in_range(
         &mut self,
         range: Option<Range<usize>>,
         text: &str,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.text_in(range, text, cx);
+        self.input(Held::Text(range, text.to_owned()), window, cx);
     }
 
     fn replace_and_mark_text_in_range(
@@ -1687,15 +1679,10 @@ impl EntityInputHandler for Screen {
         range: Option<Range<usize>>,
         text: &str,
         _: Option<Range<usize>>,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let mut studio = self.studio.borrow_mut();
-        if studio.input_blocked() || studio.remote_card_holds() {
-            return;
-        }
-        studio.ime_replace(range, text, true);
-        cx.notify();
+        self.input(Held::Mark(range, text.to_owned()), window, cx);
     }
 
     fn bounds_for_range(
@@ -1856,28 +1843,8 @@ impl Render for Screen {
             let screen = cx.entity();
             cx.defer(move |cx| screen.update(cx, |this, cx| this.files(cx)));
         }
-        // input held for a copy or a paste whose song has gone is not given to the next one
-        if self.studio.borrow().take_held_input_dropped() {
-            self.pending_save_input.forget();
-        }
-        let inputs = self
-            .pending_save_input
-            .release(self.studio.borrow().input_hold());
-        if !inputs.is_empty() {
-            let screen = cx.entity();
-            window.defer(cx, move |window, cx| {
-                for input in inputs {
-                    match input {
-                        Held::Event(input) => {
-                            window.dispatch_event(input, cx);
-                        }
-                        Held::Text(range, text) => {
-                            screen.update(cx, |screen, cx| screen.text_in(range, &text, cx));
-                        }
-                    }
-                }
-            });
-        }
+        self.pending_save_input
+            .replay(&self.studio, window, cx, Self::input);
         let g = geometry(&self.studio.borrow(), window);
         self.background.update(cx, |view, cx| view.sync(g, cx));
         let mut background_style = gpui::StyleRefinement::default();
@@ -2784,6 +2751,8 @@ pub fn run(opts: Options) {
                             Some(cx.observe_window_activation(window, |this, window, cx| {
                                 if !window.is_window_active() {
                                     this.last_caps = None;
+                                    this.pending_save_input
+                                        .focus_lost(&mut this.studio.borrow_mut());
                                     // The release will not come here (M-ui-3).
                                     if this.studio.borrow_mut().main_focus_lost() {
                                         cx.notify();

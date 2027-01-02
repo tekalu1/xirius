@@ -133,15 +133,7 @@ impl Studio {
     pub(crate) fn inserts_wait_drop(&mut self) {
         if let Some(wait) = self.inserts_wait.take() {
             wait.pull.quarantine();
-            // what was typed or pressed meanwhile was meant for that song too
-            self.held_input_dropped.set(true);
         }
-    }
-
-    /// Whether the input held while a copy or a paste waited was dropped with it since the
-    /// last look ([`Studio::inserts_wait_drop`]): the window throws it away.
-    pub(crate) fn take_held_input_dropped(&self) -> bool {
-        self.held_input_dropped.take()
     }
 
     /// Reads what the plug-ins answered and runs the command with it. True when it ran.

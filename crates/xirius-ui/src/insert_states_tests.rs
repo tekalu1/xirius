@@ -218,13 +218,13 @@ fn a_drag_carries_what_the_plugin_holds_now_and_an_undo_brings_back_what_it_repl
     assert_eq!(s.project().tracks[&guitar].inserts[0].id, to);
     // what is typed meanwhile waits, as before a save's veil, and comes in once it ran
     let mut typed = HeldInput::default();
-    assert!(typed.hold(s.input_hold(), Held::Text(None, "z".into())));
-    assert!(typed.release(s.input_hold()).is_empty(), "it waits");
+    assert!(typed.queue(&s, Held::Text(None, "z".into())).is_none());
+    assert!(typed.release(&s).is_empty(), "it waits");
     hold.release();
     crate::shot::run_for(&mut s, 5.0, |s| s.inserts_wait.is_none());
     assert!(s.inserts_wait.is_none(), "the paste ran");
     assert_eq!(s.input_hold(), None);
-    let typed = typed.release(s.input_hold());
+    let typed = typed.release(&s);
     assert!(matches!(typed.as_slice(), [Held::Text(None, z)] if z == "z"));
 
     let copied = &s.project().tracks[&guitar].inserts[0];
@@ -636,14 +636,14 @@ fn input_held_for_a_paste_whose_song_is_replaced_is_dropped_with_it() {
     drag(&mut s, &g, vocal, guitar);
     assert!(s.inserts_wait.is_some());
     let mut typed = HeldInput::default();
-    assert!(typed.hold(s.input_hold(), Held::Text(None, "z".into())));
-    assert!(!s.take_held_input_dropped());
+    assert!(typed.queue(&s, Held::Text(None, "z".into())).is_none());
+    let mut device = HeldInput::default();
+    assert!(device.queue(&s, Held::Unmark).is_none());
+    assert!(s.input_pending());
     s.new_song_sync();
-    assert!(s.take_held_input_dropped(), "the window throws it away");
-    assert!(!s.take_held_input_dropped(), "once");
-    // as the window does with it (Screen's render): nothing typed reaches the next song
-    typed.forget();
-    assert!(typed.release(s.input_hold()).is_empty());
+    assert!(!s.input_pending());
+    assert!(typed.release(&s).is_empty());
+    assert!(device.release(&s).is_empty());
     s.transport.pause();
 }
 
@@ -662,6 +662,8 @@ fn leaving_for_a_new_song_puts_a_waiting_paste_in_this_one_first() {
     let _hold = Hold::new();
     drag(&mut s, &g, vocal, guitar);
     assert!(s.inserts_wait.is_some());
+    let mut typed = HeldInput::default();
+    assert!(typed.queue(&s, Held::Text(None, "z".into())).is_none());
     s.start_leaving(crate::saving::Leave::New);
     assert!(
         s.inserts_wait.is_none(),
@@ -673,7 +675,7 @@ fn leaving_for_a_new_song_puts_a_waiting_paste_in_this_one_first() {
         "the paste is in the song being left"
     );
     assert!(
-        !s.take_held_input_dropped(),
+        s.input_pending(),
         "what was typed meanwhile still goes to it"
     );
     assert!(!s.poll_inserts_wait(), "and it does not run again");

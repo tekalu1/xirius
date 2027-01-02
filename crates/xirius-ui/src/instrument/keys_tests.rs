@@ -249,6 +249,12 @@ fn the_roll_keyboard_sounds_the_pitch_it_lights_until_let_go() {
     s.sound_roll_audition();
     assert_eq!(s.pc_keys.roll, None);
     wait_level(&mut s, t, |peak| peak < 1e-3);
+    s.roll.audition = Some(64);
+    s.sound_roll_audition();
+    assert!(s.gesture_active());
+    assert!(s.edit_key(&g, "escape", crate::tools::Mods::NONE));
+    assert!(s.pc_keys.roll.is_none());
+    assert!(!s.gesture_active());
     // Without an output the lit key stays silent and nothing is remembered.
     s.transport.mode = OutputMode::None;
     s.transport = crate::transport::Transport::new(OutputMode::None);
@@ -285,6 +291,13 @@ fn the_audition_tool_plays_the_clips_track_alone_while_held_and_stops_on_release
     assert!(!s.transport.playing);
     assert_eq!(s.pc_keys.listening, None);
     assert_eq!(s.playhead, 123);
+    s.roll.listen = Some(at);
+    s.apply_roll(&g, crate::roll::Out::default());
+    assert!(s.gesture_active());
+    assert!(s.edit_key(&g, "escape", crate::tools::Mods::NONE));
+    assert!(s.pc_keys.listening.is_none());
+    assert!(!s.transport.playing);
+    assert!(!s.gesture_active());
     // A song that is playing already is left alone.
     s.toggle_play();
     s.roll.listen = Some(at);

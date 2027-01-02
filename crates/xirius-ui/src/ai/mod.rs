@@ -558,7 +558,9 @@ impl Studio {
     /// Called at the same boundary as worker completion, including when minimized.
     /// A look may pass a held edit, but edits always leave from the front.
     pub(crate) fn poll_waiting_ai(&mut self) -> bool {
-        if self.song.waiting_ai.is_empty() || self.saving.is_some() {
+        // Even a look borrows the session. Give both windows their replay
+        // frame first, then looks can pass an ongoing drag as usual.
+        if self.song.waiting_ai.is_empty() || self.saving.is_some() || self.input_pending() {
             return false;
         }
         let index = if self.gesture_active() && !self.input_blocked() && self.recovery.is_none() {
@@ -630,7 +632,9 @@ impl Studio {
             })));
             return;
         }
-        if !look && (self.gesture_active() || (!resumed && !self.song.waiting_ai.is_empty())) {
+        if self.input_pending()
+            || (!look && (self.gesture_active() || (!resumed && !self.song.waiting_ai.is_empty())))
+        {
             self.song.waiting_ai.push_back(job);
             return;
         }

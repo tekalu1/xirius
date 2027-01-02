@@ -136,12 +136,7 @@ fn idle_surfaces_allow_edits_and_held_pointers_wait_while_looks_answer() {
         assert!(s.other_busy(), "{name}");
         let active = matches!(
             *name,
-            "pointer"
-                | "external drag"
-                | "mixer scroll"
-                | "pan origin"
-                | "wheel callback"
-                | "browser file"
+            "pointer" | "mixer scroll" | "pan origin" | "wheel callback" | "browser file"
         );
         assert_eq!(s.gesture_active(), active, "{name}");
         held(&mut s);
@@ -1429,4 +1424,61 @@ fn reads_that_change_selection_or_playback_wait_for_release() {
             result.unwrap();
         }
     }
+}
+
+pub(crate) type EditCall = std::thread::JoinHandle<Result<RunResult, CmdError>>;
+
+pub(crate) fn queue_edits(s: &mut Studio) -> Vec<EditCall> {
+    s.bind_window_io();
+    s.save_test_delay = crate::wait::OVERLAY_AFTER + Duration::from_millis(50);
+    let calls = (0..50)
+        .map(|_| request(s, "track.add.audio", json!({}), RunOptions::human()))
+        .collect();
+    assert_eq!(s.song.waiting_ai.len(), 49);
+    calls
+}
+
+pub(crate) fn check_drag_priority(s: &mut Studio, calls: Vec<EditCall>) {
+    assert!(s.gesture_active());
+    s.poll_saving();
+    assert!(s.saving.is_none());
+    assert_eq!(s.song.waiting_ai.len(), 49);
+    s.song.cancel_waiting_ai();
+    for (i, call) in calls.into_iter().enumerate() {
+        assert_eq!(call.join().unwrap().is_ok(), i == 0);
+    }
+}
+
+#[test]
+fn main_drag_runs_after_the_first_of_fifty_ai_edits() {
+    use crate::side_shots::{at, button, mid, moved};
+    let desk = crate::save_flow_tests::Desk::new();
+    let win = desk.open(Studio::new(Song::empty()));
+    let (x, y, calls) = {
+        let mut s = win.studio.borrow_mut();
+        let g = s.geometry(
+            1280.,
+            800. - xirius_design::Layout::TOP_BAR_H - xirius_design::Layout::BOTTOM_BAR_H,
+        );
+        let (x, y) = mid(s.side_edge(&g, crate::side_edge::Side::Head).unwrap());
+        (x, y, queue_edits(&mut s))
+    };
+    win.window.dispatch(button(true, at(x, y), 1));
+    win.window.dispatch(moved(at(x + 30., y), true));
+    {
+        let mut s = win.studio.borrow_mut();
+        s.wait_for_save();
+        assert!(s.input_pending());
+        s.poll_saving();
+        assert!(s.saving.is_none());
+    }
+    win.window.draw();
+    {
+        let mut s = win.studio.borrow_mut();
+        assert!(!s.input_pending());
+        assert!(s.side_size.drag.is_some());
+        check_drag_priority(&mut s, calls);
+    }
+    win.window.dispatch(button(false, at(x + 30., y), 1));
+    assert!(win.studio.borrow().side_size.drag.is_none());
 }

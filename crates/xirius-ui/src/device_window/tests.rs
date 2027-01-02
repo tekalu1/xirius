@@ -803,7 +803,7 @@ fn independent_device_window_accepts_external_file_drops_and_clears_preview() {
     // 6. Real drop (Entered + Submit) loads both WAV files into the Drum Kit pads and supports single-step undo.
     dev_win.dispatch(PlatformInput::FileDrop(FileDropEvent::Entered {
         position: pad_pt,
-        paths,
+        paths: paths.clone(),
     }));
     dev_win.dispatch(PlatformInput::FileDrop(FileDropEvent::Submit {
         position: pad_pt,
@@ -828,6 +828,39 @@ fn independent_device_window_accepts_external_file_drops_and_clears_preview() {
                 .is_empty()
         );
     }
+
+    // The drag ends while a look owns the session. Replay the landing even
+    // though GPUI has already cleared its active drag by the next frame.
+    let call = start_look(&mut studio.borrow_mut());
+    dev_win.dispatch(PlatformInput::FileDrop(FileDropEvent::Entered {
+        position: pad_pt,
+        paths,
+    }));
+    dev_win.dispatch(PlatformInput::FileDrop(FileDropEvent::Submit {
+        position: pad_pt,
+    }));
+    assert!(studio.borrow().input_pending());
+    studio.borrow_mut().wait_for_save();
+    call.join().unwrap().unwrap();
+    dev_win.draw();
+    studio.borrow_mut().wait_for_save();
+    let s = studio.borrow();
+    assert_eq!(
+        current(&s.project().tracks[&track]).unwrap().samples.len(),
+        2
+    );
+    assert!(!s.drop_over);
+}
+
+fn start_look(s: &mut Studio) -> crate::review_io_tests::EditCall {
+    s.bind_window_io();
+    s.save_test_delay = crate::wait::OVERLAY_AFTER;
+    crate::review_io_tests::request(
+        s,
+        "track.list",
+        serde_json::json!({}),
+        xirius_core::session::RunOptions::human(),
+    )
 }
 
 #[test]
@@ -1247,13 +1280,19 @@ fn mcp_duplicates_a_track_beside_the_same_drum_kit_window() {
     let _app = gpui::Application::with_platform(platform).run_embedded(open);
 }
 
-#[test]
-fn a_detached_knob_pressed_during_a_slow_ai_edit_keeps_its_drag_and_undo_step() {
-    use crate::side_shots::{button, moved};
+fn with_delay_window(
+    test: impl FnOnce(
+        &Rc<RefCell<Studio>>,
+        &headless::HeadlessWindow,
+        &gpui::ApplicationHandle,
+        WindowHandle<DeviceWindow>,
+        PluginId,
+        usize,
+        gpui::Point<gpui::Pixels>,
+    ),
+) {
     use headless::{BlankRoot, HeadlessPlatform};
     use serde_json::json;
-    use std::time::Duration;
-    use xirius_core::session::RunOptions;
     let mut s = Studio::new(crate::song::Song::empty());
     s.geometry(1280., 800.);
     let t = *s.project().tracks.keys().next().unwrap();
@@ -1265,7 +1304,7 @@ fn a_detached_knob_pressed_during_a_slow_ai_edit_keeps_its_drag_and_undo_step() 
     let studio = Rc::new(RefCell::new(s));
     let platform = HeadlessPlatform::new();
     let windows = Rc::new(RefCell::new(Windows::default()));
-    let _app = gpui::Application::with_platform(platform.clone()).run_embedded({
+    let app = gpui::Application::with_platform(platform.clone()).run_embedded({
         let studio = studio.clone();
         let windows = windows.clone();
         move |cx| {
@@ -1281,59 +1320,154 @@ fn a_detached_knob_pressed_during_a_slow_ai_edit_keeps_its_drag_and_undo_step() 
     });
     let win = platform.windows.borrow()[1].clone();
     win.draw();
-    let (x, y, steps, call) = {
+    let position = {
         let mut s = studio.borrow_mut();
         let body = s.instruments.open[0].body;
         let old = scope(&mut s, Some(id));
         let g = surface_geometry(&s, body.0, body.1 + crate::title_bar::BAR_H);
         let (x, y) = s.instrument_center(&g, id, Part::Knob(k)).unwrap();
         restore(&mut s, old);
-        s.bind_window_io();
-        s.save_test_delay = crate::wait::OVERLAY_AFTER + Duration::from_millis(50);
-        let steps = s.song.steps();
-        let call = crate::review_io_tests::request(
-            &mut s,
-            "track.add.audio",
-            json!({}),
-            RunOptions::human(),
-        );
-        (x, y, steps, call)
+        s.transport.mode = xirius_session::output::OutputMode::Silent { paced: true };
+        point(px(x), px(y))
     };
-    win.dispatch(button(true, point(px(x), px(y)), 1));
-    let to = point(px(x), px(y - 20.));
-    win.dispatch(moved(to, true));
-    {
+    let handle = windows.borrow().open[&id];
+    test(&studio, &win, &app, handle, id, k, position);
+}
+
+#[test]
+fn a_detached_knob_pressed_during_a_slow_ai_edit_keeps_its_drag_and_undo_step() {
+    use crate::side_shots::{button, moved};
+    with_delay_window(|studio, win, _, _, id, _, position| {
+        let (x, y) = (f32::from(position.x), f32::from(position.y));
+        let steps = studio.borrow().song.steps();
+        let calls = crate::review_io_tests::queue_edits(&mut studio.borrow_mut());
+        win.dispatch(button(true, point(px(x), px(y)), 1));
+        let to = point(px(x), px(y - 20.));
+        win.dispatch(moved(to, true));
+        {
+            let mut s = studio.borrow_mut();
+            s.saving.as_mut().unwrap().since -= crate::wait::OVERLAY_AFTER;
+            assert!(!s.saving.as_ref().unwrap().veil());
+            s.wait_for_save();
+            assert!(s.input_pending());
+            s.poll_saving();
+            assert!(s.saving.is_none());
+            assert_eq!(s.song.steps(), steps + 1);
+        }
+        win.draw();
+        {
+            let mut s = studio.borrow_mut();
+            assert!(!s.input_pending());
+            assert!(s.instruments.grab.is_some());
+            crate::review_io_tests::check_drag_priority(&mut s, calls);
+            s.browser.track_library = None;
+            s.poll_presets();
+            assert!(s.saving.is_none() && s.browser.track_library.is_none());
+        }
+        win.dispatch(button(false, to, 1));
         let mut s = studio.borrow_mut();
-        s.saving.as_mut().unwrap().since -= crate::wait::OVERLAY_AFTER;
-        assert!(!s.saving.as_ref().unwrap().veil());
+        assert!(s.instruments.is_open(id));
+        assert!(!s.gesture_active());
+        s.device_sweep_end();
+        assert_eq!(s.song.steps(), steps + 2);
+        s.poll_presets();
+        let read = s.saving.as_mut().unwrap();
+        read.since -= crate::wait::OVERLAY_AFTER;
+        assert!(!read.veil());
         while s.saving.is_some() {
             s.poll_saving();
             std::thread::yield_now();
         }
-        call.join().unwrap().unwrap();
-        assert_eq!(s.song.steps(), steps + 1);
-    }
-    win.draw();
-    {
+        assert!(s.browser.track_library.is_some());
+    });
+}
+
+#[test]
+fn slow_ai_edit_replays_device_composition_keys_and_wheel_in_order() {
+    use crate::settings::{Field, FieldId};
+    use gpui::{EntityInputHandler, Keystroke, PlatformInput};
+    with_delay_window(|studio, win, app, handle, id, k, position| {
+        let call = {
+            let mut s = studio.borrow_mut();
+            s.instruments.entry = Some(crate::device::input::Entry {
+                plugin: id,
+                k,
+                fresh: true,
+                field: Field::new(FieldId::Value, "0".into()),
+            });
+            s.bind_window_io();
+            s.save_test_delay = crate::wait::OVERLAY_AFTER;
+            crate::review_io_tests::request(
+                &mut s,
+                "track.add.audio",
+                serde_json::json!({}),
+                xirius_core::session::RunOptions::human(),
+            )
+        };
+        win.draw();
+        app.update(|cx| {
+            handle
+                .update(cx, |device, window, cx| {
+                    device.replace_text_in_range(None, "19", window, cx);
+                    device.replace_and_mark_text_in_range(Some(1..2), "に", None, window, cx);
+                    device.replace_and_mark_text_in_range(None, "2", None, window, cx);
+                    device.unmark_text(window, cx);
+                    device.replace_text_in_range(None, "3", window, cx);
+                })
+                .unwrap()
+        });
+        let keystroke = Keystroke::parse("backspace").unwrap();
+        win.dispatch(PlatformInput::KeyDown(gpui::KeyDownEvent {
+            keystroke: keystroke.clone(),
+            is_held: false,
+            prefer_character_input: false,
+        }));
+        studio.borrow_mut().roll.audition_by_key = true;
+        win.dispatch(PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke }));
+        win.dispatch(PlatformInput::ScrollWheel(gpui::ScrollWheelEvent {
+            position,
+            delta: gpui::ScrollDelta::Pixels(point(px(0.), px(20.))),
+            modifiers: Default::default(),
+            touch_phase: gpui::TouchPhase::Moved,
+        }));
+        let steps = {
+            let mut s = studio.borrow_mut();
+            assert!(s.roll.audition_by_key);
+            assert_eq!(s.instruments.entry.as_ref().unwrap().field.text(), "0");
+            s.wait_for_save();
+            call.join().unwrap().unwrap();
+            s.song.steps()
+        };
+        win.draw();
         let mut s = studio.borrow_mut();
-        assert!(s.gesture_active());
-        s.browser.track_library = None;
-        s.poll_presets();
-        assert!(s.saving.is_none() && s.browser.track_library.is_none());
-    }
-    win.dispatch(button(false, to, 1));
-    let mut s = studio.borrow_mut();
-    assert!(s.instruments.is_open(id));
-    assert!(!s.gesture_active());
-    s.device_sweep_end();
-    assert_eq!(s.song.steps(), steps + 2);
-    s.poll_presets();
-    let read = s.saving.as_mut().unwrap();
-    read.since -= crate::wait::OVERLAY_AFTER;
-    assert!(!read.veil());
-    while s.saving.is_some() {
-        s.poll_saving();
-        std::thread::yield_now();
-    }
-    assert!(s.browser.track_library.is_some());
+        let field = &s.instruments.entry.as_ref().unwrap().field;
+        assert_eq!(field.text(), "12");
+        assert!(field.marked.is_empty());
+        assert!(!s.roll.audition_by_key);
+        s.device_sweep_end();
+        assert_eq!(s.song.steps(), steps + 1, "wheel turned the knob");
+    });
+}
+
+#[test]
+fn right_click_in_a_device_during_an_ai_read_opens_its_menu() {
+    with_delay_window(|studio, win, app, handle, _, _, position| {
+        let call = start_look(&mut studio.borrow_mut());
+        win.dispatch(gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
+            button: MouseButton::Right,
+            position,
+            modifiers: Default::default(),
+            click_count: 1,
+            first_mouse: false,
+        }));
+        assert!(studio.borrow().input_pending());
+        studio.borrow_mut().wait_for_save();
+        call.join().unwrap().unwrap();
+        win.draw();
+        app.update(|cx| {
+            handle
+                .update(cx, |device, _, _| assert!(device.popup.is_some()))
+                .unwrap()
+        });
+    });
 }

@@ -354,12 +354,15 @@ impl Studio {
             || !self.mixer.editors.is_empty()
             || self.mixer.preset_panel.is_some()
             || self.macro_pad.is_some()
+            // External hover can outlive a drag that left the window.
+            || self.drop_over
     }
 
     /// Work that ends on release or composition commit. A field may stay
     /// focused indefinitely after the composition has ended.
     pub(crate) fn gesture_active(&self) -> bool {
-        self.ime_field().is_some_and(|f| !f.marked.is_empty())
+        self.input_pending()
+            || self.ime_field().is_some_and(|f| !f.marked.is_empty())
             || self
                 .inspector
                 .field
@@ -399,7 +402,6 @@ impl Studio {
             || self.mixer.level_drag.is_some()
             || self.mixer.key_drag.is_some()
             || self.pointer_held
-            || self.drop_over
             || self.arrange.drag.is_some()
             || self.roll.drag.is_some()
             || self.browser.drag.is_some()

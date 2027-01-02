@@ -1,6 +1,7 @@
 //! GPUI surfaces sharing the main Studio and its existing device views (UI-337).
 use crate::{
     draw::Pen,
+    held_input::{Held, HeldInput},
     instrument::window::Part,
     paint::Colors,
     popup::Popup,
@@ -820,7 +821,7 @@ struct DeviceWindow {
     macros: bool,
     /// Files from another app are over this window (their light is cleaned on exit).
     files_dragged: bool,
-    pending_pointer: Vec<gpui::PlatformInput>,
+    pending_save_input: HeldInput,
     _activation: gpui::Subscription,
     _bounds: gpui::Subscription,
 }
@@ -1024,6 +1025,8 @@ impl DeviceWindow {
                 return;
             }
             if !window.is_window_active() {
+                view.pending_save_input
+                    .focus_lost(&mut view.studio.borrow_mut());
                 let changed = view.with(window, |s, _| {
                     if s.instruments.detached_macros {
                         // the keys went to another window: the pad lets them go
@@ -1102,27 +1105,34 @@ impl DeviceWindow {
             preset_save: false,
             macros: false,
             files_dragged: false,
-            pending_pointer: Vec::new(),
+            pending_save_input: HeldInput::default(),
             _activation: activation,
             _bounds: bounds,
         }
     }
-    // Detached windows do not pass through Screen's input queue. A press,
-    // motion and release must all reach the live session, never its preview.
-    fn hold_pointer(&mut self, event: gpui::PlatformInput, cx: &mut Context<Self>) -> bool {
-        if self
-            .studio
-            .borrow()
-            .saving
-            .as_ref()
-            .is_some_and(|s| s.borrows_session())
-            || !self.pending_pointer.is_empty()
-        {
-            self.pending_pointer.push(event);
+    fn queue_save_input(&mut self, event: gpui::PlatformInput, cx: &mut Context<Self>) -> bool {
+        let queued = self
+            .pending_save_input
+            .queue(&self.studio.borrow(), Held::Event(event))
+            .is_none();
+        if queued {
             cx.notify();
-            return true;
         }
-        false
+        queued
+    }
+
+    fn input(&mut self, input: Held, window: &Window, cx: &mut Context<Self>) {
+        let input = self.pending_save_input.queue(&self.studio.borrow(), input);
+        if let Some(input) = input {
+            self.with(window, |s, g| {
+                if !s.input_blocked() && !s.remote_holds_windows() {
+                    input.apply(s, g);
+                } else if matches!(input, Held::Files { .. }) {
+                    s.drop_hover(false);
+                }
+            });
+        }
+        cx.refresh_windows();
     }
 
     /// Input and painting share the very same Win. Only the coordinate system and
@@ -1196,16 +1206,16 @@ impl DeviceWindow {
         self.files_dragged = false;
         let position = window.mouse_position();
         let (x, y) = (f32::from(position.x), f32::from(position.y));
-        let shift = window.modifiers().shift;
-        self.with(window, |s, g| {
-            if s.input_blocked() || s.remote_holds_windows() {
-                s.drop_hover(false);
-            } else {
-                s.files_landed(g, x, y, paths.paths(), shift);
-            }
-        });
-        // The word of what was taken (and what was not) is the main window's toast.
-        cx.refresh_windows();
+        self.input(
+            Held::Files {
+                paths: paths.paths().to_vec(),
+                at: (x, y),
+                shift: window.modifiers().shift,
+                alt: None,
+            },
+            window,
+            cx,
+        );
     }
 
     /// Shift pressed or let go while files are dragged over the window: what they would
@@ -1251,17 +1261,9 @@ impl Render for DeviceWindow {
         };
         if !live {
             window.defer(cx, |window, _| window.remove_window());
-        } else if !self.pending_pointer.is_empty() {
-            if self.studio.borrow().input_blocked() {
-                window.request_animation_frame();
-            } else {
-                let events = std::mem::take(&mut self.pending_pointer);
-                window.defer(cx, move |window, cx| {
-                    for event in events {
-                        window.dispatch_event(event, cx);
-                    }
-                });
-            }
+        } else {
+            self.pending_save_input
+                .replay(&self.studio, window, cx, Self::input);
         }
         if self
             .popup
@@ -1434,7 +1436,7 @@ impl Render for DeviceWindow {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, e: &gpui::MouseDownEvent, window, cx| {
-                    if this.hold_pointer(gpui::PlatformInput::MouseDown(e.clone()), cx) {
+                    if this.queue_save_input(gpui::PlatformInput::MouseDown(e.clone()), cx) {
                         return;
                     }
                     let (x, y) = (f32::from(e.position.x), f32::from(e.position.y));
@@ -1509,6 +1511,9 @@ impl Render for DeviceWindow {
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(|this, e: &gpui::MouseDownEvent, window, cx| {
+                    if this.queue_save_input(gpui::PlatformInput::MouseDown(e.clone()), cx) {
+                        return;
+                    }
                     this.with(window, |s, g| {
                         if s.input_blocked() || s.remote_holds_windows() || s.popup.is_some() {
                             return;
@@ -1526,7 +1531,7 @@ impl Render for DeviceWindow {
                 }),
             )
             .on_mouse_move(cx.listener(|this, e: &gpui::MouseMoveEvent, window, cx| {
-                if this.hold_pointer(gpui::PlatformInput::MouseMove(e.clone()), cx) {
+                if this.queue_save_input(gpui::PlatformInput::MouseMove(e.clone()), cx) {
                     return;
                 }
                 this.with(window, |s, g| {
@@ -1569,7 +1574,7 @@ impl Render for DeviceWindow {
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, e: &gpui::MouseUpEvent, window, cx| {
-                    if this.hold_pointer(gpui::PlatformInput::MouseUp(e.clone()), cx) {
+                    if this.queue_save_input(gpui::PlatformInput::MouseUp(e.clone()), cx) {
                         return;
                     }
                     this.with(window, |s, g| {
@@ -1591,7 +1596,7 @@ impl Render for DeviceWindow {
             .on_mouse_up_out(
                 MouseButton::Left,
                 cx.listener(|this, e: &gpui::MouseUpEvent, window, cx| {
-                    if this.hold_pointer(gpui::PlatformInput::MouseUp(e.clone()), cx) {
+                    if this.queue_save_input(gpui::PlatformInput::MouseUp(e.clone()), cx) {
                         return;
                     }
                     this.with(window, |s, g| {
@@ -1611,6 +1616,9 @@ impl Render for DeviceWindow {
                 }),
             )
             .on_key_down(cx.listener(|this, e: &gpui::KeyDownEvent, window, cx| {
+                if this.queue_save_input(gpui::PlatformInput::KeyDown(e.clone()), cx) {
+                    return;
+                }
                 let native = crate::native_key::take();
                 if this.with(window, |s, _| s.remote_holds_windows()) {
                     return;
@@ -1630,6 +1638,9 @@ impl Render for DeviceWindow {
                 cx.refresh_windows();
             }))
             .on_key_up(cx.listener(|this, e: &gpui::KeyUpEvent, window, cx| {
+                if this.queue_save_input(gpui::PlatformInput::KeyUp(e.clone()), cx) {
+                    return;
+                }
                 this.with(window, |s, _| {
                     s.pc_key_up(&e.keystroke.key);
                     s.key_sound_up();
@@ -1637,6 +1648,9 @@ impl Render for DeviceWindow {
                 cx.refresh_windows();
             }))
             .on_scroll_wheel(cx.listener(|this, e: &gpui::ScrollWheelEvent, window, cx| {
+                if this.queue_save_input(gpui::PlatformInput::ScrollWheel(e.clone()), cx) {
+                    return;
+                }
                 this.with(window, |s, g| {
                     if s.remote_holds_windows() {
                         return;
@@ -1839,8 +1853,7 @@ impl gpui::EntityInputHandler for DeviceWindow {
         result
     }
     fn unmark_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.with(window, |s, _| s.ime_unmark());
-        cx.refresh_windows();
+        self.input(Held::Unmark, window, cx);
     }
     fn replace_text_in_range(
         &mut self,
@@ -1849,12 +1862,7 @@ impl gpui::EntityInputHandler for DeviceWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.with(window, |s, _| {
-            if !s.input_blocked() && !s.remote_holds_windows() {
-                s.ime_replace(range, text, false);
-            }
-        });
-        cx.refresh_windows();
+        self.input(Held::Text(range, text.to_owned()), window, cx);
     }
     fn replace_and_mark_text_in_range(
         &mut self,
@@ -1864,12 +1872,7 @@ impl gpui::EntityInputHandler for DeviceWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.with(window, |s, _| {
-            if !s.input_blocked() && !s.remote_holds_windows() {
-                s.ime_replace(range, text, true);
-            }
-        });
-        cx.refresh_windows();
+        self.input(Held::Mark(range, text.to_owned()), window, cx);
     }
     fn bounds_for_range(
         &mut self,
