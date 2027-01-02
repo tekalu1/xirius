@@ -25,7 +25,8 @@ pub const WHEEL_NOTCH: f32 = 60.0;
 /// The rectangle a note is hit in. In the drum view a hit is a square centered on its start.
 pub fn note_rect(v: &View, n: &NoteView) -> Rect {
     if v.drums() {
-        return Rect::new(v.x(n.start) - v.row_h / 2.0, v.y(n.pitch), v.row_h, v.row_h);
+        let w = v.row_h.max(8.0);
+        return Rect::new(v.x(n.start) - w / 2.0, v.y(n.pitch), w, v.row_h);
     }
     Rect::new(v.x(n.start), v.y(n.pitch), v.px(n.length).max(2.0), v.row_h)
 }
@@ -66,6 +67,9 @@ impl Roll {
     /// Follows the song: a new clip starts a fresh view, the same clip only
     /// forgets notes that are gone.
     pub fn sync(&mut self, ctx: &Ctx) {
+        if self.clip == Some(ctx.clip.id) {
+            self.follow_clip_start(ctx.ppq(), ctx.clip.start, ctx.clip.length);
+        }
         if self.clip == Some(ctx.clip.id) && self.drum_seen != ctx.drum {
             self.drum_seen = ctx.drum.clone();
             self.keys_w = keys_width(ctx);
@@ -97,6 +101,8 @@ impl Roll {
                 scale,
                 next_vel,
                 clip: Some(ctx.clip.id),
+                clip_start: Some(ctx.clip.start),
+                clip_len: Some(ctx.clip.length),
                 drum_seen: ctx.drum.clone(),
                 keys_w: keys_width(ctx),
                 ..Roll::default()

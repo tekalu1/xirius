@@ -6,15 +6,73 @@ use crate::studio::{Rect, Studio};
 use gpui::Hsla;
 use xirius_core::model::CtrlShape;
 use xirius_core::model::Note;
+use xirius_core::time::Tick;
 use xirius_design::{FontSize, Radius, Weight};
 
 /// The spinner in a lit key whose instrument is not ready yet (ENG-064).
 const WAIT_SPINNER: f32 = 12.0;
 
+/// Place compact drum names: the hovered row first, rows with notes next
+/// (those may shift by up to 3 px), then the remaining rows. Positions are row
+/// centers, clamped 5 px inside the keys column.
+pub(crate) fn compact_drum_name_positions(
+    rows: &[(u8, f32)],
+    used: &std::collections::HashSet<i32>,
+    hover_pitch: Option<i32>,
+    low: f32,
+    high: f32,
+) -> Vec<(u8, f32)> {
+    fn put(
+        pitch: u8,
+        center: f32,
+        slack: f32,
+        low: f32,
+        high: f32,
+        placed: &mut Vec<(u8, f32)>,
+    ) -> bool {
+        let free = |at: f32| placed.iter().all(|(_, q)| (at - q).abs() >= 9.99);
+        let mut d = 0.0;
+        while d <= slack + 0.01 {
+            for off in if d == 0.0 { vec![0.0] } else { vec![-d, d] } {
+                let at = (center + off).clamp(low, high);
+                if (at - center).abs() <= slack.max(5.0) && free(at) {
+                    placed.push((pitch, at));
+                    return true;
+                }
+            }
+            d += 0.5;
+        }
+        false
+    }
+    let mut placed = Vec::new();
+    if let Some(h) = hover_pitch {
+        for (pitch, center) in rows.iter().copied() {
+            if i32::from(pitch) == h {
+                put(pitch, center, 0.0, low, high, &mut placed);
+            }
+        }
+    }
+    for (pitch, center) in rows.iter().copied() {
+        if used.contains(&i32::from(pitch)) && hover_pitch != Some(i32::from(pitch)) {
+            put(pitch, center, 3.0, low, high, &mut placed);
+        }
+    }
+    for (pitch, center) in rows.iter().copied() {
+        if !placed.iter().any(|(p, _)| *p == pitch) {
+            put(pitch, center, 0.0, low, high, &mut placed);
+        }
+    }
+    placed
+}
+
 pub fn paint(pen: &mut Pen, studio: &Studio, body: Rect) {
     let Some(target) = studio.roll_target() else {
         return;
     };
+    let mut shown_clip = target.clip.clone();
+    if let Some((_, end)) = studio.live_target_span(target.track.id, &target.clip) {
+        shown_clip.length = end - shown_clip.start;
+    }
     let (mousemap, prefs) = {
         let settings = studio
             .song
@@ -29,7 +87,7 @@ pub fn paint(pen: &mut Pen, studio: &Studio, body: Rect) {
         prefs,
         maps: studio.meters.of(&studio.project(), studio.roll.beat_px),
         project: studio.project(),
-        clip: target.clip,
+        clip: shown_clip,
         tools: studio.roll_tools(),
         shape: studio.song.session().state.view.draw_shape,
         body,
@@ -46,6 +104,7 @@ pub fn paint(pen: &mut Pen, studio: &Studio, body: Rect) {
     let all_selected = roll.selected.len() == ctx.notes().len() && ctx.others.is_empty();
     let selected = |id| all_selected || roll.selected.contains(id);
     let color = pen.c.tracks[crate::draw::track_color(&target.track)];
+    let live_notes = live_note_views(studio, target.track.id, &ctx, &v);
     pen.mask(f.grid, |pen| {
         for pitch in v.rows.pitches() {
             let y = v.y(pitch);
@@ -101,6 +160,9 @@ pub fn paint(pen: &mut Pen, studio: &Studio, body: Rect) {
             for n in &roll.preview.ghosts {
                 note(pen, &v, *n, pen.c.ring);
             }
+            for n in &live_notes {
+                note(pen, &v, *n, note_face(false, color, pen.c));
+            }
         };
         if disjoint {
             pen.layer(f.grid, paint_notes);
@@ -155,6 +217,7 @@ pub fn paint(pen: &mut Pen, studio: &Studio, body: Rect) {
     };
     pen.mask(f.keys, |pen| {
         pen.fill(f.keys, pen.c.surface_0);
+        let mut key_labels = Vec::new();
         for pitch in v.rows.pitches() {
             let y = v.y(pitch);
             if y + v.row_h < f.keys.y || y >= f.keys.bottom() {
@@ -172,16 +235,18 @@ pub fn paint(pen: &mut Pen, studio: &Studio, body: Rect) {
                     Radius::Xs,
                 );
                 let ink = if lit { pen.c.ink_strong } else { pen.c.ink };
-                pen.mask(row, |pen| {
-                    pen.text(
-                        &ctx.drum_name(pitch),
-                        FontSize::Micro,
-                        Weight::Medium,
-                        ink,
-                        Rect::new(row.x + 6.0, row.y, row.w - 8.0, row.h),
-                        Align::Left,
-                    );
-                });
+                if v.row_h >= 10.0 {
+                    pen.mask(row, |pen| {
+                        pen.text(
+                            &ctx.drum_name(pitch),
+                            FontSize::Micro,
+                            Weight::Medium,
+                            ink,
+                            Rect::new(row.x + 6.0, row.y, row.w - 8.0, row.h),
+                            Align::Left,
+                        );
+                    });
+                }
                 if lit && waiting == Some(pitch) {
                     let end = Rect::new(row.right() - row.h - 2.0, row.y, row.h, row.h);
                     spinner(pen, end, ink);
@@ -200,11 +265,12 @@ pub fn paint(pen: &mut Pen, studio: &Studio, body: Rect) {
             } else {
                 pen.c.key_white
             };
+            let key_gap = if v.row_h >= 10.0 { 0.5 } else { 0.25 };
             let key = Rect::new(
                 f.keys.x,
-                y + 0.5,
+                y + key_gap,
                 f.keys.w * if black { 0.62 } else { 0.97 },
-                v.row_h - 1.0,
+                (v.row_h - key_gap * 2.0).max(0.5),
             );
             pen.round(key, face, Radius::Xs);
             if lit && waiting == Some(pitch) {
@@ -212,14 +278,45 @@ pub fn paint(pen: &mut Pen, studio: &Studio, body: Rect) {
             }
             if roll.in_scale(pitch) {
                 pen.round(
-                    Rect::new(f.keys.x + f.keys.w - 9.0, y + v.row_h / 2.0 - 2.5, 5.0, 5.0),
+                    if v.row_h >= 10.0 {
+                        Rect::new(f.keys.x + f.keys.w - 9.0, y + v.row_h / 2.0 - 2.5, 5.0, 5.0)
+                    } else {
+                        Rect::new(f.keys.x + f.keys.w - 7.0, y + v.row_h / 2.0 - 1.5, 3.0, 3.0)
+                    },
                     pen.c.ring,
                     Radius::Xs,
                 );
             }
             if pitch % 12 == 0 {
+                if v.row_h >= 10.0 {
+                    pen.text(
+                        &super::pitch_name(pitch),
+                        FontSize::Micro,
+                        Weight::Medium,
+                        if lit {
+                            pen.c.key_label_lit
+                        } else {
+                            pen.c.key_label
+                        },
+                        Rect::new(f.keys.x, y, f.keys.w - 5.0, v.row_h),
+                        Align::Right,
+                    );
+                } else {
+                    key_labels.push((pitch, y, lit));
+                }
+            }
+        }
+        if v.row_h < 10.0 && !v.drums() {
+            let key_right = f.keys.x + f.keys.w * 0.97;
+            for (pitch, y, lit) in key_labels {
+                let name = super::pitch_name(pitch);
+                let tw = pen.measure(&name, FontSize::Micro, Weight::Medium);
+                let ty = (y + v.row_h / 2.0 - 5.0)
+                    .clamp(f.keys.y, (f.keys.bottom() - 10.0).max(f.keys.y));
+                let back = Rect::new(key_right - 3.0 - tw - 2.0, ty, tw + 5.0, 10.0);
+                pen.fill(back, if lit { pen.c.ring } else { pen.c.key_white });
                 pen.text(
-                    &super::pitch_name(pitch),
+                    &name,
                     FontSize::Micro,
                     Weight::Medium,
                     if lit {
@@ -227,9 +324,66 @@ pub fn paint(pen: &mut Pen, studio: &Studio, body: Rect) {
                     } else {
                         pen.c.key_label
                     },
-                    Rect::new(f.keys.x, y, f.keys.w - 5.0, v.row_h),
+                    Rect::new(f.keys.x, ty, key_right - 3.0 - f.keys.x, 10.0),
                     Align::Right,
                 );
+            }
+        }
+        if v.drums() && v.row_h < 10.0 {
+            let rows_h = v.rows.pitches().count() as f32 * v.row_h;
+            pen.fill(
+                Rect::new(f.keys.x, f.keys.y, f.keys.w - 2.0, f.keys.h.min(rows_h)),
+                pen.c.surface_2,
+            );
+            let notes: std::collections::HashSet<i32> =
+                ctx.notes().iter().map(|n| i32::from(n.pitch)).collect();
+            let hover_pitch = roll
+                .pointer
+                .and_then(|(x, py)| (f.keys.contains(x, py)).then(|| v.pitch_at(py)));
+            let rows: Vec<_> = v
+                .rows
+                .pitches()
+                .map(|pitch| {
+                    let center = v.y(pitch) + v.row_h / 2.0;
+                    (pitch, center)
+                })
+                .filter(|(_, center)| *center > f.keys.y && *center < f.keys.bottom())
+                .collect();
+            for (pitch, center) in &rows {
+                if hover_pitch == Some(i32::from(*pitch)) {
+                    pen.fill(
+                        Rect::new(f.keys.x, center - v.row_h / 2.0, f.keys.w - 2.0, v.row_h),
+                        pen.c.surface_3,
+                    );
+                }
+            }
+            let low = f.keys.y + 5.0;
+            let high = f.keys.bottom() - 5.0;
+            let placed = compact_drum_name_positions(&rows, &notes, hover_pitch, low, high);
+            for (pitch, center) in placed {
+                let lit = hover_pitch == Some(i32::from(pitch));
+                pen.text(
+                    &ctx.drum_name(pitch),
+                    FontSize::Micro,
+                    Weight::Medium,
+                    if lit { pen.c.ink_strong } else { pen.c.ink },
+                    Rect::new(f.keys.x + 6.0, center - 6.0, f.keys.w - 8.0, 12.0),
+                    Align::Left,
+                );
+            }
+            for pitch in v.rows.pitches() {
+                let y = v.y(pitch);
+                if y + v.row_h < f.keys.y || y >= f.keys.bottom() {
+                    continue;
+                }
+                let hover = roll.pointer.is_some_and(|(x, py)| {
+                    f.keys.contains(x, py) && v.pitch_at(py) == i32::from(pitch)
+                });
+                if (roll.audition == Some(pitch) || hover) && waiting == Some(pitch) {
+                    let row = Rect::new(f.keys.x, y + 0.5, f.keys.w - 2.0, v.row_h - 1.0);
+                    let end = Rect::new(row.right() - row.h - 2.0, row.y, row.h, row.h);
+                    spinner(pen, end, pen.c.ink);
+                }
             }
         }
     });
@@ -301,6 +455,17 @@ pub fn paint(pen: &mut Pen, studio: &Studio, body: Rect) {
                         }
                         let col = note_face(selected(&n.id), color, pen.c);
                         // design-lint: allow(one-sided-edge) ベロシティの棒は、ノートの値を表す線（面の端の帯ではない）
+                        pen.fill(Rect::new(x, y, 2.0, lb.plot.bottom() - y - 3.0), col);
+                        pen.round(Rect::new(x - 2.0, y - 2.0, 6.0, 4.0), col, Radius::Xs);
+                    }
+                    for n in &live_notes {
+                        let x = v.x(n.start);
+                        if x < lb.plot.x || x > lb.plot.right() {
+                            continue;
+                        }
+                        let y = y_of(kind, &lb.plot, i32::from(n.velocity));
+                        let col = note_face(false, color, pen.c);
+                        // design-lint: allow(one-sided-edge) 録音中のベロシティの棒は、ノートの値を表す線
                         pen.fill(Rect::new(x, y, 2.0, lb.plot.bottom() - y - 3.0), col);
                         pen.round(Rect::new(x - 2.0, y - 2.0, 6.0, 4.0), col, Radius::Xs);
                     }
@@ -390,6 +555,36 @@ pub fn grid_lines(roll: &Roll, ctx: &Ctx) -> Vec<crate::grid_lines::Line> {
     .collect()
 }
 
+/// The notes being recorded into the clip on screen, in clip time (REC-027). They are only
+/// painted: they are not in the roll's selection or hit data.
+fn live_note_views(
+    studio: &Studio,
+    track: xirius_core::id::TrackId,
+    ctx: &Ctx,
+    v: &super::frame::View,
+) -> Vec<NoteView> {
+    if studio.live_target_span(track, &ctx.clip).is_none() {
+        return Vec::new();
+    }
+    let pad = 2.0;
+    let from = ctx.clip.start + v.tick_f(v.grid.x - pad).floor() as Tick - 1;
+    let to = ctx.clip.start + v.tick_f(v.grid.right() + pad).ceil() as Tick + 1;
+    let transpose = ctx.clip.transpose();
+    studio
+        .transport
+        .live_notes
+        .visible(from, to, studio.recording_port(track))
+        .into_iter()
+        .map(|n| NoteView {
+            start: n.start - ctx.clip.start,
+            length: n.length,
+            pitch: (i32::from(n.pitch) - i32::from(transpose)).clamp(0, 127) as u8,
+            velocity: n.velocity,
+            muted: false,
+        })
+        .collect()
+}
+
 fn label(pen: &mut Pen, text: &str, r: Rect) {
     pen.mask(r, |pen| {
         pen.text(
@@ -408,6 +603,21 @@ fn label(pen: &mut Pen, text: &str, r: Rect) {
 /// so a selection reads whatever colour the track has.
 pub(crate) fn note_face(selected: bool, track: Hsla, c: &crate::paint::Colors) -> Hsla {
     if selected { c.ink_strong } else { track }
+}
+
+/// The visible body inside a note's hit rectangle. Below 10 px the keyboard
+/// notes close to 0.5 px and the drum diamonds keep the mock's smallest shape.
+pub(crate) fn note_body(v: &super::frame::View, r: Rect) -> Rect {
+    if v.drums() {
+        if v.row_h < 10.0 {
+            let w = v.row_h.max(8.0);
+            let h = (v.row_h - 2.0).max(5.0);
+            return Rect::new(r.x + (r.w - w) / 2.0, r.y + (r.h - h) / 2.0, w, h);
+        }
+    } else if v.row_h < 10.0 {
+        return Rect::new(r.x, r.y + 0.5, r.w, (r.h - 1.0).max(0.5));
+    }
+    Rect::new(r.x, r.y + 1.0, r.w, r.h - 2.0)
 }
 
 /// A note's body: a rounded bar, or a diamond in the drum view.
@@ -431,7 +641,7 @@ pub(super) fn note(pen: &mut Pen, v: &super::frame::View, n: NoteView, color: Hs
     blob(
         pen,
         v,
-        Rect::new(r.x, r.y + 1.0, r.w, r.h - 2.0),
+        note_body(v, r),
         if n.muted { pen.c.surface_3 } else { color },
     );
 }

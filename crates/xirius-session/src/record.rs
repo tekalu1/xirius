@@ -195,6 +195,8 @@ pub struct Started {
     pub audio_tracks: Vec<TrackId>,
     /// The instrument tracks recorded, top to bottom.
     pub midi_tracks: Vec<TrackId>,
+    /// The MIDI port each instrument track records (`None`: every port), as the finished takes use it.
+    pub midi_ports: Vec<(TrackId, Option<usize>)>,
     /// Frames the audio is shifted back by.
     pub latency: u64,
     /// The input's name, for messages.
@@ -304,6 +306,26 @@ pub struct LiveNote {
     pub start: Tick,
     pub length: Tick,
     pub pitch: u8,
+    pub velocity: u8,
+    /// The input port it came from (`None` on a track hears every port).
+    pub port: usize,
+}
+
+/// One MIDI message of the recording under way, in song ticks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LiveMidiEvent {
+    pub tick: Tick,
+    pub port: usize,
+    pub msg: [u8; 3],
+}
+
+/// The live MIDI not yet given to the screen, and the playhead it is current at.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LiveMidiBatch {
+    /// Ask with this index next time; the events themselves are append-only.
+    pub next: usize,
+    pub now: Tick,
+    pub events: Vec<LiveMidiEvent>,
 }
 
 /// Where a count-in stands: the beats still to click and the beats in all.
@@ -712,6 +734,7 @@ impl SessionHost {
             midi: midi_t.first().map(|m| m.0),
             audio_tracks: audio.clone(),
             midi_tracks: midi_t.iter().map(|m| m.0).collect(),
+            midi_ports: midi_t.clone(),
             latency,
             input: input_name,
             count_in: count_in.as_ref().map_or(0, |c| c.frames()),
@@ -907,9 +930,32 @@ impl SessionHost {
                 start: n["start"].as_i64()?,
                 length: n["length"].as_i64()?,
                 pitch: n["pitch"].as_u64()? as u8,
+                velocity: n["velocity"].as_u64()? as u8,
+                port: 0,
             })
         })
         .collect()
+    }
+
+    /// The live MIDI from `seen` on, in song ticks, without copying the recording so far.
+    pub fn live_midi_since(&self, seen: usize) -> Option<LiveMidiBatch> {
+        let a = self.recording.as_ref().filter(|a| !a.midi.is_empty())?;
+        let now = self.tick_now()?;
+        let (next, events) = a.recorder.live_midi_since(seen);
+        let tmap = self.tempo_map();
+        let rate = f64::from(self.rate());
+        Some(LiveMidiBatch {
+            next,
+            now,
+            events: events
+                .into_iter()
+                .map(|(frame, port, msg)| LiveMidiEvent {
+                    tick: tmap.tick_of_frame(frame, rate).clamp(0, now),
+                    port,
+                    msg,
+                })
+                .collect(),
+        })
     }
 
     /// What `record.status` says.

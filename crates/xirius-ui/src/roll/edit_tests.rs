@@ -169,6 +169,7 @@ fn room_before(s: &mut Studio, g: &Geometry, tool: Tool) {
     s.tool = tool;
     s.roll.beat_px = 24.0;
     let c = s.roll_ctx(g).unwrap();
+    s.roll.sync(&c);
     s.roll.scroll.0 = -s.roll.view(&c).px(c.clip.start);
 }
 

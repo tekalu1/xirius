@@ -349,6 +349,8 @@ pub mod wave_zoom_shots;
 pub(crate) mod wheel;
 pub mod wheel_shots;
 pub mod zoom_input;
+#[cfg(test)]
+mod zoom_tests;
 
 #[cfg(test)]
 mod edit3_finish_tests;
