@@ -1758,11 +1758,20 @@ impl Session {
                 Ok(Gate::DryOnly)
             }
             (Risk::Write, _) => Ok(Gate::Allow),
-            (Risk::Destructive, _) if confirm.destructive => Ok(Gate::Confirm),
+            (Risk::Destructive, _) if confirm.destructive && def.name == "project.cleanup" => {
+                Ok(Gate::Confirm)
+            }
             (Risk::Destructive, _) => Ok(Gate::Allow),
             (Risk::Guarded, AiPermission::Save) => Ok(Gate::Allow),
+            (Risk::Guarded, level) if crate::commands::edit_can_write_file(def.name) => {
+                if level == AiPermission::Edit {
+                    Ok(Gate::Allow)
+                } else {
+                    deny("この操作には「編集」以上の権限が必要です")
+                }
+            }
             (Risk::Guarded, AiPermission::Edit) if confirm.save => Ok(Gate::Confirm),
-            (Risk::Guarded, _) => deny("保存には「編集と保存・書き出し」の権限が必要です"),
+            (Risk::Guarded, _) => deny("この操作には「編集と保存」の権限が必要です"),
         }
     }
 

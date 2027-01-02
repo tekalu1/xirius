@@ -4458,11 +4458,11 @@ status = "done"
 
 [[item]]
 id = "AI-014"
-title = "外部操作の安全の枠: localhost 限定を既定にし、コマンドごとに許可リストと権限（読み／書き／破壊的）を持つ。破壊的な操作は確認トークンを要求する"
+title = "外部操作の安全の枠: localhost 限定を既定にし、コマンドごとに許可リストと権限を持つ"
 area = "AI"
 phase = "mvp"
 source = "reports/03-studio-pro-and-prior-art.md § 7.1 #9 ; reports/04-local-repos.md § 2.4"
-done_when = "MCP の HTTP は外部アドレスで待ち受けず、破壊的なコマンドは確認トークン無しだと拒否される（離れた端末からの操作は別の口で、ARC-061 の決まりに従う）"
+done_when = "MCP の HTTP は外部アドレスで待ち受けず、CLI は曲の整理（project.cleanup）に確認を求め、元に戻せる削除は確認なしで通す（離れた端末からの操作は ARC-061 に従う）"
 status = "done"
 
 [[item]]
@@ -4835,7 +4835,7 @@ title = "外部 AI の権限を 4 段階にする（off / read / edit / save）�
 area = "AI"
 phase = "mvp"
 source = "reports/04-local-repos.md § 2.4 ; reports/04-local-repos.md § 2.2"
-done_when = "権限を替えると、許可されない操作が拒否される"
+done_when = "権限外の操作を拒否する。「編集」で書き出しとプリセットの保存・コピーを許し、置き換える前のファイルはごみ箱に移す。曲の保存・別名保存やファイルの整理は従来の保存権限または承認を要する"
 status = "done"
 
 [[item]]
@@ -5535,7 +5535,7 @@ remaining = "同じプロセスでの囲い（アクセス違反・未定義の�
 
 [[item]]
 id = "AI-025"
-title = "AI に許すことを 4 段階の切り替えで出す（オフ / 読み取りのみ / 編集 / 編集と保存・書き出し）。既定は編集"
+title = "AI に許すことを 4 段階の切り替えで出す（オフ / 読み取りのみ / 編集 / 編集と保存）。既定は編集"
 area = "AI"
 phase = "mvp"
 source = "mockups/daw-main.html § 05"
@@ -5562,11 +5562,11 @@ status = "done"
 
 [[item]]
 id = "AI-028"
-title = "「編集」では保存と書き出しはユーザーが行う。「編集と保存・書き出し」で AI にも許す"
+title = "「編集」で書き出しとプリセット保存を許す。「編集と保存」で曲の保存も許す"
 area = "AI"
 phase = "mvp"
 source = "mockups/daw-main.html § 05"
-done_when = "edit のとき AI の保存の要求が拒否され、save のとき通る"
+done_when = "アプリ内で edit のとき AI の曲の保存は拒否され、書き出しとプリセット保存は通る。save のとき曲の保存も通る"
 status = "done"
 note = "2026-11-25 の持ち主の承認（AI-038）で、「保存」の許可は project.save を許すことだけを意味する。編集の命令は許可にかかわらず project.json を書かない"
 
@@ -6853,8 +6853,8 @@ source = "reports/02-audio-plugin-license.md"
 [[open]]
 id = "OPEN-04"
 title = "AI の既定の権限"
-proposal = "「編集まで」。削除と上書き保存は確認を挟む"
-decided = "2026-10-19: 「編集まで」。削除と保存は confirmation_required の待ち状態を返す（Scope::Edit・Confirm::OPEN_04）"
+proposal = "「編集」まで。書き出し・プリセット保存と元に戻せる削除を含む"
+decided = "2027-01-02: 既定は「編集」。CLI は project.cleanup と曲の保存など保存権限を要する操作、権限変更で承認を待つ。アプリ内の曲の整理の扱いは変えない"
 source = "mockups/daw-main.html § 05"
 [[open]]
 id = "OPEN-05"

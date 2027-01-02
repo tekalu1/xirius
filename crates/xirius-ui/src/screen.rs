@@ -1264,8 +1264,9 @@ impl Screen {
     fn focus_lost(&mut self) {
         let _ = self.context_touch.release();
         let mut s = self.studio.borrow_mut();
-        self.pending_save_input.focus_lost(&mut s);
-        s.end_window_pointer();
+        if self.pending_save_input.focus_lost(&mut s) {
+            s.end_window_pointer();
+        }
     }
 
     fn poll_idle(&mut self, window: &mut Window, cx: &mut Context<Self>, attention: bool) {

@@ -18,7 +18,7 @@ ops_list（group か grep で絞る）で探し、ops_schema の name に渡し�
 実行は、ops_list の各行の tool が示す入口に command と args を渡します。見るだけは run_read、編集は run_edit、保存とファイルの書き出しは run_guarded、削除を伴うものは run_destructive です。\
 入口を取り違えると、結果のエラーの tool に正しい入口が付きます。\
 dry_run を true にすると、曲は変更せず変更内容だけを返します。\
-削除と保存はユーザーの承認を待ちます（結果に confirmation_required と decision が付きます）。\
+「編集」で書き出し、プリセットの保存・コピー、元に戻せる削除ができます。CLI では project.cleanup や「編集」での曲の保存などはユーザーの承認を待ちます（結果に confirmation_required と decision が付きます）。\
 複数の編集を 1 つの操作にまとめるには ai_batch を、作業コピーで試すには run_edit で ai.request.begin から始めてください。";
 
 #[derive(Clone)]

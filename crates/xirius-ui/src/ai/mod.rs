@@ -78,13 +78,13 @@ pub const LEVELS: [Level; 4] = [
         permission: AiPermission::Edit,
         icon: "pencil",
         name: "編集",
-        about: "保存と書き出しはユーザーが行います",
+        about: "曲の編集・書き出しとプリセットの保存ができます",
     },
     Level {
         permission: AiPermission::Save,
         icon: "unlock",
-        name: "編集と保存・書き出し",
-        about: "AI も保存と書き出しを行えます",
+        name: "編集と保存",
+        about: "曲の保存やファイルの整理もできます",
     },
 ];
 

@@ -752,7 +752,7 @@ async fn one_ai_request_is_one_step() {
 // ---- deleting waits for a person -------------------------------------------------------------
 
 #[tokio::test(flavor = "multi_thread")]
-async fn deleting_waits_for_an_answer_that_only_a_person_can_give() {
+async fn deleting_is_undoable_but_only_a_person_can_raise_permission() {
     let song = shared();
     let t = {
         let mut s = lock(&song);
@@ -770,13 +770,18 @@ async fn deleting_waits_for_an_answer_that_only_a_person_can_give() {
 
     let r = c.call("track_delete", json!({"ids": [t]})).await;
     assert_eq!(r["result"]["isError"], false, "{r}");
+    assert!(payload(&r).get("decision").is_none());
+    assert_eq!(tracks(&song), 0);
+    c.call("history_undo", json!({})).await;
+    assert_eq!(tracks(&song), 1);
+    let r = c.call("ai_permission_set", json!({"level":"save"})).await;
     assert_eq!(payload(&r)["confirmation_required"], true);
     let token = payload(&r)["decision"]["token"]
         .as_str()
         .unwrap()
         .to_string();
     assert_eq!(payload(&r)["decision"]["default_answer"], "no");
-    assert_eq!(tracks(&song), 1, "nothing was deleted");
+    assert_eq!(tracks(&song), 1);
 
     // The AI has no tool to answer with.
     let r = c
@@ -795,13 +800,8 @@ async fn deleting_waits_for_an_answer_that_only_a_person_can_give() {
         )
         .unwrap();
     assert!(!is_error, "{v}");
-    assert_eq!(tracks(&song), 0);
-    // It is one AI step and it undoes.
-    c.call("history_undo", json!({})).await;
-    assert_eq!(tracks(&song), 1);
-
-    // And "no" means no.
-    let r = c.call("track_delete", json!({"ids": [t]})).await;
+    assert_eq!(lock(&song).ai_permission(), AiPermission::Save);
+    let r = c.call("ai_permission_set", json!({"level":"read"})).await;
     let token = payload(&r)["decision"]["token"]
         .as_str()
         .unwrap()
@@ -811,7 +811,7 @@ async fn deleting_waits_for_an_answer_that_only_a_person_can_give() {
         json!({"token": token, "answer": "no"}).as_object().unwrap(),
     )
     .unwrap();
-    assert_eq!(tracks(&song), 1);
+    assert_eq!(lock(&song).ai_permission(), AiPermission::Save);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1182,7 +1182,7 @@ async fn a_person_answers_over_http_with_the_admin_token() {
     };
     let h = Http::start(Gateway::new(song.clone(), "claude", Scope::Edit)).await;
 
-    let r = h.call("track_delete", json!({"ids": [t]})).await;
+    let r = h.call("ai_permission_set", json!({"level":"save"})).await;
     let token = payload(&r)["decision"]["token"]
         .as_str()
         .unwrap()
@@ -1213,7 +1213,7 @@ async fn a_person_answers_over_http_with_the_admin_token() {
         )
         .await;
     assert_eq!(status, 200, "{v}");
-    assert_eq!(tracks(&song), 0);
+    assert_eq!(lock(&song).ai_permission(), AiPermission::Save);
     // The token was good once.
     let (status, _) = h
         .admin(
@@ -1341,7 +1341,7 @@ async fn each_permission_level_answers_the_ai_with_its_reason() {
     assert_eq!(payload(&r)["error"]["code"], "denied", "{r}");
     let why = payload(&r)["error"]["message"].as_str().unwrap();
     assert!(
-        why.contains("保存には「編集と保存・書き出し」の権限が必要です"),
+        why.contains("この操作には「編集と保存」の権限が必要です"),
         "{why}"
     );
     assert!(lock(&song).is_dirty());
@@ -1351,7 +1351,7 @@ async fn each_permission_level_answers_the_ai_with_its_reason() {
     assert_eq!(r["result"]["isError"], false, "{r}");
     assert_eq!(notes(&song), before);
 
-    // 編集と保存・書き出し: an edit is still only a step (AI-038); saving runs.
+    // 編集と保存: an edit is still only a step (AI-038); saving runs.
     level(&song, AiPermission::Save);
     let r = c.call("note_transpose", transpose).await;
     assert_eq!(r["result"]["isError"], false, "{r}");

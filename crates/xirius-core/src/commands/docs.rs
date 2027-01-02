@@ -21,7 +21,11 @@ pub fn markdown(registry: &Registry) -> String {
         let pre = match def.risk {
             Risk::Read => "AI の権限が読み取り以上",
             Risk::Write => "AI の権限が編集以上（読み取りではプレビューのみ）",
-            Risk::Destructive => "AI の権限が編集以上。削除の確認設定に従う",
+            Risk::Destructive if def.name == "project.cleanup" => {
+                "AI の権限が編集以上。CLI ではユーザーの承認が必要"
+            }
+            Risk::Destructive => "AI の権限が編集以上（読み取りではプレビューのみ）",
+            Risk::Guarded if super::edit_can_write_file(def.name) => "AI の権限が編集以上",
             Risk::Guarded if def.name == "ai.permission.set" => {
                 "AI からの変更はユーザーの承認が必要"
             }

@@ -1144,9 +1144,12 @@ impl DeviceWindow {
         }
     }
     fn focus_lost(&mut self, window: &Window) {
-        self.pending_save_input
+        let finish = self
+            .pending_save_input
             .focus_lost(&mut self.studio.borrow_mut());
-        self.with(window, |s, _| s.end_window_pointer());
+        if finish {
+            self.with(window, |s, _| s.end_window_pointer());
+        }
     }
 
     fn live(&self) -> bool {

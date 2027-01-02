@@ -126,15 +126,10 @@ impl Studio {
 impl HeldInput {
     /// Focus can move before a queued key press runs. The release may then
     /// go to a different app, so end the note after the press in this queue.
-    pub(crate) fn focus_lost(&mut self, s: &mut Studio) {
+    /// Return true if this window can finish the pointer gesture immediately.
+    #[must_use]
+    pub(crate) fn focus_lost(&mut self, s: &mut Studio) -> bool {
         self.discard_old_song(s);
-        if self
-            .inputs
-            .iter()
-            .any(|h| matches!(h, Held::Event(PlatformInput::MouseDown(_), _)))
-        {
-            self.inputs.push(Held::ReleasePointer);
-        }
         let pressed = self
             .inputs
             .iter()
@@ -144,6 +139,8 @@ impl HeldInput {
         if pressed && self.queue(s, Held::ReleaseKeys).is_some() {
             s.release_window_keys();
         }
+        // A read can borrow the session after a knob press has already run.
+        self.queue(s, Held::ReleasePointer).is_some()
     }
 
     /// Keep new arrivals behind earlier input until the window can replay it.
@@ -160,7 +157,10 @@ impl HeldInput {
         if let Held::Event(PlatformInput::KeyDown(_), native) = &mut input {
             *native = crate::native_key::take().map(Box::new);
         }
-        if defers || matches!(input, Held::ReleaseKeys) || self.releases_press(&input) {
+        if defers
+            || matches!(input, Held::ReleaseKeys | Held::ReleasePointer)
+            || self.releases_press(&input)
+        {
             self.song.get_or_insert_with(|| s.pending_input.clone());
             self.inputs.push(input);
         }

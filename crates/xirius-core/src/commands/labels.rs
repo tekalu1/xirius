@@ -833,7 +833,7 @@ pub fn value(value: &str) -> &str {
         "decrescendo" => "デクレッシェンド",
         "read" => "読み取り",
         "edit" => "編集",
-        "save" => "編集と保存・書き出し",
+        "save" => "編集と保存",
         "off" => "オフ",
         "pre" => "プリフェーダー",
         "post" => "ポストフェーダー",

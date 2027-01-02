@@ -330,22 +330,35 @@ impl IntoAi for &str {
     }
 }
 
-// ---- asking before deleting and saving ----------------------------------------------------
+// ---- deleting, changing permissions and saving ----------------------------------------------------
 
 #[test]
-fn the_ais_delete_waits_for_a_person() {
+fn the_ais_delete_is_one_step_without_a_question() {
     let mut s = session();
     let t = id_of(&human(&mut s, "track.add.audio", json!({"name": "Vox"})));
     let hash = s.project().content_hash();
     let steps = s.steps().len();
 
     let r = ai_ok(&mut s, "track.delete", json!({"ids": [t]}));
-    let d = r.decision.expect("a question, not a deletion");
+    assert!(r.decision.is_none());
+    assert_eq!(tracks(&s), 0);
+    assert_eq!(s.steps().len(), steps + 1);
+    assert!(s.steps().last().unwrap().author.is_ai());
+    assert_eq!(r.step, Some(s.cursor()));
+    s.undo(1).unwrap();
+    assert_eq!(s.project().content_hash(), hash);
+}
+
+#[test]
+fn permission_changes_wait_for_a_person() {
+    let mut s = session();
+    let d = ai_ok(&mut s, "ai.permission.set", json!({"level": "save"}))
+        .decision
+        .unwrap();
     assert_eq!(d.default_answer, "no");
     assert!(d.token.starts_with("dec_"));
-    assert_eq!(d.command, "track.delete");
-    assert_eq!(s.project().content_hash(), hash, "nothing was deleted");
-    assert_eq!(s.steps().len(), steps);
+    assert_eq!(d.command, "ai.permission.set");
+    assert_eq!(s.ai_permission(), AiPermission::Edit);
     assert_eq!(s.pending_decisions().len(), 1);
 
     // an AI cannot answer for the person
@@ -356,28 +369,19 @@ fn the_ais_delete_waits_for_a_person() {
     )
     .expect_err("not for an AI");
     assert_eq!(e.code, ErrorCode::Denied);
-    assert_eq!(tracks(&s), 1);
-
-    let done = human(
+    assert_eq!(s.ai_permission(), AiPermission::Edit);
+    human(
         &mut s,
         "ai.decide",
         json!({"token": d.token, "answer": "yes"}),
     );
-    assert_eq!(tracks(&s), 0, "now it is deleted");
-    assert!(
-        s.steps().last().unwrap().author.is_ai(),
-        "still the AI's step"
-    );
-    assert_eq!(done.step, Some(s.cursor()));
-    s.undo(1).unwrap();
-    assert_eq!(tracks(&s), 1, "and undoable");
+    assert_eq!(s.ai_permission(), AiPermission::Save);
 }
 
 #[test]
 fn the_answer_is_good_once_and_no_means_no() {
     let mut s = session();
-    let t = id_of(&human(&mut s, "track.add.audio", json!({"name": "Vox"})));
-    let d = ai_ok(&mut s, "track.delete", json!({"ids": [t]}))
+    let d = ai_ok(&mut s, "ai.permission.set", json!({"level":"save"}))
         .decision
         .unwrap();
     let no = human(
@@ -386,7 +390,7 @@ fn the_answer_is_good_once_and_no_means_no() {
         json!({"token": d.token, "answer": "no"}),
     );
     assert!(no.message.contains("実行しませんでした"));
-    assert_eq!(tracks(&s), 1);
+    assert_eq!(s.ai_permission(), AiPermission::Edit);
     let e = s
         .run_value(
             "ai.decide",
@@ -395,14 +399,13 @@ fn the_answer_is_good_once_and_no_means_no() {
         )
         .expect_err("used up");
     assert_eq!(e.code, ErrorCode::NotFound);
-    assert_eq!(tracks(&s), 1);
+    assert_eq!(s.ai_permission(), AiPermission::Edit);
 }
 
 #[test]
 fn a_late_answer_is_refused() {
     let mut s = session();
-    let t = id_of(&human(&mut s, "track.add.audio", json!({"name": "Vox"})));
-    let d = ai_ok(&mut s, "track.delete", json!({"ids": [t]}))
+    let d = ai_ok(&mut s, "ai.permission.set", json!({"level":"save"}))
         .decision
         .unwrap();
     let late = d.expires_ms + 1;
@@ -410,7 +413,7 @@ fn a_late_answer_is_refused() {
         .decide(&d.token, true, late)
         .expect_err("120 seconds passed");
     assert_eq!(e.code, ErrorCode::Expired);
-    assert_eq!(tracks(&s), 1);
+    assert_eq!(s.ai_permission(), AiPermission::Edit);
     // and the token was consumed before it was checked
     assert!(s.pending_decisions().is_empty());
 }
@@ -450,7 +453,7 @@ fn a_failing_delete_is_not_worth_a_question() {
 }
 
 #[test]
-fn the_confirmation_can_be_turned_off_in_the_core() {
+fn a_plain_session_also_allows_undoable_deletion() {
     let mut s = Session::new("plain");
     s.set_ai_permission(AiPermission::Edit).unwrap();
     let t = id_of(&ai_ok(&mut s, "track.add.audio", json!({})));
@@ -460,21 +463,22 @@ fn the_confirmation_can_be_turned_off_in_the_core() {
 }
 
 #[test]
-fn a_batch_cannot_hide_a_delete() {
+fn a_batch_with_a_delete_is_one_undoable_edit() {
     let mut s = session();
     let t = id_of(&human(&mut s, "track.add.audio", json!({"name": "Vox"})));
-    let e = ai(
+    let before = s.project().content_hash();
+    ai_ok(
         &mut s,
         "ai.batch",
         json!({"commands": [
             {"command": "track.add.audio", "args": {}},
             {"command": "track.delete", "args": {"ids": [t]}},
         ]}),
-    )
-    .expect_err("a delete in a batch needs a person");
-    assert_eq!(e.code, ErrorCode::Denied);
-    assert_eq!(tracks(&s), 1, "all undone, the track stays");
-    assert!(s.pending_decisions().is_empty(), "and no stray question");
+    );
+    assert_ne!(s.project().content_hash(), before);
+    assert!(s.pending_decisions().is_empty());
+    s.undo(1).unwrap();
+    assert_eq!(s.project().content_hash(), before);
 }
 
 #[test]

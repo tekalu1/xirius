@@ -89,6 +89,24 @@ mod track_preset;
 pub mod visual;
 mod xpreset;
 
+/// File writes available at Edit still use the guarded MCP tool.
+pub(crate) fn edit_can_write_file(name: &str) -> bool {
+    matches!(
+        name,
+        "export.mixdown"
+            | "export.stems"
+            | "export.selection"
+            | "export.midi"
+            | "export.dawproject"
+            | "export.update"
+            | "view.export-run"
+            | "preset.save"
+            | "plugin.preset.save"
+            | "browser.preset.save"
+            | "browser.preset.copy"
+    )
+}
+
 /// Older names of commands, `(old, current)`. The old name still runs the command (a script, a
 /// keymap or an AI tool that has it keeps working); the palette, the docs and `commands` list
 /// only the current one.

@@ -124,7 +124,7 @@ fn range_args() -> Vec<ArgDef> {
         ),
         ArgDef::flag(
             "overwrite",
-            "同じ名前のファイルがあれば、その場で上書きする（前のファイルをごみ箱に移動しない）",
+            "同名のファイルをその場で上書きする（AI の場合は指定しても前のファイルをごみ箱に移動する）",
         ),
         ArgDef::flag(
             "numbered",
@@ -461,7 +461,7 @@ fn extras() -> Vec<CommandDef> {
                 ),
                 ArgDef::flag(
                     "overwrite",
-                    "同じ名前のファイルがあれば、その場で上書きする（前のファイルをごみ箱に移動しない）",
+                    "同名のファイルをその場で上書きする（AI の場合は指定しても前のファイルをごみ箱に移動する）",
                 ),
                 ArgDef::flag(
                     "numbered",

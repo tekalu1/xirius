@@ -1525,13 +1525,14 @@ fn held_keys_keep_their_own_keypad_identity_and_release_on_focus_loss() {
             handle
                 .update(cx, |device, _, _| {
                     let mut s = studio.borrow_mut();
-                    device.pending_save_input.focus_lost(&mut s);
+                    assert!(!device.pending_save_input.focus_lost(&mut s));
                     s.wait_for_save();
                     let inputs = device.pending_save_input.release(&s);
                     let [
                         Held::Event(_, Some(first)),
                         Held::Event(_, Some(second)),
                         Held::ReleaseKeys,
+                        Held::ReleasePointer,
                     ] = inputs.as_slice()
                     else {
                         panic!("expected both key presses followed by the focus release");
@@ -1597,5 +1598,31 @@ fn device_idle_releases_a_queued_drag_without_drawing_or_mouse_up() {
             call.join().unwrap().unwrap();
         }
         assert_eq!(s.song.steps(), steps + 3, "two edits and the knob");
+    });
+}
+
+#[test]
+fn focus_loss_during_a_read_commits_an_already_moving_knob() {
+    use crate::side_shots::{button, moved};
+    with_delay_window(|studio, win, app, handle, id, _, position| {
+        let mut windows = Windows::default();
+        windows.open.insert(id, handle);
+        let steps = studio.borrow().song.steps();
+        win.dispatch(button(true, position, 1));
+        win.dispatch(moved(point(position.x, position.y - px(20.)), true));
+        assert!(studio.borrow().gesture_active());
+        let call = start_look(&mut studio.borrow_mut());
+        app.update(|cx| {
+            handle
+                .update(cx, |device, window, _| device.focus_lost(window))
+                .unwrap();
+        });
+        assert!(studio.borrow().input_pending());
+        studio.borrow_mut().wait_for_save();
+        app.update(|cx| windows.replay_inputs(cx));
+        call.join().unwrap().unwrap();
+        let s = studio.borrow();
+        assert!(!s.gesture_active());
+        assert_eq!(s.song.steps(), steps + 1);
     });
 }

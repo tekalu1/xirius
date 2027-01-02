@@ -475,7 +475,7 @@ fn focus_release_stops_a_queued_note_without_a_frame() {
         prefer_character_input: false,
     });
     assert!(held.queue(&s, Held::Event(key, None)).is_none());
-    held.focus_lost(&mut s);
+    assert!(!held.focus_lost(&mut s));
     s.wait_for_save();
     for call in calls {
         call.join().unwrap().unwrap();

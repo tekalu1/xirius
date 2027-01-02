@@ -57,17 +57,9 @@ fn gateway_retry_edits_once_and_conflicting_key_is_typed() {
 fn approval_finishes_the_original_receipt_and_retry_does_not_repeat_the_edit() {
     let session = Arc::new(Mutex::new(Session::new("decisions")));
     let gateway = Gateway::new(session.clone(), "test", Scope::Edit).with_save(false);
-    let track = gateway
-        .call(
-            "track_add_audio",
-            json!({"name": "Delete"}).as_object().unwrap(),
-        )
-        .unwrap()
-        .0["data"]["id"]
-        .clone();
-    let args = json!({"ids": [track], "request_key": "delete-once"});
+    let args = json!({"level":"save", "request_key": "raise-once"});
     let first = gateway
-        .call("track_delete", args.as_object().unwrap())
+        .call("ai_permission_set", args.as_object().unwrap())
         .unwrap()
         .0;
     assert_eq!(first["receipt"]["state"], "accepted");
@@ -82,20 +74,20 @@ fn approval_finishes_the_original_receipt_and_retry_does_not_repeat_the_edit() {
         .unwrap();
     let start = std::time::Instant::now();
     loop {
-        let result = gateway.receipt("delete-once").unwrap();
+        let result = gateway.receipt("raise-once").unwrap();
         if result["receipt"]["state"] == "completed" {
-            assert_eq!(result["changes"]["counts"]["track"]["removed"], 1);
+            assert_eq!(result["ok"], true);
             break;
         }
         assert!(start.elapsed() < Duration::from_secs(5));
         std::thread::sleep(Duration::from_millis(10));
     }
     let retry = gateway
-        .call("track_delete", args.as_object().unwrap())
+        .call("ai_permission_set", args.as_object().unwrap())
         .unwrap()
         .0;
     assert_eq!(retry["receipt"]["state"], "completed");
-    assert_eq!(session.lock().unwrap().project().tracks.len(), 1);
+    assert_eq!(session.lock().unwrap().ai_permission().as_str(), "save");
 }
 
 #[test]

@@ -243,8 +243,9 @@ pub(crate) fn run(
     catalog: &Catalog,
     command: &str,
     a: &Args,
-    dry: bool,
+    write: super::Save<'_>,
 ) -> CmdResult<(Output, Edits)> {
+    let dry = write.dry;
     let items = index(dir, tracks, catalog);
 
     if command == "browser.preset.apply" {
@@ -536,7 +537,7 @@ pub(crate) fn run(
     }
     if !dry {
         std::fs::create_dir_all(path.parent().unwrap()).map_err(io)?;
-        atomic_write(&path, &to_bytes(&value)?)?;
+        write.put(None, &path, &to_bytes(&value)?)?;
     }
     let edits = if !dry && command == "browser.preset.save" && a.opt_str("kind") != Some("track") {
         if let Some(id) = a.opt_str("of").filter(|id| id.parse::<PluginId>().is_ok()) {

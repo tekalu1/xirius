@@ -81,7 +81,7 @@ impl DevicePresets {
                     &Catalog::default(),
                     "preset.list",
                     &args,
-                    false,
+                    crate::xpreset::Save::default(),
                 )
                 .map(|(output, _)| output.data)
                 .map_err(|e| e.to_string())
