@@ -2349,6 +2349,7 @@ impl Studio {
                 }
             }
         }
+        self.follow_roll_head();
         let done = self.song.place_recording(
             &mut self.transport.player.as_mut().unwrap().host,
             self.transport.finished_take.as_ref().unwrap(),
@@ -4860,6 +4861,37 @@ mod tests {
         assert_eq!(clip.notes().len(), before_notes);
         assert_eq!(clip.length, before_len);
         drop(project);
+        s.transport.reset();
+    }
+
+    /// REC-027: a recording that starts in front of the clip and lengthens its head leaves the
+    /// piano roll showing the same song position at the same place, and so does its undo.
+    #[test]
+    fn a_take_from_before_the_clip_leaves_the_roll_where_it_was() {
+        let mut s = studio(paced());
+        let keys = track(&s, "Keys");
+        let (_, clip_id) = s.selected_clip.expect("the sample opens with Keys chosen");
+        let head = |s: &Studio| s.project().clip(clip_id).unwrap().1.start;
+        let at = head(&s);
+        let x = |s: &Studio| {
+            let ppq = s.project().ppq as f32;
+            (at - head(s)) as f32 / ppq * s.roll.beat_px - s.roll.scroll.0
+        };
+        s.song.toggle_arm(keys).unwrap();
+        s.playhead = at - 960;
+        play_notes(&mut s, vec![(0, [0x90, 60, 100]), (6000, [0x80, 60, 0])]);
+        let before = x(&s);
+        s.transport_key("r");
+        assert!(until(&mut s, |s| s.transport.recording
+            && s.transport.take.is_some()));
+        assert!(until(&mut s, |s| !s.transport.live_notes.is_empty()
+            && s.playhead > at + 200));
+        s.transport_key("enter");
+        assert!(head(&s) < at, "the head was lengthened");
+        assert!((x(&s) - before).abs() < 0.01, "stop: {before} -> {}", x(&s));
+        assert!(s.song.undo());
+        s.after_edit();
+        assert!((x(&s) - before).abs() < 0.01, "undo: {before} -> {}", x(&s));
         s.transport.reset();
     }
 

@@ -428,11 +428,9 @@ pub struct Roll {
     /// Distance scrolled right (from the clip's head) and down (from pitch 127).
     pub scroll: (f32, f32),
     pub clip: Option<ClipId>,
-    /// The head `scroll` was measured from, so a resized head can keep the same song position
-    /// at the same window x.
-    pub clip_start: Option<Tick>,
-    /// The length paired with `clip_start`; a move keeps it, a head resize does not.
-    pub clip_len: Option<Tick>,
+    /// The clip `scroll` was last measured from, with its start and length: a resized head can
+    /// keep the same song position at the same window x. A move keeps the length.
+    pub head: Option<(ClipId, Tick, Tick)>,
     /// The drum map the grid was last centered for, to center again when the view switches.
     pub drum_seen: Option<String>,
     /// The width of the column left of the grid: the piano keys, or the drum names.
@@ -501,8 +499,7 @@ impl Default for Roll {
             beat_px: ROLL_BEAT_W,
             scroll: (0.0, 0.0),
             clip: None,
-            clip_start: None,
-            clip_len: None,
+            head: None,
             drum_seen: None,
             keys_w: xirius_design::Layout::PIANO_KEYS_W,
             selected: BTreeSet::new(),
@@ -564,14 +561,15 @@ impl Roll {
     }
 
     /// Keeps a song position at the same window x when the open clip's head is resized.
-    pub fn follow_clip_start(&mut self, ppq: Tick, start: Tick, length: Tick) {
-        let was = self.clip_start.unwrap_or(start);
-        let was_len = self.clip_len.unwrap_or(length);
-        if was != start && was_len != length {
-            self.scroll.0 += (was - start) as f32 / ppq as f32 * self.beat_px;
+    pub fn follow_head(&mut self, ppq: Tick, clip: &xirius_core::model::Clip) {
+        if let Some((id, start, length)) = self.head
+            && id == clip.id
+            && start != clip.start
+            && length != clip.length
+        {
+            self.scroll.0 += (start - clip.start) as f32 / ppq as f32 * self.beat_px;
         }
-        self.clip_start = Some(start);
-        self.clip_len = Some(length);
+        self.head = Some((clip.id, clip.start, clip.length));
     }
 
     /// The lane the pointer last asked about, if the active index is valid.
