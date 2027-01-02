@@ -9868,6 +9868,7 @@ tests = [
 
 [[item]]
 id = "UI-395"
+status = "done"
 title = "アレンジのトラック行を 20 px まで縮められるようにする"
 area = "UI"
 phase = "v1.1"
@@ -9877,10 +9878,16 @@ tests = [
     "xirius-ui zoom_tests::track_height_steps_leave_the_new_floor_and_rejoin_the_old_ladder",
     "xirius-ui zoom_tests::a_compact_track_head_keeps_only_the_one_line_controls",
     "xirius-ui zoom_tests::the_new_minima_are_the_approved_values",
+    "xirius-ui zoom_tests::compact_marks_follow_the_old_write_light_and_freezing",
+    "xirius-ui zoom_tests::rows_at_56_and_64_keep_the_two_line_layout",
+    "xirius-ui zoom_tests::clip_names_leave_at_row_34_and_return_at_35",
+    "xirius-ui zoom_tests::fractional_trackpad_steps_add_up_to_one_notch",
+    "xirius-ui zoom_tests::recording_clips_and_takes_keep_valid_compact_geometry_at_the_zoom_limits",
 ]
 
 [[item]]
 id = "UI-396"
+status = "done"
 title = "アレンジの横ズームを 1 拍 0.5 px まで縮められるようにする"
 area = "UI"
 phase = "v1.1"
@@ -9889,10 +9896,14 @@ done_when = "1 拍 0.5 px まで縮み、ルーラーの数字と小節線が 2 
 tests = [
     "xirius-ui zoom_tests::ruler_numbers_continue_thinning_by_powers_of_two_past_sixteen_bars",
     "xirius-ui zoom_tests::zoomed_out_bar_lines_keep_at_least_sixteen_pixels_and_match_numbered_bars",
+    "xirius-ui zoom_tests::miniature_notes_join_only_later_notes_even_when_unsorted",
+    "xirius-ui zoom_tests::numbered_bars_have_lines_in_a_mixed_meter_and_thinning_is_capped",
+    "xirius-ui zoom_tests::recording_clips_and_takes_keep_valid_compact_geometry_at_the_zoom_limits",
 ]
 
 [[item]]
 id = "UI-397"
+status = "done"
 title = "ピアノロールの段を 4 px まで縮められるようにする"
 area = "UI"
 phase = "v1.1"
@@ -9900,4 +9911,6 @@ source = "2027-01-02 の持ち主の承認（zoom-record モック 04）"
 done_when = "鍵盤とドラムの段が 4 px まで縮み、10 px 未満で鍵盤は C の札を下地ごと重ね、ドラムは優先順どおり間引いた名前を出す。ノートの隙間・選択・かざし・当たりが保たれ、10 px 以上の見た目が変わらない"
 tests = [
     "xirius-ui zoom_tests::the_new_minima_are_the_approved_values",
+    "xirius-ui zoom_tests::compact_drum_names_prioritize_notes_and_shift_by_half_pixels",
+    "xirius-ui zoom_tests::note_bodies_keep_normal_size_and_shrink_only_below_ten",
 ]

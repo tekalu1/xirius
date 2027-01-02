@@ -2394,7 +2394,7 @@ fn paint_mini_notes_live(
     let mut all: Vec<xirius_core::model::Note> = notes
         .iter()
         .map(|n| {
-            let mut n = n.clone();
+            let mut n = *n;
             n.start += shift;
             n
         })

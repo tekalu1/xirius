@@ -262,6 +262,37 @@ fn miniature_notes_join_only_later_notes_even_when_unsorted() {
 }
 
 #[test]
+fn recording_clips_and_takes_keep_valid_compact_geometry_at_the_zoom_limits() {
+    for row_h in [20.0, 28.0, 40.0] {
+        for beat_w in [0.5, 2.76] {
+            let r = Rect::new(0.0, 0.0, 160.0, row_h - 2.0);
+            let (named, name_h, inner) = crate::draw::clip_parts(row_h, r);
+            for v in [
+                r.x, r.y, r.w, r.h, name_h, inner.x, inner.y, inner.w, inner.h,
+            ] {
+                assert!(v.is_finite(), "row {row_h} beat {beat_w}: {v}");
+            }
+            assert!(inner.w >= 0.0 && inner.h >= 0.0);
+            assert!(inner.y + inner.h <= r.bottom() + 0.01);
+            if row_h < 35.0 {
+                assert!(!named, "row {row_h} keeps the name and recording dot off");
+            }
+            let notes = vec![
+                note(0, 120, 60),
+                note(240, 240, 64),
+                note(300, 120, 60),
+                note(960, 480, 67),
+            ];
+            let widths = crate::draw::mini_note_widths(&notes, 960, beat_w);
+            assert_eq!(widths.len(), notes.len());
+            for w in widths {
+                assert!(w.is_finite() && w > 0.0, "row {row_h} beat {beat_w}: {w}");
+            }
+        }
+    }
+}
+
+#[test]
 fn numbered_bars_have_lines_in_a_mixed_meter_and_thinning_is_capped() {
     use crate::tools::{Meter as ViewMeter, Snap};
     use std::sync::Arc;
