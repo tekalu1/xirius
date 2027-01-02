@@ -2394,11 +2394,16 @@ fn step(run: &Rc<RefCell<Run>>, window: &mut Window, cx: &mut App) {
                     Phase::Settle(_) if capture_ready => {
                         let name = d.current.map_or("shot", |s| s.name);
                         let path = d.dir.join(format!("{name}.bmp"));
-                        let title = match name {
-                            "layer-selected" | "layer-hover" => crate::device_window::CHANNEL_TITLE,
-                            _ => WINDOW_TITLE,
+                        #[cfg(windows)]
+                        let hwnd = match name {
+                            "layer-selected" | "layer-hover" => {
+                                crate::independent::Kind::Channel.hwnd().unwrap_or_default()
+                            }
+                            _ => crate::device_window::hwnd_of(window),
                         };
-                        d.phase = Phase::Capturing(Capture::start(title, path));
+                        #[cfg(not(windows))]
+                        let hwnd = 0;
+                        d.phase = Phase::Capturing(Capture::start(hwnd, path));
                     }
                     Phase::Settle(_) => {}
                     Phase::Capturing(capture) => match capture.outcome() {

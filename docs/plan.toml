@@ -9822,3 +9822,18 @@ phase = "later"
 source = "2026-12-26 の持ち主の依頼（ロックに対応し、実機の確認は別に行う）"
 after = ["UI-391"]
 done_when = "Windows のホストの画面をロックして 10 分、手元で音が途切れず、ミュートとフェーダーが効く"
+
+[[item]]
+id = "UI-394"
+title = "機器とチャンネルの独立窓をタスクバーでも名前で見分けられるようにする"
+area = "UI"
+phase = "v1.1"
+source = "UI-183 の窓の題を内蔵機器、読み込み中、Channel Editor、Macro Controls にも適用する"
+after = ["UI-183"]
+done_when = "窓の題が機器名または画面名とトラック名を示し、改名や表示先の変更に追従する。同名の窓を取り違えない"
+status = "done"
+tests = [
+    "xirius-ui device_window::tests::independent_titles_follow_the_displayed_track_without_internal_ids",
+    "xirius-ui independent::window_tests::same_title_frames_are_distinct_and_loading_is_not_a_device",
+    "xirius-ui mixer::editor_tests::a_vst3_effects_window_opens_in_its_host_and_draws",
+]

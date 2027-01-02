@@ -41,10 +41,6 @@ pub const SHOTS: &[Shot] = &[Shot {
     acts: &[Act::Stage(Play::Window(stage), 0)],
 }];
 
-const TITLES: [&str; 2] = [
-    "Xirius drag probe: built-in",
-    "Xirius drag probe: channel editor",
-];
 const NAMES: [&str; 2] = ["built-in instrument", "channel editor"];
 
 /// One point to ask `WM_NCHITTEST` about, in logical pixels from the window's top-left.
@@ -77,8 +73,7 @@ enum Ack {
     Layout(Vec<Win>),
     Done,
     Propagate(bool),
-    /// The reopened window's title.
-    Reopened(String),
+    Reopened,
 }
 
 enum Phase {
@@ -262,10 +257,6 @@ pub(crate) fn ready(studio: &Rc<RefCell<Studio>>, _: &mut Window, cx: &mut App) 
                 if !(0..2).all(|k| surface(studio, id, k, cx).is_some()) {
                     return false;
                 }
-                for (k, title) in TITLES.iter().enumerate() {
-                    let h = surface(studio, id, k, cx).unwrap();
-                    let _ = h.update(cx, |_, window, _| window.set_window_title(title));
-                }
                 let (ask_tx, asks) = channel();
                 let (acks, ack_rx) = channel();
                 let done = Arc::new(AtomicBool::new(false));
@@ -278,7 +269,7 @@ pub(crate) fn ready(studio: &Rc<RefCell<Studio>>, _: &mut Window, cx: &mut App) 
                 std::thread::Builder::new()
                     .name("drag-probe".into())
                     .spawn(move || {
-                        let report = run(&link);
+                        let report = run(&link, id);
                         write(&report);
                         finished.store(true, Ordering::Release);
                     })
@@ -334,12 +325,7 @@ pub(crate) fn ready(studio: &Rc<RefCell<Studio>>, _: &mut Window, cx: &mut App) 
                             cx.refresh_windows();
                         }
                         Step::Open if there.is_some() => {
-                            let title = if which == 0 {
-                                format!("Xirius · {id}")
-                            } else {
-                                "Xirius · Channel Editor".to_string()
-                            };
-                            let _ = acks.send(Ack::Reopened(title));
+                            let _ = acks.send(Ack::Reopened);
                             *job = None;
                         }
                         _ => {}
@@ -439,10 +425,10 @@ impl Link {
     }
 }
 
-pub(super) fn find(title: &str) -> Option<isize> {
+pub(super) fn find(kind: Kind) -> Option<isize> {
     let deadline = Instant::now() + PATIENCE;
     while Instant::now() < deadline {
-        if let Some(h) = crate::park::own_handle(title) {
+        if let Some(h) = kind.hwnd() {
             return Some(h);
         }
         std::thread::sleep(Duration::from_millis(50));
@@ -487,11 +473,12 @@ pub(super) fn screen(hwnd: isize, scale: f32, x: f32, y: f32) -> isize {
     )
 }
 
-fn run(link: &Link) -> Value {
+fn run(link: &Link, id: PluginId) -> Value {
     let Some(Ack::Layout(wins)) = link.ask(Want::Layout) else {
         return json!({"error": "no layout"});
     };
-    let hwnds: Vec<isize> = TITLES.iter().map(|t| find(t).unwrap_or(0)).collect();
+    let kinds = [Kind::Device(id), Kind::Channel];
+    let hwnds = kinds.map(|kind| find(kind).unwrap_or(0));
     link.frames(10);
     let mut hits = Vec::new();
     for (k, w) in wins.iter().enumerate() {
@@ -599,18 +586,14 @@ fn run(link: &Link) -> Value {
             "sticks": got[2] == aw && got[3] == ah,
         }));
         let placed = rect(hwnds[k]);
-        let title = match link.ask(Want::Reopen(k)) {
-            Some(Ack::Reopened(title)) => title,
-            _ => String::new(),
-        };
+        let reopened_ok = matches!(link.ask(Want::Reopen(k)), Some(Ack::Reopened));
         link.frames(15);
-        let again = find(&title).map(rect).unwrap_or_default();
+        let again = find(kinds[k]).map(rect).unwrap_or_default();
         reopened.push(json!({
-            "window": NAMES[k], "title": title, "before": placed, "after": again,
+            "window": NAMES[k], "reopened": reopened_ok, "before": placed, "after": again,
             "same_place": placed[..2] == again[..2],
             "same_size": placed[2..] == again[2..],
         }));
-        // The window of the other kind is still the one found by its first title.
     }
     json!({
         "hits": hits, "press": press, "double_click": double,

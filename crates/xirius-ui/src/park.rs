@@ -90,10 +90,13 @@ mod imp {
 
     /// Returns true when the window was found and moved.
     pub fn park(title: &str, x: i32, y: i32) -> bool {
+        move_parked(own_window(title), x, y)
+    }
+
+    pub fn move_parked(hwnd: Hwnd, x: i32, y: i32) -> bool {
         // SAFETY: the handle belongs to this process; the flags keep the
         // window from being resized, re-ordered or activated.
         unsafe {
-            let hwnd = own_window(title);
             if hwnd.is_null() {
                 return false;
             }
@@ -111,7 +114,7 @@ mod imp {
 }
 
 #[cfg(windows)]
-pub(crate) use imp::own_window;
+pub(crate) use imp::move_parked;
 
 /// The handle of this process's window titled `title`, if it has one (a plugin's window is
 /// owned by it).

@@ -18,7 +18,26 @@ use xirius_core::id::PluginId;
 pub(crate) use crate::independent::Positions;
 use crate::independent::{Key, Kind, Over, Spec};
 
-pub(crate) const CHANNEL_TITLE: &str = "Xirius · Channel Editor";
+impl Kind {
+    fn title(self, s: &Studio) -> Option<String> {
+        let project = s.project();
+        let (device, track) = match self {
+            Kind::Device(id) => project.tracks.values().find_map(|track| {
+                track
+                    .inserts
+                    .iter()
+                    .find(|p| p.id == id)
+                    .map(|p| (p.name.as_str(), track))
+            })?,
+            Kind::Channel => (
+                "Channel Editor",
+                project.tracks.get(&s.channel.as_ref()?.track)?,
+            ),
+            Kind::Macros => ("Macro Controls", project.tracks.get(&s.macro_track()?)?),
+        };
+        Some(xirius_vst3::editor_title(device, track.shown_name()))
+    }
+}
 
 #[cfg(windows)]
 pub(crate) mod drag_shots;
@@ -282,7 +301,9 @@ impl Windows {
             }
             let shared = studio.clone();
             let id = win.plugin;
-            let title = format!("Xirius · {id}");
+            let Some(title) = Kind::Device(id).title(&studio.borrow()) else {
+                continue;
+            };
             let origin = main.bounds().origin;
             let positions = studio.borrow().instruments.positions.clone();
             let initial = positions
@@ -309,6 +330,8 @@ impl Windows {
             };
             let spec = Spec {
                 kind: Kind::Device(id),
+                #[cfg(windows)]
+                loading: false,
                 title,
                 initial,
                 display,
@@ -509,7 +532,9 @@ impl Windows {
             .unwrap_or_else(|| main.bounds().origin + point(px(120.0), px(100.0)));
         let spec = Spec {
             kind: Kind::Macros,
-            title: "Xirius · Macro Controls".into(),
+            #[cfg(windows)]
+            loading: false,
+            title: Kind::Macros.title(&studio.borrow()).unwrap_or_default(),
             initial: Bounds::new(origin, size(px(w), px(h))),
             display: None,
             native: None,
@@ -592,7 +617,9 @@ impl Windows {
         });
         let spec = Spec {
             kind: Kind::Channel,
-            title: CHANNEL_TITLE.into(),
+            #[cfg(windows)]
+            loading: false,
+            title: Kind::Channel.title(&studio.borrow()).unwrap_or_default(),
             initial: beside.map_or_else(
                 || {
                     Bounds::new(
@@ -817,6 +844,7 @@ struct DeviceWindow {
     focus: FocusHandle,
     popup: Option<Popup>,
     preset_save: bool,
+    title: String,
     /// The Macro Controls (`id` is `None` as for the Channel Editor).
     macros: bool,
     /// Files from another app are over this window (their light is cleaned on exit).
@@ -904,7 +932,7 @@ pub(crate) fn channel_input_points(
                             (
                                 p.name.clone(),
                                 serde_json::json!({
-                                    "card": card(p.id), "title": format!("Xirius · {}", p.id),
+                                    "card": card(p.id), "property": Kind::Device(p.id).property(),
                                 }),
                             )
                         })
@@ -1103,6 +1131,7 @@ impl DeviceWindow {
             focus,
             popup: None,
             preset_save: false,
+            title: String::new(),
             macros: false,
             files_dragged: false,
             pending_save_input: HeldInput::default(),
@@ -1271,6 +1300,19 @@ impl Render for DeviceWindow {
             .is_some_and(|p| self.studio.borrow().popup_target_gone(p.kind))
         {
             self.popup = None;
+        }
+        if live && !self.preset_save {
+            let kind = if self.macros {
+                Kind::Macros
+            } else {
+                self.id.map_or(Kind::Channel, Kind::Device)
+            };
+            if let Some(title) = kind.title(&self.studio.borrow())
+                && self.title != title
+            {
+                window.set_window_title(&title);
+                self.title = title;
+            }
         }
         if self.macros {
             // The window is exactly its panel: whatever size the system gave it, the surface

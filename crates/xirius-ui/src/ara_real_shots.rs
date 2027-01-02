@@ -296,11 +296,7 @@ pub(crate) fn observing(s: &Studio) -> bool {
 /// editor: the plugin asking for someone. Nothing is clicked or typed; the window goes with
 /// the process.
 fn stranger() {
-    if let Some(w) = os::other_window(&[
-        crate::screen::WINDOW_TITLE,
-        crate::device_window::CHANNEL_TITLE,
-        title().as_str(),
-    ]) {
+    if let Some(w) = os::other_window(&[crate::screen::WINDOW_TITLE, title().as_str()]) {
         eprintln!("ara-check stopped window={w}");
         std::process::exit(3);
     }
@@ -756,7 +752,7 @@ fn observing_stack() -> bool {
     STACK.with_borrow_mut(|pending| {
         let Some(watch) = pending else { return false };
         stranger();
-        let channel = crate::park::own_handle(crate::device_window::CHANNEL_TITLE).is_some();
+        let channel = crate::independent::Kind::Channel.hwnd().is_some();
         let raised = os::above(watch.editor, watch.main);
         if !(channel && raised) && Instant::now() < watch.expires {
             return true;
@@ -793,7 +789,7 @@ fn check_order(studio: &Rc<RefCell<Studio>>, n: u8, window: &mut Window, cx: &mu
     let mut points = None;
     let label = match n {
         5 => {
-            channel = crate::park::own_handle(crate::device_window::CHANNEL_TITLE).unwrap();
+            channel = crate::independent::Kind::Channel.hwnd().unwrap();
             // Reproduce the native reactivation leaving Studio above the ownerless frame.
             os::sink(editor);
             wait(&mut studio.borrow_mut(), 2.0, |_| os::above(main, editor));
@@ -974,7 +970,14 @@ mod os {
                 let find = &mut *(data as *mut Find);
                 let mut pid = 0u32;
                 GetWindowThreadProcessId(hwnd, &mut pid);
-                if pid != std::process::id() || IsWindowVisible(hwnd) == 0 {
+                if pid != std::process::id()
+                    || IsWindowVisible(hwnd) == 0
+                    || !windows_sys::Win32::UI::WindowsAndMessaging::GetPropW(
+                        hwnd,
+                        xirius_vst3::STUDIO_EDITOR,
+                    )
+                    .is_null()
+                {
                     return 1;
                 }
                 let mut class = [0u16; 256];

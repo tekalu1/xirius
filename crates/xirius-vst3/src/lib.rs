@@ -26,6 +26,15 @@ mod editor_icons;
 #[cfg(windows)]
 mod editor_presets;
 pub use editor_bar::{EditorAction, EditorBar, PresetRow, preset_steps};
+/// Native editor captions, including the temporary loading frame.
+pub fn editor_title(device: &str, track: &str) -> String {
+    format!("{device} · {track}")
+}
+
+/// Marks the studio-owned frames that take up space beside native editors.
+#[cfg(windows)]
+pub const STUDIO_EDITOR: *const u16 = windows_sys::w!("Xirius.StudioEditor");
+
 mod editor_position;
 #[cfg(windows)]
 pub use editor_position::visible_editors_except;

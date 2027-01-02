@@ -1,6 +1,61 @@
 use super::*;
 
 #[test]
+fn independent_titles_follow_the_displayed_track_without_internal_ids() {
+    let mut s = Studio::sample();
+    let keys = s
+        .project()
+        .tracks
+        .values()
+        .find(|t| t.name == "Keys")
+        .unwrap()
+        .id;
+    assert!(s.set_instrument(keys, &crate::instrument::Pick::built_in("Drum Kit")));
+    let id = crate::instrument::current(&s.project().tracks[&keys])
+        .unwrap()
+        .id;
+    s.show_instrument(keys, id);
+    s.open_channel(keys);
+    s.open_macros(keys);
+    let check = |s: &Studio, name: &str| {
+        for (kind, label) in [
+            (Kind::Device(id), "Drum Kit"),
+            (Kind::Channel, "Channel Editor"),
+            (Kind::Macros, "Macro Controls"),
+        ] {
+            let title = kind.title(s).unwrap();
+            assert_eq!(title, format!("{label} · {name}"));
+            assert!(!title.contains(&id.to_string()));
+        }
+    };
+    check(&s, "Keys");
+    assert!(s.run_command(
+        "track.rename",
+        serde_json::json!({"id": keys, "name": "Techno Pop Drums"})
+    ));
+    check(&s, "Techno Pop Drums");
+    assert!(s.run_command(
+        "plugin.rename",
+        serde_json::json!({"id": id, "name": "Kit"})
+    ));
+    assert_eq!(
+        Kind::Device(id).title(&s).unwrap(),
+        "Kit · Techno Pop Drums"
+    );
+    let vocal = s
+        .project()
+        .tracks
+        .values()
+        .find(|t| t.name == "Vocal")
+        .unwrap()
+        .id;
+    s.open_channel(vocal);
+    s.open_macros(vocal);
+    assert_eq!(Kind::Channel.title(&s).unwrap(), "Channel Editor · Vocal");
+    assert_eq!(Kind::Macros.title(&s).unwrap(), "Macro Controls · Vocal");
+}
+
+#[test]
 fn a_work_area_smaller_than_the_device_minimum_is_a_stable_resize_target() {
     let def = &xirius_params::SAMPLER;
     let work = Some((200.0, 150.0));
@@ -620,9 +675,7 @@ pub(crate) mod headless {
         }
     }
 
-    /// The main window the `Windows::sync` call under test stands on. `independent::open`
-    /// looks the OS's window of a title up to parent and place, which a headless window
-    /// has none of: this is the same `cx.open_window` without that look-up.
+    /// A headless main window for testing Windows::sync without a native handle.
     pub(crate) fn open_test<V: gpui::Render + 'static>(
         cx: &mut gpui::App,
         bounds: Bounds<Pixels>,
