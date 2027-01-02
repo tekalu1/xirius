@@ -152,13 +152,22 @@ pub fn bars_in(tm: &TimeMap, first: Tick, last: Tick) -> Vec<(u32, Tick)> {
     out
 }
 
-/// Every how many bars a number is shown, so that the numbers keep a gap.
-pub fn bar_every(bar_px: f32) -> u32 {
+/// The power-of-two step whose width is at least `min_px`, capped so zero and
+/// denormal widths cannot overflow or loop forever.
+pub fn power_two_step(step_px: f32, min_px: f32) -> u32 {
+    if !step_px.is_finite() || step_px <= 0.0 {
+        return 1 << 30;
+    }
     let mut n = 1u32;
-    while n as f32 * bar_px < BAR_GAP {
+    while n < (1 << 30) && n as f32 * step_px < min_px {
         n *= 2;
     }
     n
+}
+
+/// Every how many bars a number is shown, so that the numbers keep a gap.
+pub fn bar_every(bar_px: f32) -> u32 {
+    power_two_step(bar_px, BAR_GAP)
 }
 
 /// The narrowest a numbered step may be, in px.

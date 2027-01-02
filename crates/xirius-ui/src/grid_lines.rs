@@ -121,10 +121,7 @@ pub fn lines(snap: &Snap, m: &Meter, first: Tick, last: Tick) -> Vec<Line> {
         .map(|(bar, s)| m.px((m.time.bar_start(bar + 1) - s) as f64))
         .reduce(f32::min)
         .unwrap_or_else(|| m.px(m.time.bar_start(2) as f64));
-    let mut bar_every = 1u32;
-    while bar_every as f32 * bar_px < BAR_LINE_PX {
-        bar_every *= 2;
-    }
+    let bar_every = crate::ruler::power_two_step(bar_px, BAR_LINE_PX);
     for (bar, s) in bars {
         if (bar - 1) % bar_every == 0 {
             let fade = if (bar - 1) % (bar_every * 2) == 0 {

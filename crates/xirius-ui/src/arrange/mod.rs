@@ -188,7 +188,9 @@ impl Arrange {
 
     /// `steps` notches of row height, keeping fractional touchpad steps continuous.
     pub fn step_track_h(h: f32, steps: f32) -> f32 {
-        Self::track_h_at(Self::track_h_index(h) + steps).clamp(Self::TRACK_H_MIN, Self::TRACK_H_MAX)
+        Self::track_h_at(Self::track_h_index(h) + steps)
+            .round()
+            .clamp(Self::TRACK_H_MIN, Self::TRACK_H_MAX)
     }
 
     /// The top of the ruler that holds the loop band.
@@ -874,12 +876,17 @@ impl Studio {
             if let RowKind::Track(t) = row.kind
                 && crate::tree::one_line_rows(row.h)
                 && let Some(track) = p.tracks.get(&t)
-                && crate::studio::compact_track_marks(row, g.column.w, track)
-                    .iter()
-                    .any(|(kind, r)| {
-                        *kind == crate::studio::CompactMark::Write
-                            && r.contains(x - g.column.x, y - top)
-                    })
+                && crate::studio::compact_track_marks(
+                    row,
+                    g.column.w,
+                    track,
+                    self.job_freezing(t).is_some(),
+                )
+                .iter()
+                .any(|(kind, r)| {
+                    *kind == crate::studio::CompactMark::Write
+                        && r.contains(x - g.column.x, y - top)
+                })
             {
                 return crate::automation_track_mode::spot(t, track.auto_mode);
             }

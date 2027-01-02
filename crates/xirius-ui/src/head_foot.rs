@@ -7,11 +7,11 @@ use crate::studio::{Geometry, Hit, Rect, Studio};
 use std::collections::HashSet;
 use xirius_core::id::TrackId;
 use xirius_core::model::Project;
-use xirius_design::{FontSize, Radius, Weight};
+use xirius_design::{FontSize, Layout, Radius, Space, Weight};
 
 /// The foot's height under the rows.
 pub const FOOT_H: f32 = 32.0;
-const BUTTON: f32 = 20.0;
+const BUTTON: f32 = Layout::TOGGLE;
 const TOP: f32 = 6.0;
 /// The buttons' left edges from the column's, under the rows' own M and S.
 const MUTE_X: f32 = 40.0;
@@ -95,10 +95,17 @@ pub fn rect(g: &Geometry) -> Option<Rect> {
 pub fn button(g: &Geometry, flag: Flag, compact: bool) -> Option<Rect> {
     let foot = rect(g)?;
     let x = if compact {
-        let mute = g.column.w - 8.0 - 6.0 - 8.0 - 20.0 - 23.0 - 23.0;
+        let step = Layout::TOGGLE + Layout::TOGGLE_GAP;
+        let arm = g.column.w
+            - Space::X2.px()
+            - crate::studio::RowParts::METER_W
+            - Space::X2.px()
+            - Layout::TOGGLE;
+        let solo = arm - step;
+        let mute = solo - step;
         match flag {
             Flag::Mute => mute,
-            Flag::Solo => mute + 23.0,
+            Flag::Solo => solo,
         }
     } else {
         match flag {

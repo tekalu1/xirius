@@ -483,8 +483,13 @@ pub enum CompactMark {
 }
 
 /// The state marks visible on a compact track head, closest to M first, as row-local rects.
-pub fn compact_track_marks(row: &Row, column_w: f32, track: &Track) -> Vec<(CompactMark, Rect)> {
-    if !one_line_rows(row.h) || !matches!(row.kind, RowKind::Track(_)) {
+pub fn compact_track_marks(
+    row: &Row,
+    column_w: f32,
+    track: &Track,
+    freezing: bool,
+) -> Vec<(CompactMark, Rect)> {
+    if freezing || !one_line_rows(row.h) || !matches!(row.kind, RowKind::Track(_)) {
         return Vec::new();
     }
     let parts = RowParts::at(row, column_w);
@@ -498,7 +503,10 @@ pub fn compact_track_marks(row: &Row, column_w: f32, track: &Track) -> Vec<(Comp
         (CompactMark::Freeze, track.frozen.is_some()),
         (
             CompactMark::Write,
-            track.auto_mode != xirius_core::auto::AutoMode::Off,
+            matches!(
+                track.auto_mode,
+                xirius_core::auto::AutoMode::Latch | xirius_core::auto::AutoMode::Write
+            ),
         ),
     ] {
         if on {
@@ -511,9 +519,9 @@ pub fn compact_track_marks(row: &Row, column_w: f32, track: &Track) -> Vec<(Comp
 }
 
 /// The right edge of a compact track's name, before its visible state marks.
-pub fn compact_name_right(row: &Row, column_w: f32, track: &Track) -> f32 {
+pub fn compact_name_right(row: &Row, column_w: f32, track: &Track, freezing: bool) -> f32 {
     let parts = RowParts::at(row, column_w);
-    compact_track_marks(row, column_w, track)
+    compact_track_marks(row, column_w, track, freezing)
         .last()
         .map_or(parts.name_right, |(_, r)| r.x - 4.0)
 }
@@ -678,7 +686,12 @@ impl RowParts {
                 }
             }
             RowKind::Folder(_) => {
-                let icon_y = (row.h - Layout::ROW_ICON) / 2.0;
+                let size = if one_line_rows(row.h) {
+                    (row.h - 4.0).clamp(1.0, Layout::ROW_ICON)
+                } else {
+                    Layout::ROW_ICON
+                };
+                let icon_y = (row.h - size) / 2.0;
                 let chevron = Rect::new(
                     x,
                     (row.h - Layout::ICON_SIZE) / 2.0,
@@ -688,7 +701,7 @@ impl RowParts {
                 let icon_x = chevron.right() + Space::X1.px();
                 RowParts {
                     chevron: Some(chevron),
-                    icon: Rect::new(icon_x, icon_y, Layout::ROW_ICON, Layout::ROW_ICON),
+                    icon: Rect::new(icon_x, icon_y, size, size),
                     name_x: icon_x + Layout::ROW_ICON + Space::X2.px(),
                     name_right: right,
                     mute: None,
@@ -1682,16 +1695,22 @@ impl Studio {
                 RowKind::Track(t)
                     if crate::tree::one_line_rows(row.h)
                         && self.project().tracks.get(&t).is_some_and(|track| {
-                            compact_track_marks(row, g.column.w, track)
-                                .iter()
-                                .any(|(_, r)| r.contains(lx, ly))
+                            compact_track_marks(
+                                row,
+                                g.column.w,
+                                track,
+                                self.job_freezing(t).is_some(),
+                            )
+                            .iter()
+                            .any(|(_, r)| r.contains(lx, ly))
                         }) =>
                 {
                     let track = &self.project().tracks[&t];
-                    let hit = compact_track_marks(row, g.column.w, track)
-                        .into_iter()
-                        .find(|(_, r)| r.contains(lx, ly))
-                        .map(|(kind, _)| kind);
+                    let hit =
+                        compact_track_marks(row, g.column.w, track, self.job_freezing(t).is_some())
+                            .into_iter()
+                            .find(|(_, r)| r.contains(lx, ly))
+                            .map(|(kind, _)| kind);
                     return match hit {
                         Some(CompactMark::Monitor) if self.is_audio(t) => Hit::Monitor(t),
                         Some(CompactMark::Freeze) if self.freezable(t) => Hit::Freeze(t),

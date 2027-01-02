@@ -1365,7 +1365,7 @@ fn paint_row_parts(
             let freezing = studio.job_freezing(t).map(|j| j.fraction());
             let mut area = track_name_rect(row, g.column.w, &mark);
             if one_line_rows(row.h) {
-                let mut right = compact_name_right(row, g.column.w, track);
+                let mut right = compact_name_right(row, g.column.w, track, freezing.is_some());
                 if let Some(f) = freezing {
                     let text = format!("フリーズ中 {}%", (f.clamp(0.0, 1.0) * 100.0).floor());
                     let tw = pen.measure(&text, FontSize::Caption, Weight::Semibold);
@@ -1452,7 +1452,8 @@ fn paint_row_parts(
                 );
             }
             if one_line_rows(row.h) {
-                for (kind, rect) in compact_track_marks(row, g.column.w, track) {
+                for (kind, rect) in compact_track_marks(row, g.column.w, track, freezing.is_some())
+                {
                     let r = at(rect);
                     let hot = match kind {
                         CompactMark::Monitor => studio.hover == Hit::Monitor(t),
@@ -2010,11 +2011,8 @@ pub(crate) fn takes_under(
         .filter(|n| *n > 1)
 }
 
-/// One clip in the lanes, its marks clear of the fade drag under way (`edits`). `ghost` is the
-/// see-through clip of a file being dragged (UI-381): the face at that opacity, no border or
-/// marks, the name, and the waveform once its peaks are made.
 /// The clip's name band and body space for a row height: below 35 px the band is gone.
-fn clip_parts(row_h: f32, r: Rect) -> (bool, f32, Rect) {
+pub(crate) fn clip_parts(row_h: f32, r: Rect) -> (bool, f32, Rect) {
     let compact = crate::tree::one_line_rows(row_h);
     let named = !compact || r.h - 13.0 >= 20.0;
     let name_h = if compact { 13.0 } else { 16.0 };
@@ -2045,6 +2043,9 @@ fn clip_parts(row_h: f32, r: Rect) -> (bool, f32, Rect) {
     (named, name_h, inner)
 }
 
+/// One clip in the lanes, its marks clear of the fade drag under way (`edits`). `ghost` is the
+/// see-through clip of a file being dragged (UI-381): the face at that opacity, no border or
+/// marks, the name, and the waveform once its peaks are made.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn paint_clip(
     pen: &mut Pen,
@@ -2259,6 +2260,38 @@ pub(crate) fn paint_clip_body(
     }
 }
 
+/// Widths of zoomed-out miniature notes, in the same order as `notes`. The
+/// input is not guaranteed to be sorted; a note joins only a later note of the
+/// same pitch when their gap would be under one pixel.
+pub(crate) fn mini_note_widths(
+    notes: &[xirius_core::model::Note],
+    ppq: u32,
+    beat_w: f32,
+) -> Vec<f32> {
+    let px = |ticks: i64| ticks as f32 / ppq.max(1) as f32 * beat_w;
+    let min_w = (beat_w / 4.0).clamp(1.0, 2.0);
+    let mut order: Vec<usize> = (0..notes.len()).collect();
+    if !notes.windows(2).all(|w| w[0].start <= w[1].start) {
+        order.sort_by_key(|&i| notes[i].start);
+    }
+    let mut widths = vec![0.0; notes.len()];
+    let mut last = [i64::MAX; 128];
+    for &i in order.iter().rev() {
+        let n = &notes[i];
+        let next = last[usize::from(n.pitch)];
+        last[usize::from(n.pitch)] = n.start;
+        let mut w = px(n.length).max(min_w);
+        if next > n.start {
+            let to = px(next - n.start);
+            if to - w < 1.0 {
+                w = to;
+            }
+        }
+        widths[i] = w;
+    }
+    widths
+}
+
 fn paint_mini_notes(
     pen: &mut Pen,
     studio: &Studio,
@@ -2287,21 +2320,9 @@ fn paint_mini_notes(
         pen.round(Rect::new(x, y, w, step.max(2.0) - 1.0), color, Radius::Xs);
     };
     if studio.beat_w < 8.0 {
-        let min_w = (studio.beat_w / 4.0).clamp(1.0, 2.0);
-        let mut last = [i64::MAX; 128];
-        for n in notes.iter().rev() {
-            let next = last[usize::from(n.pitch)];
-            last[usize::from(n.pitch)] = n.start;
-            let x = clip.x + studio.ticks_to_px(n.start);
-            let mut w = studio.ticks_to_px(n.length).max(min_w);
-            if next != i64::MAX {
-                let to = studio.ticks_to_px(next - n.start);
-                if to - w < 1.0 {
-                    w = to;
-                }
-            }
-            paint_one(pen, n, w);
-            let _ = x;
+        let widths = mini_note_widths(notes, studio.project().ppq, studio.beat_w);
+        for (i, n) in notes.iter().enumerate() {
+            paint_one(pen, n, widths[i]);
         }
     } else {
         for n in notes {
@@ -2428,10 +2449,8 @@ fn paint_take(
     let color = color_of(c, track);
     pen.round(r, c.clip, Radius::Clip);
     pen.mask(r, |pen| {
-        let compact = one_line_rows(row_h);
-        let pad = if compact { 1.0 } else { Space::X1.px() };
-        let name_h = if compact { 13.0 } else { 16.0 };
-        let named = !compact || r.h >= 31.0;
+        let pad = Space::X1.px();
+        let (named, name_h, inner) = clip_parts(row_h, r);
         // A red dot at the head marks it as recording; the clip is the track's color and
         // carries the name it will have, the track's (REC-001, UI-296).
         let dot = if named { 6.0 } else { 0.0 };
@@ -2455,21 +2474,6 @@ fn paint_take(
                 Align::Left,
             );
         }
-        let inner = if named {
-            Rect::new(
-                r.x + pad,
-                r.y + name_h + 1.0,
-                (r.w - pad * 2.0).max(0.0),
-                (r.h - name_h - pad - 1.0).max(0.0),
-            )
-        } else {
-            Rect::new(
-                r.x + pad,
-                r.y + 2.0,
-                (r.w - pad * 2.0).max(0.0),
-                (r.h - 4.0).max(0.0),
-            )
-        };
         if track.kind == xirius_core::model::TrackKind::Audio {
             paint_wave(
                 pen,
