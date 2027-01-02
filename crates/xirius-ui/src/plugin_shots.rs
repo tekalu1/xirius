@@ -170,6 +170,21 @@ fn add_effect(s: &mut Studio, track: &str, name: &str, format: &str, uid: &str) 
     }
 }
 
+/// A late latency report can move the editor to another instance (ENG-065).
+/// The old handle can outlive the frame until the next host notification.
+pub(crate) fn settled_editor(s: &Studio, id: xirius_core::id::PluginId) -> Option<isize> {
+    if s.transport.host().is_some_and(|h| h.swap_pending()) {
+        return None;
+    }
+    let hwnd = s.mixer.editor_hwnd(id)?;
+    #[cfg(windows)]
+    // SAFETY: IsWindow accepts a potentially expired handle.
+    if unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsWindow(hwnd as _) } == 0 {
+        return None;
+    }
+    Some(hwnd)
+}
+
 /// Takes the picture of each open VST3 window next to the shot.
 fn capture_windows(s: &mut Studio, shot: &str, dir: &Path) {
     if s.mixer.editors.is_empty() {
@@ -182,20 +197,28 @@ fn capture_windows(s: &mut Studio, shot: &str, dir: &Path) {
         .map(|e| (e.id, e.title.clone()))
         .collect();
     for (id, title) in open {
+        let path = dir.join(format!("{shot}-editor.bmp"));
         let t = Instant::now();
-        let mut hwnd = None;
-        while hwnd.is_none() && t.elapsed() < HOST_WAIT {
+        let picture = loop {
             s.tick();
-            hwnd = s.mixer.editor_hwnd(id);
-            if hwnd.is_none() {
-                std::thread::sleep(Duration::from_millis(50));
+            if let Some(hwnd) = settled_editor(s, id) {
+                let taken = xirius_vst3::capture_window(hwnd, &path);
+                if settled_editor(s, id) == Some(hwnd)
+                    && (t.elapsed() >= HOST_WAIT
+                        || !taken.as_ref().is_ok_and(|c| c.distinct_colors <= 1))
+                {
+                    break Some((hwnd, taken));
+                }
             }
-        }
-        let Some(hwnd) = hwnd else {
+            if t.elapsed() >= HOST_WAIT {
+                break None;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        let Some((hwnd, taken)) = picture else {
             eprintln!("plugin-check {shot} editor=missing place=host title={title}");
             continue;
         };
-        let path = dir.join(format!("{shot}-editor.bmp"));
         let foreground = crate::park::is_foreground(hwnd);
         // Off every screen: right of the desktop, where the run puts plugin windows.
         let edge = xirius_vst3::Placement::offscreen().at.map_or(0, |(x, _)| x);
@@ -214,13 +237,6 @@ fn capture_windows(s: &mut Studio, shot: &str, dir: &Path) {
         };
         #[cfg(not(windows))]
         let in_host = false;
-        // The plugin draws at its own pace in the host process.
-        let t = Instant::now();
-        let mut taken = xirius_vst3::capture_window(hwnd, &path);
-        while t.elapsed() < HOST_WAIT && taken.as_ref().is_ok_and(|c| c.distinct_colors <= 1) {
-            std::thread::sleep(Duration::from_millis(200));
-            taken = xirius_vst3::capture_window(hwnd, &path);
-        }
         match taken {
             Ok(c) => eprintln!(
                 "plugin-check {shot} editor={} hwnd={hwnd} in_host={in_host} foreground={foreground} offscreen={offscreen} width={} height={} colors={} title={title}",

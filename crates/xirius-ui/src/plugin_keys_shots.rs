@@ -70,36 +70,43 @@ fn edit_of(frame: HWND) -> HWND {
     found
 }
 
-pub(crate) fn frame(s: &Studio) -> HWND {
+fn frame(s: &Studio) -> HWND {
     let id = crate::plugin_reload_shots::id(s);
-    s.mixer.editor_hwnd(id).unwrap_or_default() as HWND
+    crate::plugin_shots::settled_editor(s, id).unwrap_or_default() as HWND
 }
 
-fn text(s: &mut Studio) {
-    // The fixture makes its edit after the frame; on a busy machine that can lag behind.
-    crate::shot::run_for(s, 10.0, |s| {
-        let f = frame(s);
-        !f.is_null() && !edit_of(f).is_null()
-    });
+fn controls(s: &Studio) -> Option<(HWND, HWND)> {
     let hwnd = frame(s);
-    assert!(!hwnd.is_null(), "{:?}", s.error);
+    if hwnd.is_null() {
+        return None;
+    }
+    let edit = edit_of(hwnd);
+    (!edit.is_null()).then_some((hwnd, edit))
+}
+
+fn enter_text(s: &mut Studio, hwnd: HWND, edit: HWND) -> bool {
     assert!(!s.transport.playing);
     // SAFETY: the frame is an editor of this run; the edit is its fixture's direct child.
     unsafe {
         assert_ne!(GetForegroundWindow(), hwnd);
-        let edit = edit_of(hwnd);
-        assert!(!edit.is_null());
         for ch in "波形 Ab".encode_utf16() {
             SendMessageW(edit, WM_CHAR, ch as usize, 1);
         }
         let mut value = [0u16; 128];
         let len = SendMessageW(edit, WM_GETTEXT, value.len(), value.as_mut_ptr() as isize) as usize;
+        if edit_of(hwnd) != edit {
+            return false; // The host retired this editor during input.
+        }
         assert_eq!(String::from_utf16_lossy(&value[..len]), "波形 Ab");
         // The Space that picks a conversion candidate reaches the frame as VK_PROCESSKEY.
         SendMessageW(hwnd, WM_KEYDOWN, 0xE5, 1);
     }
     s.idle();
     assert!(!s.transport.playing, "Space in text belongs to the plugin");
+    true
+}
+
+fn text(s: &mut Studio) {
     let args: Vec<_> = std::env::args().collect();
     let dir = args
         .windows(2)
@@ -126,13 +133,28 @@ fn text(s: &mut Studio) {
     } else {
         "editor02-host.bmp"
     });
-    let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    // ENG-065: a late latency report can replace both the frame and its edit,
+    // even during idle(). Only accept a picture of the editor we actually tested.
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let mut tested = None;
     loop {
-        let capture = xirius_vst3::capture_window(hwnd as isize, &path).unwrap();
-        if capture.distinct_colors > 2 {
-            break;
+        assert!(
+            std::time::Instant::now() < until,
+            "editor did not draw: {:?}",
+            s.error
+        );
+        s.tick();
+        assert!(!s.transport.playing, "Space in text belongs to the plugin");
+        if let Some(pair @ (hwnd, edit)) = controls(s) {
+            if tested != Some(pair) {
+                tested = enter_text(s, hwnd, edit).then_some(pair);
+                continue;
+            }
+            let capture = xirius_vst3::capture_window(hwnd as isize, &path);
+            if controls(s) == tested && capture.unwrap().distinct_colors > 2 {
+                break;
+            }
         }
-        assert!(std::time::Instant::now() < until, "{capture:?}");
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
 }
@@ -176,10 +198,7 @@ fn stage(s: &mut Studio, n: u8) {
             space(s, false);
             // A plugin opened late may report a latency the mix did not assume; the mix built
             // again for it moves the window to the plugin's new slot, so close it once that is in.
-            crate::shot::run_for(s, 0.5, |_| false);
-            crate::shot::run_for(s, 10.0, |s| {
-                !s.transport.host().is_some_and(|h| h.swap_pending())
-            });
+            crate::shot::run_for(s, 10.0, |s| !frame(s).is_null());
             // SAFETY: own editor's close action; it hides until the host drops it.
             unsafe {
                 SendMessageW(frame(s), WM_CLOSE, 0, 0);
