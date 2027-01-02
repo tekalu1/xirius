@@ -253,18 +253,40 @@ fn stems_go_to_a_folder_one_file_each() {
 }
 
 #[test]
-fn an_ai_without_the_save_permission_cannot_export() {
+fn ai_edit_can_export_but_not_save_and_read_cannot_export() {
     let s = song_with_notes();
     let out = s.dir.join("ai.wav");
-    let r = s.run(&[
+    let export = [
         "--as",
         "helper",
         "export.mixdown",
         "--out",
         out.to_str().unwrap(),
-    ]);
-    assert_eq!(r.status.code(), Some(1), "{}", text(&r.stderr));
-    assert!(!out.exists());
+    ];
+    s.ok(&["ai.permission.set", "--level", "edit"]);
+    std::fs::write(&out, b"previous").unwrap();
+    s.ok(&export);
+    assert!(read_wav(&out).frames > 0);
+    assert_eq!(std::fs::read(s.bin().join("ai.wav")).unwrap(), b"previous");
+    let save = s.run(&["--as", "helper", "project.save"]);
+    assert_eq!(save.status.code(), Some(1));
+    assert!(
+        text(&save.stderr).contains("denied"),
+        "{}",
+        text(&save.stderr)
+    );
+
+    s.ok(&["ai.permission.set", "--level", "read"]);
+    let before = std::fs::read(&out).unwrap();
+    let denied = s.run(&export);
+    assert_eq!(denied.status.code(), Some(1));
+    assert!(
+        text(&denied.stderr).contains("denied"),
+        "{}",
+        text(&denied.stderr)
+    );
+    assert_eq!(std::fs::read(out).unwrap(), before);
+    assert_eq!(std::fs::read_dir(s.bin()).unwrap().count(), 1);
 }
 
 #[test]
