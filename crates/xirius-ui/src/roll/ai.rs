@@ -67,7 +67,7 @@ impl<'a> Notes<'a> {
         {
             return;
         }
-        let mut body = Rect::new(r.x, r.y + 1.0, r.w, r.h - 2.0);
+        let mut body = super::paint::note_body(v, r);
         let mut face = if shown.muted { pen.c.surface_3 } else { color };
         let editing = self.working && self.studio.ai_editing(&n.id.to_string());
         if editing {

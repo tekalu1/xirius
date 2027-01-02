@@ -25,7 +25,8 @@ pub const WHEEL_NOTCH: f32 = 60.0;
 /// The rectangle a note is hit in. In the drum view a hit is a square centered on its start.
 pub fn note_rect(v: &View, n: &NoteView) -> Rect {
     if v.drums() {
-        return Rect::new(v.x(n.start) - v.row_h / 2.0, v.y(n.pitch), v.row_h, v.row_h);
+        let w = v.row_h.max(8.0);
+        return Rect::new(v.x(n.start) - w / 2.0, v.y(n.pitch), w, v.row_h);
     }
     Rect::new(v.x(n.start), v.y(n.pitch), v.px(n.length).max(2.0), v.row_h)
 }
